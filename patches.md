@@ -46,7 +46,7 @@ a free piece of the 32 KB OS heap. The OS heap's out-of-memory hook is
 cleared at start, so `new (std::nothrow)` returns null (the plain `new`
 still ends the system with `bad_alloc`).
 
-Board tests (Pico 2): ARM 219/0, RISC-V 219/0 (the same patches on the PiZero, cortex-m33-pico2-smp-8.x: ARM 471/0/1, RISC-V 469/0/4).
+Board tests (Pico 2 and WeAct): ARM 219/0, RISC-V 219/0 (the same patches on the PiZero, cortex-m33-pico2-smp-8.x: ARM 471/0/1, RISC-V 469/0/4).
 
 # 0. Upstream, not applied (mmu-pico2, 30 December 2026)
 

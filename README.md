@@ -1063,7 +1063,8 @@ every limit:
   run from VRAM.
 - **Validation:** Linux host gate 44 passed / 0 failed (including `huge`
   and `bigcpp`). Pico 2 boot self-test with `--all` and the test apps (28 December
-  2026): ARM 219 / 0, RISC-V 219 / 0. Earlier, on a WeAct RP2350B (16 MB flash), all four profile/root
+  2026): ARM 219 / 0, RISC-V 219 / 0. This tree on µOS++ 8.1 (30 December
+  2026), Pico 2 and WeAct: ARM 219 / 0, RISC-V 219 / 0. Earlier, on a WeAct RP2350B (16 MB flash), all four profile/root
   images passed `mux.py --test` 19/19 and `test-shell.py` 48/48. Optional `huge`
   fixture source is in `tests/rp2350-unix-mixt/huge/` (8,000 functions +
   32,768-word table; loaded ~306,944 B ARM / 363,614 B RISC-V; file

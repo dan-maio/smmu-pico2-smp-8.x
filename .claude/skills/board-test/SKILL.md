@@ -71,7 +71,7 @@ read UART0 over SWD (`rvwords.sh "<VIDPID>" 0x40070018 7`: FR, ILPR, IBRD,
 FBRD, LCR_H, CR; GPIO0/1 CTRL at 0x40028004/0C = 2; pads 0x40038004):
 right values = the link or the terminal, not the firmware.
 
-The two probes can run at once. Never open the serial ports unless the user
+Test only the tree the user means (the one just worked on): no other repo in the same queue without asking. The two probes can run at once. Never open the serial ports unless the user
 says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
 
 ## When a run fails or stops short

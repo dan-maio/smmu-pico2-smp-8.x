@@ -57,6 +57,8 @@ description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP
 | PiZero (PSRAM) | ~/Downloads/cortex-m33/cortex-m33-pico2 | 0416:5951 | XV-Link, ttyACM0 or 1 | ARM 471/0/1, RISC-V 469/0/4 |
 | Pico 2 (4 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
 | WeAct (16 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
+| PiZero, µOS++ 8.1 | ~/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x (`REPO=`) | 0416:5951 | as above | ARM 471/0/1, RISC-V 469/0/4 (2026-12-30) |
+| Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-30) |
 
 Counts are from 068b7b2 / e392e40. **A count below the table with fail 0 is a
 hang in the next check, not a pass** (the WeAct "218" was `guard amo c` hung):
@@ -78,7 +80,25 @@ says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
   **`g_current_check` is the last *finished* check: a hang is in the next one**
   (find it in the source right after that message). `g_panic_msg`: a fault report.
 - Core 1 that cannot be halted = it is stuck inside one instruction (an AMO
-  whose exclusive write never succeeds, e.g. on PSRAM).
+  whose exclusive write never succeeds, e.g. on PSRAM). On the ARM root,
+  `cm1` that cannot even be *examined* ("Failed to read memory at
+  0xe000ed00") is usually Core 1 running a RISC-V guest (ARCHSEL): use
+  `set USE_CORE { cm0 }` for Core 0 and `rvpc.tcl` for hart 1.
+- Hand-written OpenOCD: `cmsis-dap vid_pid 0x0416 0x5951` (two words, not
+  `0416:5951`); `PATH=<repo>/xpacks/.bin:$PATH`; `reg pc` prints nothing in
+  `-c` scripts: use `echo [get_reg lr]` and `echo [read_memory A 32 N]`.
+  Static symbols are mangled (`_ZL10s_nmemstat`): `nm -C`, or grep loosely.
+- **Core 0 parked in `_Exit` (`b .` after `bkpt 0xab`) = the system ended**,
+  not a hang: dump the PSP stack (`read_memory <psp> 32 48`) and
+  `addr2line` the 0x100xxxxx words to find the caller (2026-12-30:
+  `abort` <- out-of-memory hook <- `new (std::nothrow)` in `memstat`).
+  The board keeps its RAM: read the heap and tables before reflashing.
+- The 32 KB OS heap (ARM root) is close to full (~26 KB used at the end of
+  `--all`): `application_free_store` words 3..8 = total, allocated, free,
+  allocated chunks, free chunks, max allocated. A test that fails only on a
+  bigger kernel object (µOS++ 8.1: thread +12 B) is usually this heap.
+- A stop seen once and not again (8.x ARM at 190, 2026-12-30): note it,
+  and next time read `g_current_check` and the PCs before anything else.
 - `tlb_sd_init failed (rc=-10/-11)` before 2026-12-28 builds: reset in the
   middle of a card transfer; fixed since (CMD12, wait, retry).
 

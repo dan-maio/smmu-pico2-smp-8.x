@@ -264,7 +264,13 @@ process and costs nothing to an app that does not use it. The loader's
   and run in reverse order, the list empty after.*
 - *`memstat` app table (was a fixed 72 entries on the OS heap): now grows
   on demand from the OS heap (`memstat_ensure_l`), with no fixed app cap;
-  this is in this `-share` copy.*
+  this is in this `-share` copy.* *Since 30 December 2026 it grows in
+  chunks of 8 entries (`memstat_add_l`), never copied: the doubled table
+  (a new block next to the old one, for the copy) found no free piece big
+  enough in the 32 KB OS heap on µOS++ 8.1 (12 bytes more per thread), and
+  the heap's out-of-memory hook ended the system. That hook is now cleared
+  at start: `new (std::nothrow)` returns null, the plain `new` still ends
+  with `bad_alloc`. (`memstat_ensure_l` and its doubling: no longer used.)*
 - *RISC-V unwind tables (was 18): a list from the process's heap; a module
   deregistering its table frees its node; the rest go at the process's end
   (the existing check: no ended process keeps one).*

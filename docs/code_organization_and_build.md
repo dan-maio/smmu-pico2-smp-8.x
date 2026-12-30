@@ -54,7 +54,7 @@ cmake/
   gen-uos-exports.py            scans µOS++ objects -> gen/uos_exports.S
   gen-lib-loc.py                localizes libunix/libgcc symbols in .lib fixtures
 
-patches/                        history, not applied (since 30 December 2026 they are on the dan-maio branches and no longer applied: `patches.md`)
+patches/                        kernel and port patches, applied at each build (SCL, elf32: history, not applied; `patches.md`)
   micro-os-plus-iii/            six SMP/board/platform kernel patches
   SCL-shared-new/               seven .ELF relocation-loader patches (0007 = streamed loader)
   elf32_read_parse-new/         one ELF reader patch (ARM THM_JUMP24)
@@ -294,8 +294,10 @@ the single unwinder).
   tests; `term.py` — plain terminal; `xfer.py` — CRC-verified UART file
   transfer.
 - `scripts/clone-deps.sh` — clones the µOS++ packages and SCL under
-  `build/xpacks` at pinned commits (until 30 December 2026 it also applied
-  `patches/`, now history: `patches.md`), and is safe to rerun. `scripts/format-sdcard.sh` — MBR FAT32 + raw swap card setup.
+  `build/xpacks` at pinned commits and applies the kernel and port patches
+  of `patches/`; the CMake configure runs it (so at each build), and it is
+  safe to rerun. (History: in mmu-pico2 it applied nothing since 30
+  December 2026; no longer so here.) `scripts/format-sdcard.sh` — MBR FAT32 + raw swap card setup.
 - `docs/figures/make-figures.py`, `make-app-workflow*.py` — generate SVG/PNG
   diagrams; `docs/build-pdf.sh` builds the PDF documentation bundle.
 
@@ -314,12 +316,14 @@ the single unwinder).
   automatically if missing. `CMakeLists.txt` rejects a compiler whose path
   is not `<project>/xpacks/.bin/`.
 - `scripts/clone-deps.sh` clones into `build/xpacks/`:
-  - `@micro-os-plus/micro-os-plus-iii` (branch `smp-2026-11-27`), at a
-    commit that holds the eight patches of `patches/micro-os-plus-iii/` (and
-    the port, those of `patches/micro-os-plus-iii-riscv/`; since 30 December 2026 they are on the dan-maio branches and no longer applied: `patches.md`)
-  - `@micro-os-plus/micro-os-plus-iii-cortexm` (`smp`)
-  - `@micro-os-plus/micro-os-plus-iii-devices-rp2xxx` (`smp`)
-  - `@micro-os-plus/micro-os-plus-iii-riscv` (`smp`)
+  - `@micro-os-plus/micro-os-plus-iii` (branch `smp-development-8.1`), with
+    the nine patches of `patches/micro-os-plus-iii/` applied on the local
+    branch `tlb-smmu-local`
+  - `@micro-os-plus/micro-os-plus-iii-cortexm` (`smp-development-8.1`, + 1 patch)
+  - `@micro-os-plus/micro-os-plus-iii-devices-rp2xxx` (`smp`, no 8.1 branch)
+  - `@micro-os-plus/micro-os-plus-iii-riscv` (`smp-development-8.1`, + 2 patches)
+  - History (mmu-pico2, no longer used here): kernel `smp-2026-11-27`,
+    ports `smp`, the patches upstream.
   - `@dan-maio/SCL-shared-new` (`master`) plus its patches and
     `common-elf-reader` submodule patches.
 

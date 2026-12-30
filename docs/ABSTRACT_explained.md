@@ -1036,13 +1036,17 @@ openocd \
 Everything builds with CMake. µOS++ IIIe SMP comes from
 `scripts/clone-deps.sh`: it clones, once, only the packages the two roots use
 from `github.com/dan-maio` into `build/xpacks/@micro-os-plus/`:
-- the kernel `micro-os-plus-iii` (branch `smp-2026-11-27`), with the six local
-  patches of `patches/micro-os-plus-iii/` (`cpu_online()`, wake placement, PSRAM and
-  volatile fixes, no kernel lock in a mutex before the scheduler);
-- `micro-os-plus-iii-cortexm`, `-riscv` and `-devices-rp2xxx` (branch `smp`);
+- the kernel `micro-os-plus-iii` (branch `smp-development-8.1`), with the
+  local patches of `patches/micro-os-plus-iii/` (`cpu_online()`, wake
+  placement, PSRAM and volatile fixes, no kernel lock in a mutex before the
+  scheduler, switch hooks, the weak C++ exception globals), applied at each build (the CMake configure runs `clone-deps.sh`);
+- `micro-os-plus-iii-cortexm` and `-riscv` (branch `smp-development-8.1`,
+  with `patches/micro-os-plus-iii-cortexm/` and `-riscv/`), and
+  `-devices-rp2xxx` (branch `smp`, no 8.1 branch);
 - SCL (`SCL-shared-new`, branch `master`) into `build/xpacks/@dan-maio/`, with
   `patches/SCL-shared-new/` and, for its `common-elf-reader` submodule,
-  `patches/elf32_read_parse-new/`. (since 30 December 2026 on the dan-maio branches, not applied: `patches.md`; all these patches).
+  `patches/elf32_read_parse-new/` (on SCL's `master` since 30 December
+  2026: those two are history, not applied). History (mmu-pico2, no longer used here): kernel `smp-2026-11-27`, ports `smp`, all patches upstream (`patches.md`).
 
 The compilers and OpenOCD are xPacks, pinned in `package.json`: Arm GCC
 `15.2.1-1.1.1`, RISC-V GCC `15.2.0-1.1` and OpenOCD `0.12.0-7.1`. `xpm

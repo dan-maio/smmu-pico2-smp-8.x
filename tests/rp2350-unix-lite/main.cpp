@@ -229,11 +229,7 @@ extern "C"
   void     app_exit (int code);
   uint32_t app_cycles (void);
   uint32_t app_cpu_hz (void);
-#if ROOT_RV
-  unsigned port_cpu_id (void);
-#else
-  uint32_t port_cpu_id (void);
-#endif
+  unsigned port_cpu_id (void); /* as µOS++ 8.1 declares it (os-sched.h) */
   void     port_smp_ipi (unsigned cpu);
 }
 

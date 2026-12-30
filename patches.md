@@ -3,7 +3,55 @@ title: "The patches: why, when, how"
 subtitle: "mmu-pico2 — the local patches to µOS++, SCL and common-elf-reader"
 ---
 
-# 0. Now: upstream, not applied (30 December 2026)
+# This tree: µOS++ 8.1, patches applied again (30 December 2026)
+
+mmu-pico2-smp-8.x builds on the `smp-development-8.1` branches of
+the kernel and the two ports (the commits dan-maio's
+`micro-os-plus-iii-suite`, branch `smp-development-8.1`, pins). Those do
+not hold this project's changes yet, so `scripts/clone-deps.sh` applies
+`patches/` again with `git am` on the local branch `tlb-smmu-local`
+(Section 2). The CMake configure runs `clone-deps.sh`, so the patches
+are applied at each build; a patch added to `patches/` makes the next
+build configure again (a patch changed in place, same subject: delete
+`build/xpacks`). They are not pushed to `smp-development-8.1` yet. SCL
+and common-elf-reader are as below: upstream, their patches not applied.
+
+| Repository | Branch, base | Patches (`patches/<repository>/`) |
+|---|---|---|
+| `micro-os-plus-iii` | `smp-development-8.1`, `1f9ef2d7` | 0001–0008 (as below, ported to 8.1), 0009 |
+| `micro-os-plus-iii-riscv` | `smp-development-8.1`, `2dbf55ba` | 0001–0002 |
+| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `558b7387` | 0001 |
+| `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301b` (no 8.1 branch) | none |
+
+The port to 8.1:
+- kernel 0001 (`cpu_online`): its declaration next to 8.1's
+  `internal_is_rotation_requested_[]` in `os-sched.h`;
+- kernel 0002 (wake placement): 8.1's `resume()` calls
+  `scheduler::internal_reschedule ()` (the request deferred while the
+  scheduler is locked); the placement calls it too, in place of
+  `port::scheduler::reschedule ()`;
+- kernel 0007 (switch hooks): the switch-in hook in 8.1's single-core path,
+  after its time-slice code; the switch-out hook is in
+  `internal_relink_running_ ()`, which both paths call;
+- kernel 0009 (new): 8.1 defines `__cxa_get_globals()` and
+  `__cxa_get_globals_fast()` (the C++ exception state of each thread);
+  they are weak, so the OS keeps its own, the state of a thread without
+  privilege in memory the thread may write.
+
+The OS, for 8.1: `port_cpu_id()` is declared `unsigned`, as 8.1 does. The
+memstat table grows in chunks of 8 entries, never copied (in mmu-pico2 too,
+since b89ef1e): the thread
+object is 12 bytes bigger in 8.1, and one growing table no longer found
+a free piece of the 32 KB OS heap. The OS heap's out-of-memory hook is
+cleared at start, so `new (std::nothrow)` returns null (the plain `new`
+still ends the system with `bad_alloc`).
+
+Board tests (Pico 2): ARM 219/0, RISC-V 219/0 (the same patches on the PiZero, cortex-m33-pico2-smp-8.x: ARM 471/0/1, RISC-V 469/0/4).
+
+# 0. Upstream, not applied (mmu-pico2, 30 December 2026)
+
+*In this tree: no longer so for the kernel and the ports (see above).*
+
 
 The 19 patches below are commits on the dan-maio branches since 30
 December 2026. `scripts/clone-deps.sh` clones those branches at the
@@ -96,17 +144,19 @@ This project does not clone the suite (it needs 4 of its packages): it
 clones those repositories at the commits the suite records, then adds
 its own patches.
 
-# 2. How they were applied (until 30 December 2026)
+# 2. How they are applied (in this tree, at each build; in mmu-pico2 until 30 December 2026)
 
-`scripts/clone-deps.sh` (run by `shell.sh` when the kernel clone is
-missing, or by hand) does it:
+`scripts/clone-deps.sh` (in this tree run by the CMake configure, so at
+each build; before, by `shell.sh` when the kernel clone was missing, or by
+hand) does it:
 
 1. clones each repository at its branch and checks out the pinned
    commit (SCL with its submodules, for common-elf-reader); a clone
    already there is left alone, with a warning if it is not built on the
    pinned commit;
-2. creates the local branch **`tlb-smmu-local`** in the kernel, the two
-   ports, SCL and common-elf-reader clones;
+2. creates the local branch **`tlb-smmu-local`** in the kernel and the
+   two ports (in this tree; SCL and common-elf-reader too, until 30
+   December 2026);
 3. applies the patches of its folder in file-name order with `git am`,
    so each one is a commit (`git log` in the clone shows them);
 4. on a re-run, compares the patches' subjects with the commits on

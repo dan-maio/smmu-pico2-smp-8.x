@@ -1,0 +1,41 @@
+From 836f60a3791c3725cde65c33d2125b90267c9639 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Thu, 17 Dec 2026 09:54:57 +0200
+Subject: [PATCH 6/8] rtos: a mutex constructed before the scheduler takes no
+ kernel lock
+
+mutex::internal_init_() calls list_.resume_all(), which enters a
+scheduler critical section (on SMP, the hardware spinlock).  A static
+mutex is constructed before main() and before the scheduler: its waiting
+list is empty, and on the RP2350 the other core, still in its boot ROM,
+can hold that spinlock, so the boot deadlocks in the first static mutex.
+
+Only call resume_all() once the scheduler is running; a newly constructed
+mutex has no waiters anyway.
+---
+ src/rtos/os-mutex.cpp | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/rtos/os-mutex.cpp b/src/rtos/os-mutex.cpp
+index 9b5180d5..ca1eee7a 100644
+--- a/src/rtos/os-mutex.cpp
++++ b/src/rtos/os-mutex.cpp
+@@ -669,7 +669,14 @@ namespace os
+       // Wake-up all threads, if any.
+       // Need not be inside the critical section,
+       // the list is protected by inner `resume_one()`.
+-      list_.resume_all ();
++      //
++      // A statically constructed mutex runs before main() and before the
++      // scheduler exists: its waiting list is empty by construction, and
++      // taking the SMP kernel lock here can deadlock on the hardware
++      // spinlock (on the RP2350 the other core's boot ROM may hold it).
++      // resume_all() is only meaningful once the scheduler has started.
++      if (scheduler::started ())
++        list_.resume_all ();
+ 
+ #endif
+     }
+-- 
+2.56.1
+

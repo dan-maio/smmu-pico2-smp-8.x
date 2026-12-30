@@ -53,9 +53,10 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
   test scripts (`mux.py`, `test-shell.py`), host tests (`host/`).
 
 - `cmake/os-config.cmake` turns the JSON profile into `gen/os_config.h`.
-- `patches/` — history (upstream since 30 December 2026, no longer applied): the local patches once applied to the dependencies by
-  `scripts/clone-deps.sh`: µOS++ kernel 8, RISC-V port 2, SCL 7,
-  common-elf-reader 1 (`patches.md` explains each).
+- `patches/` — the local patches `scripts/clone-deps.sh` applies at each
+  build (the CMake configure runs it) on the µOS++ 8.1 branches: kernel 9,
+  RISC-V port 2, Cortex-M port 1. SCL 7 and common-elf-reader 1 are
+  history (on SCL's `master`, not applied). `patches.md` explains each.
 
 ## User mode (`docs/TLB-SMMU-MIXT.md`, 6.4)
 

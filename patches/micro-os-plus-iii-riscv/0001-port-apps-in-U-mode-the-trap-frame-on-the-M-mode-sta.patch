@@ -1,8 +1,8 @@
-From 74dd96dc2ce57d7188844c62843245564e5da932 Mon Sep 17 00:00:00 2001
+From fac99173d17e5652dbe19a3ef9883be2a9b2208e Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Fri, 25 Dec 2026 20:54:09 +0200
-Subject: [PATCH] port: apps in U-mode: the trap frame on the M-mode stack, a
- switch-in hook
+Subject: [PATCH 1/2] port: apps in U-mode: the trap frame on the M-mode stack,
+ a switch-in hook
 
 With RISCV_USER_MODE: a trap from U-mode puts its frame on the thread's
 M-mode stack, whose top is in mscratch while the hart is in U-mode (0 in

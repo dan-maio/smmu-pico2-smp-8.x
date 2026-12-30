@@ -26,6 +26,8 @@ Q=${REPO:-$Q}   # REPO=<folder>: another copy of the project (e.g. a regenerated
 cd $Q || exit 1
 export PATH=$Q/xpacks/.bin:$PATH
 if [ -z "${NOFLASH:-}" ]; then
+  # As shell.sh: the apps' Makefiles need the µOS++ clones before CMake runs.
+  [ -f build/xpacks/@micro-os-plus/micro-os-plus-iii/CMakeLists.txt ] || scripts/clone-deps.sh || exit 1
   EXTRA=""
   for d in $APPS_DIRS; do
     make -s -C tests/rp2350-unix-mixt/$d || exit 1

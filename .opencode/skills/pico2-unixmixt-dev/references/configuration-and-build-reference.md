@@ -16,16 +16,16 @@ If code/config changes, update both this file and the corresponding docs.
   compiler/OpenOCD.
 - Host requirements: CMake ≥ 3.25 for `CMakePresets.json` (top-level
   `cmake_minimum_required` is 3.20), Ninja, Python 3, Git, xpm.
-- `scripts/clone-deps.sh` clones under `build/xpacks/`, at pinned commits that hold the patches below (since 30 December 2026 on the dan-maio branches, not applied: `patches.md`):
-  - `@micro-os-plus/micro-os-plus-iii` (`smp-2026-11-27`) + 8 patches in
-    `patches/micro-os-plus-iii/` (the RISC-V port + 1 in `patches/micro-os-plus-iii-riscv/`)
-  - `@micro-os-plus/micro-os-plus-iii-cortexm` (`smp`, ARM root)
-  - `@micro-os-plus/micro-os-plus-iii-devices-rp2xxx` (`smp`, ARM root)
-  - `@micro-os-plus/micro-os-plus-iii-riscv` (`smp`, RISC-V root)
+- `scripts/clone-deps.sh` (run by the CMake configure, so at each build) clones under `build/xpacks/` at pinned commits and applies the patches below (µOS++ 8.1; history of mmu-pico2's `smp` setup: `patches.md`):
+  - `@micro-os-plus/micro-os-plus-iii` (`smp-development-8.1`) + 9 patches in
+    `patches/micro-os-plus-iii/` (local branch `tlb-smmu-local`)
+  - `@micro-os-plus/micro-os-plus-iii-cortexm` (`smp-development-8.1`, + 1 patch, ARM root)
+  - `@micro-os-plus/micro-os-plus-iii-devices-rp2xxx` (`smp`, no 8.1 branch, ARM root)
+  - `@micro-os-plus/micro-os-plus-iii-riscv` (`smp-development-8.1`, + 2 patches, RISC-V root)
   - `@dan-maio/SCL-shared-new` (`master`) + its submodule
-    `common-elf-reader`, with 7 patches in `patches/SCL-shared-new/` (0007
-    adds the streamed split-set loader) and 1 patch in
-    `patches/elf32_read_parse-new/`.
+    `common-elf-reader`, at a commit that holds the 7 patches in
+    `patches/SCL-shared-new/` (0007 adds the streamed split-set loader) and
+    the 1 in `patches/elf32_read_parse-new/` (history, not applied).
   - Environment overrides: `UOS_GIT_BASE`, `UOS_KERNEL_BRANCH`,
     `UOS_CORTEXM_BRANCH`, `UOS_RISCV_BRANCH`, `UOS_RP2XXX_BRANCH`,
     `SCL_GIT_BASE`, `SCL_BRANCH`.

@@ -1,7 +1,7 @@
-From ac293d6adad83e128f5d8469e48294a520e77a9d Mon Sep 17 00:00:00 2001
+From 442b20d5386e77a13bb84fd7ad01ae5c8cf98c98 Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Thu, 17 Dec 2026 08:15:20 +0200
-Subject: [PATCH] cortexm-pico2 psram: really drain the direct-mode RX FIFO
+Subject: [PATCH 4/8] cortexm-pico2 psram: really drain the direct-mode RX FIFO
 
 `(void) reg (QMI_DIRECT_RX);` does not read the register in C++ (GCC:
 "conversion to void will not access object of type volatile uint32_t"),

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # clone-deps.sh - fetch the µOS++ IIIe SMP packages this project builds on,
 # micro-os style: each one a git clone under
 #
@@ -8,22 +8,35 @@
 # consumed by CMake as INTERFACE libraries (micro-os-plus::iii, ::cortexm-rp2350,
 # ::soc-rp2350, ::riscv). Only the packages the two roots need are cloned.
 #
-# The project's former local patches (kernel, ports, SCL, common-elf-reader;
-# patches.md) are on these branches since 30 December 2026: the clones are
-# used as they are.
+# This tree builds on µOS++ 8.1: the branches smp-development-8.1 of the
+# kernel and the two ports (dan-maio's micro-os-plus-iii-suite, branch
+# smp-development-8.1, pins the same commits).
+#
+# Then the kernel gets the local patches in patches/micro-os-plus-iii/
+# (scheduler::cpu_online() CPU hot-plug, SMP wake placement, two PSRAM fixes,
+# a multicore volatile fix, no kernel lock in a mutex before the scheduler,
+# context-switch hooks, Core 1's mscratch, the weak C++ exception globals),
+# the RISC-V port those in
+# patches/micro-os-plus-iii-riscv/ and the Cortex-M port those in
+# patches/micro-os-plus-iii-cortexm/ (user mode), applied with
+# `git am` on a local branch, so `git log` in the clone shows them. The
+# CMake configure runs this script, so the patches are applied at each build
+# (a patch added to patches/ makes the next build configure again).
 #
 # It also clones SCL, the Shared-Code Loader (its scl::reloc loads the .ELF
 # apps, docs/cpp_apps_design.md), into
 #
 #     <build>/xpacks/@dan-maio/SCL-shared-new
 #
-# with its common-elf-reader submodule.
+# at a commit that already holds this project's SCL and common-elf-reader
+# changes (patches/SCL-shared-new/ and patches/elf32_read_parse-new/ are
+# history: on SCL's master since 30 December 2026, not applied).
 #
 # Usage:
 #   scripts/clone-deps.sh [build-folder]       (default: build)
 #
-# Re-running it is safe: a package already cloned is left alone. To start
-# over, delete <build>/xpacks.
+# Re-running it is safe: a package already cloned is left alone, and the
+# patches are not applied twice. To start over, delete <build>/xpacks.
 #
 # Branches/URL can be overridden from the environment, e.g.
 #   UOS_GIT_BASE=https://github.com/dan-maio UOS_KERNEL_BRANCH=smp scripts/clone-deps.sh
@@ -39,21 +52,25 @@ esac
 XP="$BUILD/xpacks/@micro-os-plus"
 
 UOS_GIT_BASE=${UOS_GIT_BASE:-https://github.com/dan-maio}
-UOS_KERNEL_BRANCH=${UOS_KERNEL_BRANCH:-smp-2026-11-27}
-UOS_CORTEXM_BRANCH=${UOS_CORTEXM_BRANCH:-smp}
-UOS_RISCV_BRANCH=${UOS_RISCV_BRANCH:-smp}
+UOS_KERNEL_BRANCH=${UOS_KERNEL_BRANCH:-smp-development-8.1}
+UOS_CORTEXM_BRANCH=${UOS_CORTEXM_BRANCH:-smp-development-8.1}
+UOS_RISCV_BRANCH=${UOS_RISCV_BRANCH:-smp-development-8.1}
 UOS_RP2XXX_BRANCH=${UOS_RP2XXX_BRANCH:-smp}
 SCL_GIT_BASE=${SCL_GIT_BASE:-$UOS_GIT_BASE}
 SCL_BRANCH=${SCL_BRANCH:-master}
 # The commits used, not the branch tips (a tip moves, the build must not):
-# the branch tips of 30 December 2026, with the project's changes; SCL's
-# pins its common-elf-reader submodule at 6dce2509. Moving one means
-# re-testing on the boards.
-UOS_KERNEL_COMMIT=${UOS_KERNEL_COMMIT:-3824ea3ce6320a6fa61292c577bfc9fa2f708f75}
-UOS_CORTEXM_COMMIT=${UOS_CORTEXM_COMMIT:-c515893df65b47a4acb2dbd76242d331f5f1c0d3}
-UOS_RISCV_COMMIT=${UOS_RISCV_COMMIT:-b524aa7221cda5712839e0ab7a0607c4ad803404}
+# the µOS++ ones are those dan-maio's micro-os-plus-iii-suite (branch
+# smp-development-8.1) pins; SCL's pins its common-elf-reader submodule at
+# 6dce2509. Moving one means re-applying and re-testing the patches, and
+# updating patches.md.
+UOS_KERNEL_COMMIT=${UOS_KERNEL_COMMIT:-1f9ef2d704c433e4245f053f7ba771027cb9e108}
+UOS_CORTEXM_COMMIT=${UOS_CORTEXM_COMMIT:-558b73877c9e4ef11d0953cff650dcc7ef631069}
+UOS_RISCV_COMMIT=${UOS_RISCV_COMMIT:-2dbf55ba2746f6aff873fde42a267fdee891071a}
 UOS_RP2XXX_COMMIT=${UOS_RP2XXX_COMMIT:-45fb301bbc4885b80918575db2a9d7ab5a1e2421}
 SCL_COMMIT=${SCL_COMMIT:-4605693c2ef8615ba20621703733553cc36f5e56}
+
+# The local branch the kernel patches are committed on.
+LOCAL_BRANCH=tlb-smmu-local
 
 clone() { # <repo> <branch> <commit> [<base-url> [<parent-folder>]]
   base=${4:-$UOS_GIT_BASE}
@@ -71,6 +88,41 @@ clone() { # <repo> <branch> <commit> [<base-url> [<parent-folder>]]
   git -C "$dest" submodule update -q --init --recursive
 }
 
+patch_clone() { # <clone-folder> <patches-folder> <what, for messages>
+  # The patches not yet on the local branch (compared by subject), so a
+  # clone patched by an earlier run gets only the new ones.
+  local p subj todo=()
+  local have=""
+  if git -C "$1" rev-parse --verify -q "refs/heads/$LOCAL_BRANCH" >/dev/null; then
+    have=$(git -C "$1" log --format=%s "$LOCAL_BRANCH")
+  fi
+  for p in "$2"/*.patch; do
+    subj=$(git -C "$1" mailinfo /dev/null /dev/null <"$p" | sed -n 's/^Subject: //p')
+    printf '%s\n' "$have" | grep -qxF -- "$subj" || todo+=("$p")
+  done
+  if [ ${#todo[@]} -eq 0 ]; then
+    echo "==> $3: patches already on branch $LOCAL_BRANCH"
+    return
+  fi
+  local created=0
+  if [ -z "$have" ]; then
+    git -C "$1" switch -c "$LOCAL_BRANCH"
+    created=1
+  else
+    git -C "$1" switch -q "$LOCAL_BRANCH"
+  fi
+  echo "==> $3: applying ${#todo[@]} patch(es) from $2 on branch $LOCAL_BRANCH"
+  if ! git -C "$1" am "${todo[@]}"; then
+    git -C "$1" am --abort || true
+    if [ $created -eq 1 ]; then
+      git -C "$1" switch -q -
+      git -C "$1" branch -D "$LOCAL_BRANCH"
+    fi
+    echo "ERROR: the patches in $2 do not apply" >&2
+    exit 1
+  fi
+}
+
 mkdir -p "$XP"
 clone micro-os-plus-iii                "$UOS_KERNEL_BRANCH"  "$UOS_KERNEL_COMMIT"
 clone micro-os-plus-iii-cortexm        "$UOS_CORTEXM_BRANCH" "$UOS_CORTEXM_COMMIT"
@@ -81,9 +133,15 @@ clone micro-os-plus-iii-devices-rp2xxx "$UOS_RP2XXX_BRANCH"  "$UOS_RP2XXX_COMMIT
 SCL_XP="$BUILD/xpacks/@dan-maio"
 mkdir -p "$SCL_XP"
 clone SCL-shared-new "$SCL_BRANCH" "$SCL_COMMIT" "$SCL_GIT_BASE" "$SCL_XP"
-# A clone made before submodules were fetched: fetch them now.
+# A clone made before submodules were fetched: fetch them now (only then:
+# an update would move a patched submodule back to its recorded commit).
 [ -e "$SCL_XP/SCL-shared-new/common-elf-reader/.git" ] ||
   git -C "$SCL_XP/SCL-shared-new" submodule update --init --recursive
+
+# --- Local patches ------------------------------------------------------------
+patch_clone "$XP/micro-os-plus-iii" "$HERE/patches/micro-os-plus-iii" micro-os-plus-iii
+patch_clone "$XP/micro-os-plus-iii-riscv" "$HERE/patches/micro-os-plus-iii-riscv" micro-os-plus-iii-riscv
+patch_clone "$XP/micro-os-plus-iii-cortexm" "$HERE/patches/micro-os-plus-iii-cortexm" micro-os-plus-iii-cortexm
 
 echo
 echo "Done. Packages in $BUILD/xpacks:"

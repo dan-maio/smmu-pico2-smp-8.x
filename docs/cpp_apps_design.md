@@ -65,7 +65,7 @@ library of ELF loaders for Cortex-M, built as INTERFACE CMake targets like
 µOS++. `scripts/clone-deps.sh` clones it, with its `common-elf-reader`
 submodule (`--recurse-submodules`), into `build/xpacks/@dan-maio/`, and
 applies the patches of `patches/` that are not yet on the local branch
-(`tlb-smmu-local`, matched by subject); since 30 December 2026 they are on the dan-maio branches and no longer applied: `patches.md`.
+(`tlb-smmu-local`, matched by subject); since 30 December 2026 SCL's are on its `master` and no longer applied (history: `patches.md`).
 
 What `scl::reloc` does, and why it fits:
 

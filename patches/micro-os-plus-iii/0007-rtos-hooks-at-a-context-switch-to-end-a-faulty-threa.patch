@@ -1,8 +1,8 @@
-From f4846f04b51f1d5c72a7cfcfdd528c2ee31d7c58 Mon Sep 17 00:00:00 2001
+From 09d63d84235a5fa235f0badb8ffe020c0147afe9 Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Fri, 25 Dec 2026 09:06:40 +0200
-Subject: [PATCH] rtos: hooks at a context switch, to end a faulty thread, not
- the system
+Subject: [PATCH 7/8] rtos: hooks at a context switch, to end a faulty thread,
+ not the system
 
 os_rtos_thread_switch_out_hook (thread, frame, magic_ok) is called for a
 running thread that is switched out, instead of the abort on a damaged
@@ -23,10 +23,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 60 insertions(+), 3 deletions(-)
 
 diff --git a/include/cmsis-plus/rtos/os-thread.h b/include/cmsis-plus/rtos/os-thread.h
-index 439ded1e..de082d89 100644
+index a1cc60a9..d88e4463 100644
 --- a/include/cmsis-plus/rtos/os-thread.h
 +++ b/include/cmsis-plus/rtos/os-thread.h
-@@ -65,6 +65,33 @@ os_rtos_idle_actions (void);
+@@ -66,6 +66,33 @@ os_rtos_idle_actions (void);
   */
  #pragma GCC diagnostic pop
  
@@ -60,7 +60,7 @@ index 439ded1e..de082d89 100644
  namespace os
  {
    namespace rtos
-@@ -1306,6 +1333,15 @@ namespace os
+@@ -1445,6 +1472,15 @@ namespace os
        result_t
        flags_raise (flags::mask_t mask, flags::mask_t* oflags = nullptr);
  
@@ -76,7 +76,7 @@ index 439ded1e..de082d89 100644
        flags::mask_t
        flags_get (flags::mask_t mask,
                   flags::mode_t mode = flags::mode::all | flags::mode::clear);
-@@ -2440,9 +2476,12 @@ namespace os
+@@ -2875,9 +2911,12 @@ namespace os
                // Ready state set in above link().
              }
  
@@ -93,10 +93,10 @@ index 439ded1e..de082d89 100644
                // The `\n` is intentional, to make the message more readable,
                // since it can occur inside another message.
 diff --git a/src/rtos/os-core.cpp b/src/rtos/os-core.cpp
-index a5fae25b..ade533d0 100644
+index 9f644191..f6e0a70e 100644
 --- a/src/rtos/os-core.cpp
 +++ b/src/rtos/os-core.cpp
-@@ -40,6 +40,17 @@ namespace
+@@ -49,6 +49,17 @@ namespace
  #endif /* defined(OS_HAS_INTERRUPTS_STACK) */
  } // namespace
  
@@ -114,7 +114,7 @@ index a5fae25b..ade533d0 100644
  namespace os
  {
    /**
-@@ -689,6 +700,11 @@ namespace os
+@@ -952,6 +963,11 @@ namespace os
                    }
                }
  
@@ -126,13 +126,13 @@ index a5fae25b..ade533d0 100644
              instrumentation::thread::active (scheduler::current_thread_[cpu]);
  #else
              instrumentation::thread::suspended (
-@@ -701,6 +717,8 @@ namespace os
-             scheduler::current_thread_
-                 = scheduler::ready_threads_list_.unlink_head ();
+@@ -976,6 +992,8 @@ namespace os
+               }
+             is_time_slice_rotation_ = false;
  
-+            os_rtos_thread_switch_in_hook (scheduler::current_thread_);
++            os_rtos_thread_switch_in_hook (scheduler::current_thread ());
 +
-             instrumentation::thread::active (scheduler::current_thread_);
+             instrumentation::thread::active (scheduler::current_thread ());
  #endif /* defined(OS_USE_SMP_SCHEDULER) */
            }
 -- 

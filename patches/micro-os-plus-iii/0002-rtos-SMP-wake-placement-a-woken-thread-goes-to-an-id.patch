@@ -1,7 +1,7 @@
-From dd9f4c1088a1e2a7bc4390e3ea7aaa0dd9f6ac8c Mon Sep 17 00:00:00 2001
+From 5b24d9afeb441123e6200ab24d1212925b0f0079 Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Tue, 15 Dec 2026 10:55:32 +0200
-Subject: [PATCH 2/2] rtos: SMP wake placement, a woken thread goes to an idle
+Subject: [PATCH 2/8] rtos: SMP wake placement, a woken thread goes to an idle
  CPU
 
 thread::resume() used to reschedule only the waking CPU, and send an IPI
@@ -28,7 +28,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 58 insertions(+), 20 deletions(-)
 
 diff --git a/src/rtos/os-thread.cpp b/src/rtos/os-thread.cpp
-index ab6693fa..4086ee18 100644
+index aa0afea7..9faf1143 100644
 --- a/src/rtos/os-thread.cpp
 +++ b/src/rtos/os-thread.cpp
 @@ -25,6 +25,10 @@
@@ -42,11 +42,11 @@ index ab6693fa..4086ee18 100644
  
  extern "C" void __attribute__ ((weak))
  port_smp_ipi (unsigned cpu)
-@@ -721,27 +725,61 @@ namespace os
+@@ -739,27 +743,61 @@ namespace os
  
        instrumentation::thread::ready (this);
  
--      port::scheduler::reschedule ();
+-      scheduler::internal_reschedule ();
 -
  #if defined(OS_USE_SMP_SCHEDULER) && (OS_NCPU > 1)
 -      // If the waking CPU is not in this thread's affinity mask,
@@ -104,7 +104,7 @@ index ab6693fa..4086ee18 100644
 +          }
 +        else
 +          {
-+            port::scheduler::reschedule ();
++            scheduler::internal_reschedule ();
 +            if ((aff & (1u << this_cpu)) == 0)
 +              {
 +                for (unsigned c = 0; c < OS_NCPU; ++c)
@@ -120,7 +120,10 @@ index ab6693fa..4086ee18 100644
 +          }
 +      }
 +#else
-+      port::scheduler::reschedule ();
++      scheduler::internal_reschedule ();
  #endif
  
  #endif
+-- 
+2.56.1
+

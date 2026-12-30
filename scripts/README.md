@@ -13,7 +13,10 @@ date: "21 December 2026"
   build into `build/xpacks/@micro-os-plus/...`, mirroring the project's
   package layout, plus SCL (the Shared-Code Loader, `scl::reloc`) into
   `build/xpacks/@dan-maio/SCL-shared-new` at pinned commits; they hold the
-  patches of `patches/` (since 30 December 2026 on the dan-maio branches, not applied: `patches.md`).
+  patches of `patches/` for the kernel and the two ports (µOS++ 8.1,
+  `smp-development-8.1`); the CMake configure runs it, so they are applied
+  at each build. SCL's and common-elf-reader's patches are history (on
+  SCL's `master` since 30 December 2026, not applied: `patches.md`).
 - `format-sdcard.sh` prepares a microSD card with an MBR layout: a FAT32
   first partition for apps, libraries and data, and a raw second partition
   used by the TLB swap backend as cold swap. The scripts run on the developer host: `clone-deps.sh` materialises the µOS++ dependency tree and `format-sdcard.sh` creates the FAT32 plus raw-swap MBR layout expected by the SD backend.

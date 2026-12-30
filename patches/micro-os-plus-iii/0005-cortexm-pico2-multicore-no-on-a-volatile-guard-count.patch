@@ -1,8 +1,8 @@
-From 9d3bd338258df52ff675d39d253da4da6ff1d8c4 Mon Sep 17 00:00:00 2001
+From 642d9b436b2620d8b11c96960a26757f53495f1a Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Thu, 17 Dec 2026 09:02:16 +0200
-Subject: [PATCH] cortexm-pico2/multicore: no ++ on a volatile guard counter
- (C++20 -Wvolatile)
+Subject: [PATCH 5/8] cortexm-pico2/multicore: no ++ on a volatile guard
+ counter (C++20 -Wvolatile)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

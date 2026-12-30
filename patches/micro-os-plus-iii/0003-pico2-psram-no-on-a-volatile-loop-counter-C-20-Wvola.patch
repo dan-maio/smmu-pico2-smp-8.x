@@ -1,7 +1,7 @@
-From a1c801dfe1e242096af54507dc1afd1313424a33 Mon Sep 17 00:00:00 2001
+From dd5c138f9219253df85d83d72339303c2028286c Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Thu, 17 Dec 2026 08:13:28 +0200
-Subject: [PATCH] pico2 psram: no ++ on a volatile loop counter (C++20
+Subject: [PATCH 3/8] pico2 psram: no ++ on a volatile loop counter (C++20
  -Wvolatile)
 
 The PSRAM reset delays count with a volatile j; ++j on a volatile is

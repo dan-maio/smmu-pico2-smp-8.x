@@ -60,8 +60,11 @@ Read the docs relevant to the change, remembering which are historical:
 - Pinned xPacks (`package.json`): ARM GCC 15.2.1-1.1.1, RISC-V GCC
   15.2.0-1.1, OpenOCD 0.12.0-7.1; `xpacks/.bin` mandatory. CMake refuses
   non-xPack compilers.
-- `scripts/clone-deps.sh` clones/patches µOS++ (6 patches), SCL-shared-new
-  (7 patches; 0007 = streamed split-set) and `common-elf-reader` (1 patch).
+- `scripts/clone-deps.sh` (run by the CMake configure: at each build)
+  clones the µOS++ 8.1 packages (`smp-development-8.1`) and applies their
+  patches on `tlb-smmu-local`: kernel 9, RISC-V port 2, Cortex-M port 1.
+  SCL-shared-new and `common-elf-reader` hold their former patches (7 and
+  1; 0007 = streamed split-set): history, not applied.
 - Board tests are user-run unless explicitly authorized. Hardware is WeAct
   RP2350B (16 MB) by default; `pico2` profile uses same pins/first 4 MB.
 

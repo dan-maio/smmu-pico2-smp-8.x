@@ -96,7 +96,10 @@ says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
 ## Dependency changes (µOS++, SCL) before they go upstream
 
 The dependencies are pinned commits on dan-maio's GitHub (clone-deps.sh,
-patches.md Section 0). To test a change to them without touching the repos:
+patches.md Section 0). In the smp-8.x trees (cortex-m33-pico2-smp-8.x, mmu-pico2-smp-8.x; µOS++ 8.1) the kernel
+and port changes stay in `patches/` (applied at each build): there, a new
+change is a new patch file, and `REPO=<that tree> brd.sh` tests it. To test
+a change to them without touching the repos:
 1. clone the dependency repos into the scratchpad, commit the change there,
    add `<name>.git` symlinks;
 2. a scratch copy of the project (`git clone <repo>`, `xpm install`), then

@@ -65,6 +65,21 @@ set (UOS_XPACKS_DIR "${PROJECT_SOURCE_DIR}/build/xpacks"
      CACHE PATH "Folder with @micro-os-plus/<package> (scripts/clone-deps.sh)")
 set (UOS_KERNEL_DIR "${UOS_XPACKS_DIR}/@micro-os-plus/micro-os-plus-iii")
 
+# The local patches (patches/<package>/) are applied at each build:
+# configure runs scripts/clone-deps.sh, which clones what is missing and
+# applies the patches not yet on the local branch (a quick no-op when all
+# are there). CONFIGURE_DEPENDS: a patch added to patches/ makes the next
+# build configure again, so it is applied before the build.
+file (GLOB _uos_patches CONFIGURE_DEPENDS
+      "${PROJECT_SOURCE_DIR}/patches/micro-os-plus-iii*/*.patch")
+get_filename_component (_uos_build_dir "${UOS_XPACKS_DIR}" DIRECTORY)
+execute_process (
+  COMMAND "${PROJECT_SOURCE_DIR}/scripts/clone-deps.sh" "${_uos_build_dir}"
+  RESULT_VARIABLE _uos_deps_rc)
+if (NOT _uos_deps_rc EQUAL 0)
+  message (FATAL_ERROR "scripts/clone-deps.sh failed (the patches in patches/ do not apply?)")
+endif ()
+
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   set (_uos_packages micro-os-plus-iii micro-os-plus-iii-riscv)
 else ()

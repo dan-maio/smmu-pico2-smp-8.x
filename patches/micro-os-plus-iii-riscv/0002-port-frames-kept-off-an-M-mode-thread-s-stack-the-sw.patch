@@ -1,8 +1,8 @@
-From e86e5ecd6f629a9971678f4c9dcfee322b0b3e18 Mon Sep 17 00:00:00 2001
+From df0a9fc69850fa969f2f4830eb45fa7a7ca98d59 Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Sat, 26 Dec 2026 08:51:26 +0200
-Subject: [PATCH] port: frames kept off an M-mode thread's stack: the switch-in
- hook may move a frame
+Subject: [PATCH 2/2] port: frames kept off an M-mode thread's stack: the
+ switch-in hook may move a frame
 
 riscv_port_switch_in_hook (thread, frame) returns the frame to resume: the
 application may move it, for a thread whose stack has a guard at its

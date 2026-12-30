@@ -1,7 +1,7 @@
-From b53900ccd837cca3e6eb6e82021af8633d71b7c3 Mon Sep 17 00:00:00 2001
+From ece9f7fbbd081ed508091c80adb427efb48ea5f1 Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Tue, 15 Dec 2026 10:55:32 +0200
-Subject: [PATCH 1/2] rtos: SMP CPU hot-plug, scheduler::cpu_online()
+Subject: [PATCH 1/8] rtos: SMP CPU hot-plug, scheduler::cpu_online()
 
 cpu_online (cpu, false) takes a CPU out of thread scheduling without
 touching any thread's cpu_affinity(): from its next switch it runs only
@@ -24,18 +24,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 65 insertions(+), 1 deletion(-)
 
 diff --git a/include/cmsis-plus/rtos/os-sched.h b/include/cmsis-plus/rtos/os-sched.h
-index 797c641b..01a9e1b5 100644
+index 6bb29b05..923f887f 100644
 --- a/include/cmsis-plus/rtos/os-sched.h
 +++ b/include/cmsis-plus/rtos/os-sched.h
-@@ -57,6 +57,7 @@ namespace os
-       extern bool is_preemptive_;
- #if defined(OS_USE_SMP_SCHEDULER)
+@@ -74,6 +74,7 @@ namespace os
        extern thread* volatile current_thread_[OS_NCPU];
+       // One for each core; use `internal_request_rotation()`.
+       extern bool internal_is_rotation_requested_[OS_NCPU];
 +      extern volatile uint32_t cpu_online_mask_;
  #else
        extern thread* volatile current_thread_;
- #endif /* defined(OS_USE_SMP_SCHEDULER) */
-@@ -69,6 +70,35 @@ namespace os
+       // Use `internal_request_rotation()`.
+@@ -89,6 +90,35 @@ namespace os
         * @endcond
         */
  
@@ -72,10 +72,10 @@ index 797c641b..01a9e1b5 100644
         * @brief Initialise the RTOS scheduler.
         * @par Parameters
 diff --git a/src/rtos/os-core.cpp b/src/rtos/os-core.cpp
-index cc5f6172..afdbf553 100644
+index a919f8de..9f644191 100644
 --- a/src/rtos/os-core.cpp
 +++ b/src/rtos/os-core.cpp
-@@ -151,6 +151,34 @@ namespace os
+@@ -204,6 +204,34 @@ namespace os
  #if defined(OS_USE_SMP_SCHEDULER)
        // One idle thread per CPU (secondary cores register theirs at boot).
        thread* os_idle_thread_core[OS_NCPU] = {nullptr};
@@ -110,7 +110,7 @@ index cc5f6172..afdbf553 100644
  #endif /* defined(OS_USE_SMP_SCHEDULER) */
  
  #pragma GCC diagnostic push
-@@ -526,6 +554,11 @@ namespace os
+@@ -712,6 +740,11 @@ namespace os
                  return (cpu == static_cast<unsigned> (name[4] - '0'));
                }
            }
@@ -123,10 +123,10 @@ index cc5f6172..afdbf553 100644
        }
  #endif /* defined(OS_USE_SMP_SCHEDULER) */
 diff --git a/src/rtos/os-thread.cpp b/src/rtos/os-thread.cpp
-index c69e3716..ab6693fa 100644
+index a0259f62..aa0afea7 100644
 --- a/src/rtos/os-thread.cpp
 +++ b/src/rtos/os-thread.cpp
-@@ -734,7 +734,8 @@ namespace os
+@@ -752,7 +752,8 @@ namespace os
          {
            for (unsigned c = 0; c < OS_NCPU; ++c)
              {
@@ -136,3 +136,6 @@ index c69e3716..ab6693fa 100644
                  {
                    port_smp_ipi (c);
                    break;
+-- 
+2.56.1
+

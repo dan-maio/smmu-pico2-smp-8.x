@@ -1,0 +1,52 @@
+From 34a649f1ca015053b0325c66f971cc86037fa988 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Wed, 30 Dec 2026 07:58:14 +0200
+Subject: [PATCH] rtos: the C++ exception globals of a thread are weak
+
+__cxa_get_globals() and __cxa_get_globals_fast() return the state the
+kernel keeps in each thread. An application may need it elsewhere: a
+thread without privilege reads and writes this state itself, so it must
+be in memory the thread may write, not in the thread object. Weak, so
+such an application defines its own; nothing changes for the others.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/rtos/os-core.cpp | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/src/rtos/os-core.cpp b/src/rtos/os-core.cpp
+index f6e0a70e..e5eab220 100644
+--- a/src/rtos/os-core.cpp
++++ b/src/rtos/os-core.cpp
+@@ -1284,7 +1284,9 @@ __errno (void)
+ // `catch` block would destroy it.
+ 
+ // These definitions, specified by the Itanium C++ ABI, replace those in the
+-// library, and return the state of the current thread. They are referred
++// library, and return the state of the current thread. They are weak: an
++// application that keeps this state elsewhere (for a thread without
++// privilege, in memory the thread may write) defines its own. They are referred
+ // only by the exception handling code, so the linker discards them when the
+ // exceptions are not used.
+ 
+@@ -1305,7 +1307,7 @@ namespace __cxxabiv1
+      * The structure is not public; it has at most three words, all zero
+      * initially.
+      */
+-    __cxa_eh_globals*
++    __cxa_eh_globals* __attribute__ ((weak))
+     __cxa_get_globals () noexcept
+     {
+       return static_cast<__cxa_eh_globals*> (
+@@ -1318,7 +1320,7 @@ namespace __cxxabiv1
+      * by the same thread. There is nothing to allocate, so there is no
+      * difference.
+      */
+-    __cxa_eh_globals*
++    __cxa_eh_globals* __attribute__ ((weak))
+     __cxa_get_globals_fast () noexcept
+     {
+       return __cxa_get_globals ();
+-- 
+2.56.1
+

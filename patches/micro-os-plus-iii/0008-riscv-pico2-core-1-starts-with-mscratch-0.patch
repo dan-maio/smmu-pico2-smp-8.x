@@ -1,7 +1,7 @@
-From ba3f8fe138a7f6a98bd44142f8147f1929557631 Mon Sep 17 00:00:00 2001
+From 0a05c612a33f2317b48183adf152479982d953a0 Mon Sep 17 00:00:00 2001
 From: dan <dan.maio56@gmail.com>
 Date: Fri, 25 Dec 2026 20:54:09 +0200
-Subject: [PATCH] riscv-pico2: core 1 starts with mscratch 0
+Subject: [PATCH 8/8] riscv-pico2: core 1 starts with mscratch 0
 
 The port's trap entry (RISCV_USER_MODE) reads there whether the hart was
 in U-mode.

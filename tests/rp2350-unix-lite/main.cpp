@@ -8855,33 +8855,47 @@ struct memstat_t
   bool     learned;
   uint32_t learn_stack, learn_tstack, learn_heap;
 };
-static memstat_t* s_memstat;
-static unsigned   s_nmemstat;
-static unsigned   s_memstat_cap; /* grows as more distinct apps run (no fixed cap) */
-static mutex      s_memstat_mtx{ "memstat" };
-
-/* Make room for at least `need` entries; the table grows from the OS heap
- * (no fixed app count). Lock held. */
-static bool
-memstat_ensure_l (unsigned need)
+/* The entries, in chunks of 8 from the OS heap (no fixed app count). Never
+ * copied or moved: that heap is small, and one growing table may find no
+ * free piece big enough for it (and its copy). */
+struct memstat_chunk_t
 {
-  if (need <= s_memstat_cap)
-    return true;
-  unsigned ncap = s_memstat_cap ? s_memstat_cap : 16u;
-  while (ncap < need && ncap < 4096u)
-    ncap *= 2u;
-  os_alloc_scope oas;
-  memstat_t*     ns = new (std::nothrow) memstat_t[ncap];
-  if (ns == nullptr)
-    return false;
-  if (s_memstat != nullptr)
+  memstat_chunk_t* next;
+  memstat_t        e[8];
+};
+static memstat_chunk_t* s_memstat;
+static unsigned         s_nmemstat;
+static mutex            s_memstat_mtx{ "memstat" };
+
+/* Entry i (< s_nmemstat); the lock held. */
+static memstat_t*
+memstat_at_l (unsigned i)
+{
+  memstat_chunk_t* c = s_memstat;
+  for (; i >= 8u; i -= 8u)
+    c = c->next;
+  return &c->e[i];
+}
+
+/* A new, zeroed entry, or null when the OS heap has no room; the lock held. */
+static memstat_t*
+memstat_add_l (void)
+{
+  if (s_nmemstat % 8u == 0u)
     {
-      std::memcpy (ns, s_memstat, s_nmemstat * sizeof (memstat_t));
-      delete[] s_memstat;
+      os_alloc_scope   oas;
+      memstat_chunk_t* c = new (std::nothrow) memstat_chunk_t;
+      if (c == nullptr)
+        return nullptr;
+      c->next             = nullptr;
+      memstat_chunk_t** l = &s_memstat;
+      while (*l)
+        l = &(*l)->next;
+      *l = c;
     }
-  s_memstat     = ns;
-  s_memstat_cap = ncap;
-  return true;
+  memstat_t* e = memstat_at_l (s_nmemstat++);
+  std::memset (e, 0, sizeof *e);
+  return e;
 }
 
 /* Every whole word of [lo, lo + len), the top one included: memstat_reach
@@ -8941,10 +8955,12 @@ memstat_tstack (proc_slot_t* p)
 static memstat_t*
 memstat_find_l (const char* name, bool guest)
 {
-  for (unsigned i = 0u; s_memstat && i < s_nmemstat; ++i)
-    if (std::strncmp (s_memstat[i].name, name, kMemstatName - 1u) == 0
-        && s_memstat[i].guest == guest)
-      return &s_memstat[i];
+  for (unsigned i = 0u; i < s_nmemstat; ++i)
+    {
+      memstat_t* e = memstat_at_l (i);
+      if (std::strncmp (e->name, name, kMemstatName - 1u) == 0 && e->guest == guest)
+        return e;
+    }
   return nullptr;
 }
 
@@ -9021,11 +9037,8 @@ memstat_note (proc_slot_t* p, bool killed)
       heap_max += static_cast<uint32_t> (p->xheap[i].hi - p->xheap[i].lo);
   s_memstat_mtx.lock ();
   memstat_t* e = memstat_find_l (p->name, p->is_guest);
-  if (e == nullptr && memstat_ensure_l (s_nmemstat + 1u)
-      && s_nmemstat < s_memstat_cap)
+  if (e == nullptr && (e = memstat_add_l ()) != nullptr)
     {
-      e = &s_memstat[s_nmemstat++];
-      std::memset (e, 0, sizeof *e);
       std::snprintf (e->name, sizeof e->name, "%.*s",
                      static_cast<int> (sizeof e->name - 1u), p->name);
       e->guest      = p->is_guest;
@@ -9090,9 +9103,9 @@ memstat_print (void)
             "  %-30s %4s %13s %13s %15s %13s\n", "app", "runs", "stack used/of",
             "thread st.", "heap peak/first", "next st/heap");
   uint32_t given = 0u, used = 0u, next = 0u;
-  for (unsigned i = 0u; s_memstat && i < s_nmemstat; ++i)
+  for (unsigned i = 0u; i < s_nmemstat; ++i)
     {
-      const memstat_t& e = s_memstat[i];
+      const memstat_t& e = *memstat_at_l (i);
       char ts[16];
       if (e.tstack_sz)
         std::snprintf (ts, sizeof ts, "%lu/%lu", static_cast<unsigned long> (e.tstack_max),
@@ -12188,6 +12201,10 @@ os_main (int argc, char* argv[])
 {
   (void)argc;
   (void)argv;
+  /* The OS heap's out-of-memory hook ends the system (bad_alloc). The
+   * plain new raises bad_alloc by itself; without the hook new (std::nothrow)
+   * returns null, as its callers here expect (memstat_add_l, ...). */
+  os::rtos::memory::get_default_resource ()->out_of_memory_handler (nullptr);
 #if INTERACTIVE_SHELL
   tlb_uos_set_semihosting (false);
   /* Let OpenOCD release the probe and host term.py/mux.py open /dev/ttyACM0

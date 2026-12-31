@@ -57,11 +57,14 @@ description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP
 | PiZero (PSRAM) | ~/Downloads/cortex-m33/cortex-m33-pico2 | 0416:5951 | XV-Link, ttyACM0 or 1 | ARM 471/0/1, RISC-V 469/0/4 |
 | Pico 2 (4 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
 | WeAct (16 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
-| PiZero, µOS++ 8.1 | ~/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x (`REPO=`) | 0416:5951 | as above | ARM 471/0/1, RISC-V 469/0/4 (2026-12-30) |
-| Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-30) |
-| WeAct, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-30) |
+| PiZero, µOS++ 8.1 | ~/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x (`REPO=`) | 0416:5951 | as above | ARM 471/0/1, RISC-V 469/0/4 (2026-12-31) |
+| Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-31) |
+| WeAct, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-31) |
 
-Counts are from 068b7b2 / e392e40. **A count below the table with fail 0 is a
+Without `REPO=`, `brd.sh` builds and flashes the older tree (rows 1 to 3): for
+the µOS++ 8.1 trees always give it, also when run from inside them.
+
+The first three rows are from 068b7b2 / e392e40, the 8.1 rows with the race fix. **A count below the table with fail 0 is a
 hang in the next check, not a pass** (the WeAct "218" was `guard amo c` hung):
 never record it as a pass.
 
@@ -102,6 +105,21 @@ says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
   and next time read `g_current_check` and the PCs before anything else.
 - `tlb_sd_init failed (rc=-10/-11)` before 2026-12-28 builds: reset in the
   middle of a card transfer; fixed since (CMD12, wait, retry).
+
+- `Error connecting DP: cannot read IDR`: no chip answers. Check that the board
+  is on and wired to this probe; if it is, re-plug **the probe itself**, a power
+  cycle of the board is not enough (Pico 2, 2026-12-31).
+- `unable to find a matching CMSIS-DAP device`: the probe is not on USB
+  (`lsusb`: `0416:5951` XV-Link, `2e8a:000c` Debug Probe).
+- `error submitting USB read` after an OpenOCD was killed: the probe is left in
+  a bad state; one plain `init; shutdown` run of OpenOCD clears it.
+- `Failed to read memory at 0xe000ed00` on both cores: the chip runs RISC-V. The
+  image in the flash decides the mode, not a power cycle; `brd.sh` handles both.
+- Start OpenOCD with its input from `/dev/null`. An image that uses semihosting
+  without opening its console writes to OpenOCD's standard input, and blocks for
+  ever when nothing reads it (the µOS++ `rtos-apis` hang, 2026-12-31).
+- After the tests of the µOS++ suite the board holds a test program, not this
+  OS: flash it again before looking for a fault.
 
 ## Changes made on another host (e.g. the macOS test, 2026-12-29)
 

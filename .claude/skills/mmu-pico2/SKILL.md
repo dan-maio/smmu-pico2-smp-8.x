@@ -22,11 +22,14 @@ SD card at `exec`); big data lives in VMEM (`docs/big_code_and_data.md`).
 | `code-in-flash` | code only in flash, big data in VMEM, libraries from the SD card, the `bigcpp` test |
 | `exec-lib-select` | `exec -l LIB ... APP`: the library chosen at exec (fixture `libs/alt`); merged into `code-in-flash` |
 | `main` | the stages up to `code-in-flash` |
-| `nemotron` | the latest work, ahead of `main`: a fault ends only the app, `kill -9`, files and pipes, swap I/O without the lock, user mode (`exec -u`) on both roots |
+| `nemotron` | the latest work on the older µOS++, ahead of `main`: a fault ends only the app, `kill -9`, files and pipes, swap I/O without the lock, user mode (`exec -u`) on both roots |
 
-New work: on `nemotron`, or branch from the stage it belongs to. Remote: `origin` =
-`/home/dan/Downloads/GIT/pico2-mmu.git` (local, bare). Never push anywhere
-else; ask before `push` unless the user just asked for it.
+This tree is the µOS++ 8.1 port: branch `smp-8.1`, made from `nemotron`; new
+work goes on it. Remotes: `origin` = `/home/dan/Downloads/GIT/mmu-pico2-smp-8.x.git`
+(local, bare, branch `smp-8.1`); `github` = `dan-maio/smmu-pico2-smp-8.x`,
+**public**, its `main` = this `smp-8.1`. Ask before every commit and push; push
+to `github` only when the user says so (`git push github smp-8.1:main`), after
+checking that the diff holds no password or key.
 
 ## Two boards, one source
 
@@ -55,8 +58,24 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
 - `cmake/os-config.cmake` turns the JSON profile into `gen/os_config.h`.
 - `patches/` — the local patches `scripts/clone-deps.sh` applies at each
   build (the CMake configure runs it) on the µOS++ 8.1 branches: kernel 9,
-  RISC-V port 2, Cortex-M port 1. SCL 7 and common-elf-reader 1 are
+  RISC-V port 2, Cortex-M port 2. SCL 7 and common-elf-reader 1 are
   history (on SCL's `master`, not applied). `patches.md` explains each.
+
+## µOS++ 8.1: pins and rules
+
+- `scripts/clone-deps.sh` pins the commits (kernel `1690a007`, Cortex-M port
+  `558b7387`, RISC-V port `f8b79200`), then applies `patches/`.
+- Cortex-M patch 0002 (`scheduler::locked()` with the interrupts masked) is in
+  the port since `0d0ff0e`: when the pin moves there or later, delete the patch.
+  The kernel's newer `d7ae9d23` changes only its own test platforms: no need to
+  move the pin for it.
+- **A core number, or data chosen by it, read with interrupts on is a race:** the
+  thread can move to the other core between the two reads. Get the current
+  thread with `cur_thread ()` (`main.cpp`; it masks the interrupts), not with
+  `scheduler::current_thread ()`, which takes the kernel's lock.
+- Such a race may never show on a board. It was found with a local QEMU model of
+  the RP2350 (`~/Desktop/rp2350-race-fixes-and-qemu-model/`, not in this
+  repository); with the fix the ARM root of `mmu-pico2` gives 219 / 0 there.
 
 ## User mode (`docs/TLB-SMMU-MIXT.md`, 6.4)
 
@@ -77,6 +96,7 @@ exceptions run in the app's thread; `__cxa_get_globals` (state in
 (`EH_GATED`). Guests too, also with libraries and a growing heap. On the Pico 2 (28 December 2026, with these,
 `uosapi`, `cppeh` and `eh-cppeh-ehx` with its libraries in the image via
 EXTRA_APPS, `brd.sh pico2`): ARM 219 / 0, RISC-V 219 / 0; WeAct ARM 219 / 0, RISC-V 219 / 0.
+The same on µOS++ 8.1 with the race fix (31 December 2026), both boards, both roots.
 
 Hardware facts proven on the board (2026-12-28; datasheet says otherwise):
 - Hazard3 `pmpaddr` reads back with bits 1:0 = 0: compare with `| 3u`.
@@ -147,10 +167,10 @@ make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux, bigcpp i
 - After changing a `.md`: `sh docs/build-pdf.sh`, then keep only the PDFs
   whose source changed (`git checkout --` the rest, and `docs/figures`).
 - Analyse before changing; don't guess; ask when unclear. Explain plainly.
-- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
 - Stop only processes you started; temporary files outside the tree.
 - Board runs: follow "Before every run" in `~/.claude/skills/board-test/SKILL.md`
   (ask which boards are on, one `brd.sh` per board, build every preset
   before flashing, hands off the probe while a run goes, stop after 2
   failed runs). Never blame the card or the board without proof.
-- Ask before commit and push; push only to the local bare origin, never GitHub.
+- Ask before commit and push (remotes: see "Branches").

@@ -23,8 +23,8 @@ for the project facts). Work from the repository root.
    [ -f build/xpacks/@micro-os-plus/micro-os-plus-iii/CMakeLists.txt ] || scripts/clone-deps.sh
    ```
    If `xpacks/.bin` is missing, stop and report it.
-2. The four images (configure a preset only if its build folder has no
-   `build.ninja`):
+2. The four images (`cmake --preset` also clones the pinned µOS++ and applies
+   `patches/`; report a patch that does not apply):
    ```sh
    for p in arm riscv weact-arm weact-riscv; do
      cmake --preset $p && cmake --build --preset $p; done
@@ -32,8 +32,11 @@ for the project facts). Work from the repository root.
    Collect `error:`, `warning:` and `overflowed` lines and the size lines.
 3. Host tests:
    ```sh
-      make -C tests/rp2350-unix-mixt/host test
+   make -C tests/rp2350-unix-mixt/host test
    ```
+   The `test` target is needed: without it make only builds. Expected 44 passed,
+   0 failed. `shm_cpp` has a 150 ms limit and can fail on a busy computer: run
+   it again alone, and report both results.
 4. `git status --short`: tracked files the build changed (should be none).
 
 ## Report
@@ -51,4 +54,5 @@ tree          : clean | changed: <files>
 Then errors and warnings verbatim. End with: board tests are the user's
 (`./shell.sh --root arm --all`, `./shell.sh --root riscv --all`, `--test`;
 `--board weact-rp2350` for the WeAct). A complete boot self-test on the Pico 2 with `--all` and the test apps (`brd.sh pico2`) is 219 / 0 (ARM
-root) / 219 / 0 (RISC-V root), then the shell; on the WeAct too.
+root) / 219 / 0 (RISC-V root), then the shell; on the WeAct too (µOS++ 8.1, 31 December
+2026).

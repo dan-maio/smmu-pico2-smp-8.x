@@ -5,25 +5,42 @@
 #   BUILDONLY=1  only build (no flash, no poll).
 #   NOFLASH=1  only poll (no build, no flash). Otherwise it always builds: make
 #   and cmake rebuild only what changed, so the image never holds stale apps.
+# The project: REPO=<folder> if given, else the one the current folder is in,
+# else the one this script is in. None of them: it stops, it never guesses.
 set -u
 BOARD=$1; ISA=$2
 D=$(dirname "$(readlink -f "$0")")
 case $BOARD in
-  pizero) Q=/home/dan/Downloads/cortex-m33/cortex-m33-pico2; VIDPID="0x0416 0x5951"; PFX=""
+  pizero) KIND=psram; VIDPID="0x0416 0x5951"; PFX=""
           CFG=(-DSYS_KHZ=250000 -DSD_SPI_MHZ=42)
           APPS_DIRS="calc oper guard files tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp"; FS=0x1000000 ;;
-  weact)  Q=/home/dan/Downloads/PICO2/mmu-pico2; VIDPID="0x2e8a 0x000c"; PFX="weact-"
+  weact)  KIND=nopsram; VIDPID="0x2e8a 0x000c"; PFX="weact-"
           CFG=(-DBOARD_PROFILE=weact-rp2350 -DSYS_KHZ=250000 -DSD_SPI_MHZ=12)
           APPS_DIRS="bigcpp guard files uosapi cppeh cppdemo"
           APPS_FILES="libs/eh-cppeh-ehx-arm.elf libs/eh-cppeh-ehx-riscv.elf libs/cppeh-arm.lib libs/cppeh-riscv.lib libs/ehx-arm.lib libs/ehx-riscv.lib"; FS=0x1000000 ;;
-  pico2)  Q=/home/dan/Downloads/PICO2/mmu-pico2; VIDPID="0x2e8a 0x000c"; PFX=""
+  pico2)  KIND=nopsram; VIDPID="0x2e8a 0x000c"; PFX=""
           CFG=(-DBOARD_PROFILE=pico2 -DSYS_KHZ=250000 -DSD_SPI_MHZ=12)
           APPS_DIRS="bigcpp guard files uosapi cppeh cppdemo"
           APPS_FILES="libs/eh-cppeh-ehx-arm.elf libs/eh-cppeh-ehx-riscv.elf libs/cppeh-arm.lib libs/cppeh-riscv.lib libs/ehx-arm.lib libs/ehx-riscv.lib"; FS=0x400000 ;; # 4 MB flash
   *) echo "board: pizero|weact|pico2"; exit 1 ;;
 esac
-Q=${REPO:-$Q}   # REPO=<folder>: another copy of the project (e.g. a regenerated one)
-cd $Q || exit 1
+# The top folder of the project that holds folder $1 (nothing if none does).
+project () {
+  local d
+  d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  while [ "$d" != / ]; do
+    [ -f "$d/CMakePresets.json" ] && [ -d "$d/tests/rp2350-unix-mixt" ] && { echo "$d"; return 0; }
+    d=$(dirname "$d")
+  done
+  return 1
+}
+if [ -n "${REPO:-}" ]; then Q=$(project "$REPO") || { echo "REPO=$REPO is not a project"; exit 1; }
+else Q=$(project "$PWD") || Q=$(project "$D") || { echo "no project here: start it inside one, or give REPO=<folder>"; exit 1; }; fi
+# Only the no-PSRAM project (Pico 2, WeAct) has the WeAct's profile.
+if [ -f "$Q/os_config-weact-rp2350.json" ]; then HAS=nopsram; else HAS=psram; fi
+[ $HAS = $KIND ] || { echo "WRONG PROJECT for $BOARD: $Q"; exit 1; }
+echo "project: $Q"
+cd "$Q" || exit 1
 export PATH=$Q/xpacks/.bin:$PATH
 if [ -z "${NOFLASH:-}" ]; then
   # As shell.sh: the apps' Makefiles need the µOS++ clones before CMake runs.

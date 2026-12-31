@@ -61,8 +61,11 @@ description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP
 | Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-31) |
 | WeAct, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-31) |
 
-Without `REPO=`, `brd.sh` builds and flashes the older tree (rows 1 to 3): for
-the µOS++ 8.1 trees always give it, also when run from inside them.
+`brd.sh` uses the project it is started from: `REPO=<folder>` if given, else the
+project of the current folder, else the one the script is in. It prints it
+(`project: ...`: check it before the flash), refuses a board of the other
+project, and stops when it finds none. `~/.claude/skills/board-test/brd.sh` is in
+no project: run it from inside one, or give `REPO=`.
 
 The first three rows are from 068b7b2 / e392e40, the 8.1 rows with the race fix. **A count below the table with fail 0 is a
 hang in the next check, not a pass** (the WeAct "218" was `guard amo c` hung):

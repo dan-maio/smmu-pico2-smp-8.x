@@ -89,10 +89,10 @@ the kernel lock, and the OS also asks for the thread with other locks held.
 Tested under the same QEMU model (ARM root, Pico 2 and WeAct images):
 219/0 in 7 of 7 runs of the final images (4 and 3).
 
-Board tests with these pins and this fix, 31 December 2026 (Pico 2, one
-run each): ARM 219/0, RISC-V 219/0, the counts of 30 December. The WeAct
-has not run them yet. The race was never seen on a board, so these runs
-show no regression, not that it is gone.
+Board tests with these pins and this fix, 31 December 2026 (Pico 2 and
+WeAct, one run each): ARM 219/0, RISC-V 219/0, the counts of 30 December.
+The race was never seen on a board, so these runs show no regression, not
+that it is gone.
 
 # 0. Upstream, not applied (mmu-pico2, 30 December 2026)
 

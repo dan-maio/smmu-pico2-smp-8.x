@@ -539,13 +539,19 @@ extern "C"
   tlb_space_t*
   tlb_port_current_space (void)
   {
-    unsigned cpu = tlb_port_cpu_id ();
-    void*    cur = os::rtos::scheduler::current_thread_[cpu];
+    /* Interrupts off for the reads: preempted between them, the thread could
+     * go on on the other core and get that core's thread (and space). */
+    uint32_t s;
+    __asm__ volatile ("csrrci %0, mstatus, 8" : "=r"(s)::"memory");
+    const unsigned     cpu    = tlb_port_cpu_id ();
+    void* const        cur    = os::rtos::scheduler::current_thread_[cpu];
+    tlb_space_t* const active = (cpu < TLB_MAX_CPUS) ? tlb_g.active[cpu] : nullptr;
+    __asm__ volatile ("csrs mstatus, %0" ::"r"(s & 8u) : "memory");
     if (cur)
       for (unsigned i = 0u; i < kMaxThreadBinds; ++i)
         if (g_binds[i].thread == cur)
           return g_binds[i].space;
-    return (cpu < TLB_MAX_CPUS) ? tlb_g.active[cpu] : nullptr;
+    return active;
   }
 
   void

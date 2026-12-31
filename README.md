@@ -252,7 +252,7 @@ It clones **only the packages the two roots use**, from
 | Package (git repository) | Branch, pinned commit | Gives (CMake INTERFACE target) | Used by |
 |---|---|---|---|
 | `micro-os-plus-iii` | `smp-development-8.1`, `1690a007` + `patches/micro-os-plus-iii/` (9) | `micro-os-plus::iii`: the kernel; plus the board files in its `tests/platforms/` | both roots |
-| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `558b7387` + `patches/micro-os-plus-iii-cortexm/` (1) | `micro-os-plus::cortexm-rp2350`: the Cortex-M33 port, RP2350 variant | ARM root |
+| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `558b7387` + `patches/micro-os-plus-iii-cortexm/` (2) | `micro-os-plus::cortexm-rp2350`: the Cortex-M33 port, RP2350 variant | ARM root |
 | `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301` (it has no 8.1 branch) | `micro-os-plus::soc-rp2350`: the RP2350 CMSIS device headers, `system_rp2350.c` | ARM root |
 | `micro-os-plus-iii-riscv` | `smp-development-8.1`, `f8b79200` + `patches/micro-os-plus-iii-riscv/` (2) | `micro-os-plus::riscv`: the RISC-V port | RISC-V root |
 

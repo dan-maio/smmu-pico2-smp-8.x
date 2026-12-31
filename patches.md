@@ -20,7 +20,7 @@ and common-elf-reader are as below: upstream, their patches not applied.
 |---|---|---|
 | `micro-os-plus-iii` | `smp-development-8.1`, `1690a007` | 0001–0008 (as below, ported to 8.1), 0009 |
 | `micro-os-plus-iii-riscv` | `smp-development-8.1`, `f8b79200` | 0001–0002 |
-| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `558b7387` | 0001 |
+| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `558b7387` | 0001–0002 |
 | `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301b` (no 8.1 branch) | none |
 
 The port to 8.1:
@@ -71,19 +71,24 @@ included: Pico 2 219/0 in many runs, but one to four checks fail in others,
 on the pins of 30 December too; WeAct 218/1 (one run). The RISC-V root was
 not run.
 
-Known, not fixed in this tree yet (the code is older than these pins; under
-QEMU, checks failed on the pins of 30 December too, and the stop in
-`sleep_for ()` was seen on the new ones): some code reads the core number
-and then that core's entry of a table with interrupts on. A thread
-preempted between the two reads can go on on the other core and then uses
-that core's entry:
-- `current_proc ()`, `app_fatal ()`, `app_unix_exit ()` and
-  `os_cxa_get_globals ()` (`main.cpp`), and `tlb_port_current_space ()`
-  (both ports), with `current_thread_[]`: an app's call can be served for
-  another process, or for none (a false "out of memory" or `EINVAL`);
-- `scheduler::locked ()` of the Cortex-M port, with `lock_state[]`: the
-  kernel's assertion in `sleep_for ()` can fail, and the system stops. The
-  RISC-V port masks interrupts there.
+Fixed on 31 December 2026, a race older than these pins (it caused the
+failed checks under QEMU, on the pins of 30 December too): some code read
+the core number and then that core's entry of a table with interrupts on. A
+thread preempted between the two reads can go on on the other core, and it
+then used that core's entry. Both reads now have interrupts off:
+- `cur_thread ()` (new, `main.cpp`), used by `current_proc ()`,
+  `app_fatal ()`, `app_unix_exit ()` and `os_cxa_get_globals ()`, and
+  `tlb_port_current_space ()` (both ports): an app's call could be served
+  for another process, or for none (a false "out of memory" or `EINVAL`);
+- `scheduler::locked ()` of the Cortex-M port: patch 0002 of
+  `patches/micro-os-plus-iii-cortexm/`.
+
+`cur_thread ()` does not use `scheduler::current_thread ()`: that one takes
+the kernel lock, and the OS also asks for the thread with other locks held.
+
+Tested under the same QEMU model (ARM root, Pico 2 and WeAct images):
+219/0 in 7 of 7 runs of the final images (4 and 3). Not run on a board
+yet, and the RISC-V side is only built.
 
 # 0. Upstream, not applied (mmu-pico2, 30 December 2026)
 
@@ -147,7 +152,7 @@ form:
 ```
 patches/micro-os-plus-iii/      8 patches (kernel, board files)
 patches/micro-os-plus-iii-riscv/ 2 patches (trap entry: user mode, stack guard)
-patches/micro-os-plus-iii-cortexm/ 1 patch (context switch: user mode)
+patches/micro-os-plus-iii-cortexm/ 2 patches (context switch: user mode; scheduler::locked ())
 patches/SCL-shared-new/         7 patches (scl::reloc)
 patches/elf32_read_parse-new/   1 patch   (common-elf-reader)
 ```
@@ -214,7 +219,7 @@ must be exactly the patch files, nothing more:
 ```sh
 git -C build/xpacks/@micro-os-plus/micro-os-plus-iii log --oneline 5ceef2e8..tlb-smmu-local   # 8
 git -C build/xpacks/@micro-os-plus/micro-os-plus-iii-riscv log --oneline eb91a03..tlb-smmu-local  # 2
-git -C build/xpacks/@micro-os-plus/micro-os-plus-iii-cortexm log --oneline 9a29944..tlb-smmu-local  # 1
+git -C build/xpacks/@micro-os-plus/micro-os-plus-iii-cortexm log --oneline 9a29944..tlb-smmu-local  # 2 (and the 8.1 commit)
 git -C build/xpacks/@dan-maio/SCL-shared-new log --oneline 83dfa1b..tlb-smmu-local            # 7
 git -C build/xpacks/@dan-maio/SCL-shared-new/common-elf-reader log --oneline e891244..tlb-smmu-local  # 1
 ```
@@ -264,6 +269,7 @@ The Cortex-M port has its own folder, `patches/micro-os-plus-iii-cortexm/`:
 | # | What | Why | When (first used) | Used now |
 |---|---|---|---|---|
 | 0001 | RP2350 `PendSV_Handler`: for a thread without privilege, `TTT` checks that the 100 bytes the switch saves below its `PSP` (r4-r11, lr, s16-s31) are in one MPU region it may write; if not, nothing is saved and the thread goes back to `0xF0000000`, where it faults | the save runs with privilege: an app in user mode that put its `PSP` at the start of one of its blocks made the OS write below the block | 28 Dec 2026 | yes: `user_mode.hpp`, ARM root (`guard spblk`) |
+| 0002 | RP2350 `scheduler::locked ()` reads the core number and `lock_state[]` with interrupts off, as the RISC-V port does | a thread that moved to the other core between the two reads got that core's lock state: the assertion in `sleep_for ()` failed and the system stopped | 31 Dec 2026 | yes: the kernel, ARM root |
 
 # 4. The SCL patches (`patches/SCL-shared-new/`)
 

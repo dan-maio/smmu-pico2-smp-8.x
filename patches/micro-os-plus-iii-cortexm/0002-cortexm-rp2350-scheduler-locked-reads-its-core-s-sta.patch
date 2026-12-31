@@ -1,0 +1,42 @@
+From d1ba76440384583a3cf1541bc9649b97bed2c209 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Thu, 31 Dec 2026 11:30:51 +0200
+Subject: [PATCH] cortexm: rp2350 scheduler::locked () reads its core's state
+ with interrupts masked
+
+It read the core id and then lock_state[id] with interrupts enabled. A
+thread preempted between the two and moved to the other core got the lock
+state of the core it left: true while the thread now there holds the
+scheduler lock. The kernel's checks (os_assert_err (!scheduler::locked (),
+EPERM)) then failed for a caller that holds no lock; seen in
+clock::sleep_for (). The RISC-V port masks interrupts here already.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ include-rp2350/cmsis-plus/rtos/port/os-inlines.h | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/include-rp2350/cmsis-plus/rtos/port/os-inlines.h b/include-rp2350/cmsis-plus/rtos/port/os-inlines.h
+index 7dd9507..cd6fc54 100644
+--- a/include-rp2350/cmsis-plus/rtos/port/os-inlines.h
++++ b/include-rp2350/cmsis-plus/rtos/port/os-inlines.h
+@@ -111,7 +111,15 @@ namespace os
+         inline bool __attribute__ ((always_inline))
+         locked (void)
+         {
+-          return lock_state[port_cpu_id ()] != state::unlocked;
++          // Read the core id and that core's state with the interrupts
++          // masked. With them enabled, a preemption between the two reads
++          // can move the caller to the other core, and it would get the
++          // state of the core it left, locked by the thread now there.
++          uint32_t pri = __get_PRIMASK ();
++          __disable_irq ();
++          bool v = lock_state[port_cpu_id ()] != state::unlocked;
++          __set_PRIMASK (pri);
++          return v;
+         }
+ 
+ #else
+-- 
+2.56.1
+

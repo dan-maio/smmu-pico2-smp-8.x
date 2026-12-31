@@ -663,12 +663,33 @@ static uint32_t         g_guest_switches = 0u;
 static bool             s_switch_quiet   = false; /* the self-test: no message per switch, */
 static uint32_t         s_switch_wait    = 0u;    /* and cycles to wait before the reset */
 
+/* The calling thread. Interrupts off for the two reads: preempted between
+ * them, it could go on on the other core and get that core's thread. No lock
+ * is taken (scheduler::current_thread () takes the kernel's): it is also
+ * called where another one is held. */
+static thread*
+cur_thread (void)
+{
+  uint32_t s;
+#if ROOT_RV
+  __asm__ volatile ("csrrci %0, mstatus, 8" : "=r"(s)::"memory");
+#else
+  __asm__ volatile ("mrs %0, primask\n\tcpsid i" : "=r"(s)::"memory");
+#endif
+  thread* const t = os::rtos::scheduler::current_thread_[port_cpu_id ()];
+#if ROOT_RV
+  __asm__ volatile ("csrs mstatus, %0" ::"r"(s & 8u) : "memory");
+#else
+  __asm__ volatile ("msr primask, %0" ::"r"(s) : "memory");
+#endif
+  return t;
+}
+
 /* Look up calling process slot by µOS++ thread pointer (CPU-independent!). */
 static proc_slot_t*
 current_proc (void)
 {
-  unsigned cpu = port_cpu_id ();
-  thread*  cur = os::rtos::scheduler::current_thread_[cpu];
+  thread* cur = cur_thread ();
   if (!cur)
     return nullptr;
   for (unsigned i = 0u; i < kMaxProcSlots; ++i)
@@ -962,7 +983,7 @@ app_fatal (const char* what)
   shprintf ("\n[%s] fatal: %s\n", p ? p->name : "?", what);
   if (p)
     {
-      thread* cur = os::rtos::scheduler::current_thread_[port_cpu_id ()];
+      thread* cur = cur_thread ();
       if (cur == p->th[1])
         {
           p->worker_rc = -1;
@@ -1019,7 +1040,7 @@ app_unix_exit (int code)
   proc_slot_t* p = current_proc ();
   if (p)
     {
-      thread* cur = os::rtos::scheduler::current_thread_[port_cpu_id ()];
+      thread* cur = cur_thread ();
       if (cur == p->th[0])
         {
           elf_run_fini (p);
@@ -1252,8 +1273,7 @@ static uint32_t s_os_eh_globals[3]; /* a thread that is not an app's */
 static void*
 os_cxa_get_globals (void)
 {
-  unsigned cpu = port_cpu_id ();
-  thread*  cur = os::rtos::scheduler::current_thread_[cpu];
+  thread* cur = cur_thread ();
   if (cur)
     for (unsigned i = 0u; i < kMaxProcSlots; ++i)
       if (proc_at (i)->active)

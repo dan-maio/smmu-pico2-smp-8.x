@@ -317,7 +317,8 @@ the single unwinder).
   is not `<project>/xpacks/.bin/`.
 - `scripts/clone-deps.sh` clones into `build/xpacks/`:
   - `@micro-os-plus/micro-os-plus-iii` (branch `smp-development-8.1`), with
-    the nine patches of `patches/micro-os-plus-iii/` applied on the local
+    the three patches of `patches/micro-os-plus-iii/` (0007-0009; the six in
+    its `merged/` folder are in µOS++ now) applied on the local
     branch `tlb-smmu-local`
   - `@micro-os-plus/micro-os-plus-iii-cortexm` (`smp-development-8.1`, + 1 patch)
   - `@micro-os-plus/micro-os-plus-iii-devices-rp2xxx` (`smp`, no 8.1 branch)

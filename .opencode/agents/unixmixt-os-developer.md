@@ -62,7 +62,8 @@ Read the docs relevant to the change, remembering which are historical:
   non-xPack compilers.
 - `scripts/clone-deps.sh` (run by the CMake configure: at each build)
   clones the µOS++ 8.1 packages (`smp-development-8.1`) and applies their
-  patches on `tlb-smmu-local`: kernel 9, RISC-V port 2, Cortex-M port 1.
+  patches on `tlb-smmu-local`: kernel 3, RISC-V port 2, Cortex-M
+  port 1 (`patches/*/merged/`: history, in µOS++ now).
   SCL-shared-new and `common-elf-reader` hold their former patches (7 and
   1; 0007 = streamed split-set): history, not applied.
 - Board tests are user-run unless explicitly authorized. Hardware is WeAct

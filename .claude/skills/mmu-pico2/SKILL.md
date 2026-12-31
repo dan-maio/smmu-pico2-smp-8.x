@@ -57,18 +57,20 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
 
 - `cmake/os-config.cmake` turns the JSON profile into `gen/os_config.h`.
 - `patches/` — the local patches `scripts/clone-deps.sh` applies at each
-  build (the CMake configure runs it) on the µOS++ 8.1 branches: kernel 9,
-  RISC-V port 2, Cortex-M port 2. SCL 7 and common-elf-reader 1 are
+  build (the CMake configure runs it) on the µOS++ 8.1 branches: kernel 3 (0007–0009), RISC-V
+  port 2, Cortex-M port 1. The `merged/` folders (kernel 0001–0006, Cortex-M
+  port 0002) are history: the pinned commits hold them, never apply them. SCL 7 and common-elf-reader 1 are
   history (on SCL's `master`, not applied). `patches.md` explains each.
 
 ## µOS++ 8.1: pins and rules
 
-- `scripts/clone-deps.sh` pins the commits (kernel `1690a007`, Cortex-M port
-  `558b7387`, RISC-V port `f8b79200`), then applies `patches/`.
-- Cortex-M patch 0002 (`scheduler::locked()` with the interrupts masked) is in
-  the port since `0d0ff0e`: when the pin moves there or later, delete the patch.
-  The kernel's newer `d7ae9d23` changes only its own test platforms: no need to
-  move the pin for it.
+- `scripts/clone-deps.sh` pins the commits (kernel `5ff90376`, Cortex-M port
+  `0d0ff0e`, RISC-V port `f8b79200`), then applies `patches/<package>/*.patch`.
+- **A patch that µOS++ takes in** moves to `patches/<package>/merged/`, in the
+  same commit as the pin that holds it: applied twice, or not at all, the build
+  is wrong. Do not delete it. To check: the pinned commit's `include/`, `src/` and
+  board files with the patches left must be the same as before. After a move of a
+  pin, rename or delete `build/xpacks`: an old clone is kept, with only a warning.
 - **A core number, or data chosen by it, read with interrupts on is a race:** the
   thread can move to the other core between the two reads. Get the current
   thread with `cur_thread ()` (`main.cpp`; it masks the interrupts), not with

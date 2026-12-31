@@ -3,25 +3,51 @@ title: "The patches: why, when, how"
 subtitle: "mmu-pico2 — the local patches to µOS++, SCL and common-elf-reader"
 ---
 
-# This tree: µOS++ 8.1, patches applied again (30 December 2026)
+# This tree: µOS++ 8.1, some patches applied, some merged (1 January 2027)
 
 mmu-pico2-smp-8.x builds on the `smp-development-8.1` branches of
-the kernel and the two ports (the commits dan-maio's
-`micro-os-plus-iii-suite`, branch `smp-development-8.1`, pins). Those do
-not hold this project's changes yet, so `scripts/clone-deps.sh` applies
-`patches/` again with `git am` on the local branch `tlb-smmu-local`
-(Section 2). The CMake configure runs `clone-deps.sh`, so the patches
-are applied at each build; a patch added to `patches/` makes the next
-build configure again (a patch changed in place, same subject: delete
-`build/xpacks`). They are not pushed to `smp-development-8.1` yet. SCL
-and common-elf-reader are as below: upstream, their patches not applied.
+the kernel and the two ports, at the commits in the table. Since 31
+December 2026 those hold seven of this project's changes: these patches are
+in the `merged/` folders, kept as history, and not applied. The other six
+are not in µOS++, and `scripts/clone-deps.sh` applies them with `git am` on
+the local branch `tlb-smmu-local` (Section 2). The CMake configure runs
+`clone-deps.sh`, so the patches are applied at each build; a patch added to
+`patches/<repository>/` makes the next build configure again (a patch
+changed in place, same subject: delete `build/xpacks`). SCL and
+common-elf-reader are as below: upstream, their patches not applied.
 
-| Repository | Branch, base | Patches (`patches/<repository>/`) |
-|---|---|---|
-| `micro-os-plus-iii` | `smp-development-8.1`, `1690a007` | 0001–0008 (as below, ported to 8.1), 0009 |
-| `micro-os-plus-iii-riscv` | `smp-development-8.1`, `f8b79200` | 0001–0002 |
-| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `558b7387` | 0001–0002 |
-| `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301b` (no 8.1 branch) | none |
+| Repository | Branch, base | Applied (`patches/<repository>/`) | Merged, history (`.../merged/`) |
+|---|---|---|---|
+| `micro-os-plus-iii` | `smp-development-8.1`, `5ff90376` | 0007–0009 | 0001–0006 |
+| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `0d0ff0e` | 0001 | 0002 |
+| `micro-os-plus-iii-riscv` | `smp-development-8.1`, `f8b79200` | 0001–0002 | none |
+| `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301b` (no 8.1 branch) | none | none |
+
+The merged patches and their commits in µOS++:
+
+| Patch | Commit |
+|---|---|
+| kernel 0001 (`cpu_online ()`) | `5c99281e` |
+| kernel 0002 (wake placement) | `739b5d86` |
+| kernel 0003 (PSRAM, volatile counter) | `4583f2e3` |
+| kernel 0004 (PSRAM, receive FIFO) | `5bce6b58` |
+| kernel 0005 (multicore, volatile counter) | `e96cc64d` |
+| kernel 0006 (mutex before the scheduler) | `1fd89038` |
+| Cortex-M port 0002 (`scheduler::locked ()`) | `0d0ff0e` |
+
+The kernel of before (`1690a007` with 0001–0009) and the one of now
+(`5ff90376` with 0007–0009) have the same `include/` and `src/` folders and
+the same board files this project builds. The six images (PiZero, Pico 2 and
+WeAct, ARM and RISC-V), built with fresh clones, are byte for byte those of
+before, so the board results below hold for them. The PiZero ran its ARM image
+again on 1 January 2027: 471/0/1.
+
+Never move the pin back before these commits without moving the patches back
+from `merged/`: the two go together. A clone made before this change is not
+updated: `clone-deps.sh` warns "not built on the pinned commit"; delete
+`build/xpacks` and build again.
+
+What follows, to Section 0, is how the tree got here in December 2026.
 
 The port to 8.1:
 - kernel 0001 (`cpu_online`): its declaration next to 8.1's
@@ -191,6 +217,9 @@ clones those repositories at the commits the suite records, then adds
 its own patches.
 
 # 2. How they are applied (in this tree, at each build; in mmu-pico2 until 30 December 2026)
+
+In this tree this is about the patches directly in `patches/<repository>/`;
+those in the `merged/` folders are not applied (first section).
 
 `scripts/clone-deps.sh` (in this tree run by the CMake configure, so at
 each build; before, by `shell.sh` when the kernel clone was missing, or by

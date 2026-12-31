@@ -14,7 +14,7 @@ If code/config changes, update both and re-check maps/generated headers.
 - Host requirements: CMake ≥3.25 for presets (minimum 3.20), Ninja, Python 3,
   Git, xpm.
 - `scripts/clone-deps.sh` (run by the CMake configure, so at each build) clones under `build/xpacks/` at pinned commits and applies the patches below (µOS++ 8.1; history of mmu-pico2's `smp` setup: `patches.md`):
-  - `@micro-os-plus/micro-os-plus-iii` (`smp-development-8.1`) + 9 patches
+  - `@micro-os-plus/micro-os-plus-iii` (`smp-development-8.1`) + 3 patches
     in `patches/micro-os-plus-iii/` (local branch `tlb-smmu-local`);
   - `micro-os-plus-iii-cortexm`, `micro-os-plus-iii-riscv`
     (`smp-development-8.1`, + 1 and 2 patches in `patches/micro-os-plus-iii-cortexm/`

@@ -20,8 +20,9 @@ upstream PSRAM-only design notes are marked where they remain for reference.
 
 > **This tree, mmu-pico2-smp-8.x (30 December 2026):** the same
 > project on µOS++ 8.1, the `smp-development-8.1` branches of the kernel
-> and the ports, with the local patches in `patches/` applied again by
-> `scripts/clone-deps.sh`. What changed and why: `patches.md`, first
+> and the ports. `scripts/clone-deps.sh` applies the local patches in
+> `patches/` that µOS++ does not hold yet; those it holds are in the
+> `merged/` folders, as history. What changed and why: `patches.md`, first
 > section. The CMake configure runs `clone-deps.sh`, so the patches are
 > applied at each build. Notes marked "history" describe mmu-pico2's
 > setup (the `smp` branches, patches upstream), no longer used here.
@@ -251,8 +252,8 @@ It clones **only the packages the two roots use**, from
 
 | Package (git repository) | Branch, pinned commit | Gives (CMake INTERFACE target) | Used by |
 |---|---|---|---|
-| `micro-os-plus-iii` | `smp-development-8.1`, `1690a007` + `patches/micro-os-plus-iii/` (9) | `micro-os-plus::iii`: the kernel; plus the board files in its `tests/platforms/` | both roots |
-| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `558b7387` + `patches/micro-os-plus-iii-cortexm/` (2) | `micro-os-plus::cortexm-rp2350`: the Cortex-M33 port, RP2350 variant | ARM root |
+| `micro-os-plus-iii` | `smp-development-8.1`, `5ff90376` + `patches/micro-os-plus-iii/` (3: 0007–0009) | `micro-os-plus::iii`: the kernel; plus the board files in its `tests/platforms/` | both roots |
+| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `0d0ff0e` + `patches/micro-os-plus-iii-cortexm/` (1: 0001) | `micro-os-plus::cortexm-rp2350`: the Cortex-M33 port, RP2350 variant | ARM root |
 | `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301` (it has no 8.1 branch) | `micro-os-plus::soc-rp2350`: the RP2350 CMSIS device headers, `system_rp2350.c` | ARM root |
 | `micro-os-plus-iii-riscv` | `smp-development-8.1`, `f8b79200` + `patches/micro-os-plus-iii-riscv/` (2) | `micro-os-plus::riscv`: the RISC-V port | RISC-V root |
 
@@ -292,10 +293,12 @@ UOS_RISCV_BRANCH=smp-development-8.1 UOS_RP2XXX_BRANCH=smp  scripts/clone-deps.s
 
 # 5. Patching the kernel
 
-> **In this tree (µOS++ 8.1):** the patches are applied again, at each
-> build, on the `smp-development-8.1` branches: kernel 0001–0009, RISC-V
-> port 0001–0002, Cortex-M port 0001 (`patches.md`, first section). The
-> steps of Section 5.2 are those used.
+> **In this tree (µOS++ 8.1):** applied at each build, on the
+> `smp-development-8.1` branches: kernel 0007–0009, RISC-V port 0001–0002,
+> Cortex-M port 0001. Kernel 0001–0006 and Cortex-M port 0002 are in these
+> branches since 31 December 2026: their files are in the `merged/` folders,
+> as history (`patches.md`, first section). The steps of Section 5.2 are
+> those used.
 >
 > **History (mmu-pico2, no longer used here).** The patches below
 > were applied by `clone-deps.sh` until 30 December 2026. Since then they
@@ -1099,8 +1102,8 @@ os_config-weact-rp2350.json the OS constants for weact-rp2350 (same schema, 16 M
 scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/generate.sh         the whole project from GitHub, every command logged (--board pico2|weact, --flash arm|riscv: flash, then the shell)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
-patches/                    applied at each build (kernel, ports); SCL, elf32: history, not applied:
-patches/micro-os-plus-iii/  the eight µOS++ patches (kernel, PSRAM, multicore)
+patches/                    kernel, ports: applied at each build, except merged/; SCL, elf32, merged/: history (patches/README.md):
+patches/micro-os-plus-iii/  the µOS++ patches: 0007-0009 applied, merged/ (0001-0006) history
 patches/micro-os-plus-iii-riscv/  the RISC-V port patches (apps in U-mode, stack guard)
 patches/SCL-shared-new/     the seven SCL reloc patches (load_no_init, module::used, RISC-V,
                             split code/data, module groups, ext_first lookup order,

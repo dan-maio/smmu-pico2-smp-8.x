@@ -690,7 +690,7 @@ The next `exec` prints the fixed-VA link line and creates a new global
 | `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
 | `PIC.md` | PIC/GOT/SCL analysis and §8.8 implementation notes for fixed-VA shared libraries |
 | `scl-static.md` | `scl::static` / `scl::xip-static` instead of `scl::reloc` on the no-PSRAM boards; recommends a GOT inside `scl::reloc` |
-| `patches.md` | the local patches: why each one exists, when it came, how `clone-deps.sh` applies them at each build. In this tree (µOS++ 8.1): kernel 9, RISC-V port 2, Cortex-M port 1 applied; SCL 7, common-elf-reader 1 history (14 when written: 6 µOS++, 7 SCL, 1 common-elf-reader) |
+| `patches.md` | the local patches: why each one exists, when it came, how `clone-deps.sh` applies them at each build. In this tree (µOS++ 8.1): kernel 3, RISC-V port 2, Cortex-M port 1 applied, kernel 6 and Cortex-M port 1 merged into µOS++ (`merged/`, history); SCL 7, common-elf-reader 1 history (14 when written: 6 µOS++, 7 SCL, 1 common-elf-reader) |
 | `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram  |
 | `tests/rp2350-unix-mixt/huge/` | large-app fixture (>300 KB code, >500 KB file) for streamed relocation |
 | `docs/figures/shlib-flow.svg`, `shlib-layout.svg`, `shlib-graph.svg` | shared-library flow, layout and test dependency graph |

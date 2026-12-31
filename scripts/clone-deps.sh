@@ -13,15 +13,16 @@
 # smp-development-8.1, pins the same commits).
 #
 # Then the kernel gets the local patches in patches/micro-os-plus-iii/
-# (scheduler::cpu_online() CPU hot-plug, SMP wake placement, two PSRAM fixes,
-# a multicore volatile fix, no kernel lock in a mutex before the scheduler,
-# context-switch hooks, Core 1's mscratch, the weak C++ exception globals),
-# the RISC-V port those in
-# patches/micro-os-plus-iii-riscv/ and the Cortex-M port those in
+# (0007 to 0009: context-switch hooks, Core 1's mscratch, the weak C++
+# exception globals), the RISC-V port those in
+# patches/micro-os-plus-iii-riscv/ and the Cortex-M port the one in
 # patches/micro-os-plus-iii-cortexm/ (user mode), applied with
 # `git am` on a local branch, so `git log` in the clone shows them. The
 # CMake configure runs this script, so the patches are applied at each build
 # (a patch added to patches/ makes the next build configure again).
+#
+# The patches in the merged/ folders (kernel 0001 to 0006, Cortex-M port
+# 0002) are history: the pinned commits hold them, they are not applied.
 #
 # It also clones SCL, the Shared-Code Loader (its scl::reloc loads the .ELF
 # apps, docs/cpp_apps_design.md), into
@@ -63,8 +64,8 @@ SCL_BRANCH=${SCL_BRANCH:-master}
 # smp-development-8.1) pins; SCL's pins its common-elf-reader submodule at
 # 6dce2509. Moving one means re-applying and re-testing the patches, and
 # updating patches.md.
-UOS_KERNEL_COMMIT=${UOS_KERNEL_COMMIT:-1690a007a6d7c74c0fcfb90a926c72c739b36bc0}
-UOS_CORTEXM_COMMIT=${UOS_CORTEXM_COMMIT:-558b73877c9e4ef11d0953cff650dcc7ef631069}
+UOS_KERNEL_COMMIT=${UOS_KERNEL_COMMIT:-5ff903767d4707c2d5074d8234b5bcb93813e496}
+UOS_CORTEXM_COMMIT=${UOS_CORTEXM_COMMIT:-0d0ff0e550f97d590ee6150d56fd480b80217662}
 UOS_RISCV_COMMIT=${UOS_RISCV_COMMIT:-f8b79200761b01334a708872a8c6e4ab635ac077}
 UOS_RP2XXX_COMMIT=${UOS_RP2XXX_COMMIT:-45fb301bbc4885b80918575db2a9d7ab5a1e2421}
 SCL_COMMIT=${SCL_COMMIT:-4605693c2ef8615ba20621703733553cc36f5e56}

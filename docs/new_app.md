@@ -791,8 +791,8 @@ p->worker_done = true;
 
 Now two µOS++ threads run TPC code at the same time: `th[0]` the consumer,
 `th[1]` the producer. Neither is pinned to a core, so the µOS++ SMP
-scheduler may run them on different cores. The wake-placement patch
-(`patches/micro-os-plus-iii/0002-...`) sends a thread that wakes up to an
+scheduler may run them on different cores. The kernel's wake placement
+(once `patches/micro-os-plus-iii/merged/0002-...`) sends a thread that wakes up to an
 idle core.
 
 ## 8.5 Step 5: TPC waits for the producer (`sys_thread_join()`)

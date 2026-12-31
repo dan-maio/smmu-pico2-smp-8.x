@@ -307,10 +307,11 @@ the µOS++ tests:
 History (mmu-pico2, no longer used here): kernel `smp-2026-11-27`,
 ports `smp`.
 
-Then it commits the local patches of `patches/micro-os-plus-iii/` (9),
+Then it commits the local patches of `patches/micro-os-plus-iii/` (3),
 `patches/micro-os-plus-iii-riscv/` (2) and `patches/micro-os-plus-iii-cortexm/`
 (1), on a branch named `tlb-smmu-local` in each clone (all of them:
-`patches.md`). The CMake configure runs `clone-deps.sh`, so they are
+`patches.md`). The patches in the `merged/` folders are in µOS++ since 31
+December 2026: history, not applied. The CMake configure runs `clone-deps.sh`, so they are
 applied at each build; a patch added to `patches/` makes the next build
 configure again. (History: in mmu-pico2 they are on the dan-maio `smp`
 branches since 30 December 2026 and not applied; no longer so here.)
@@ -1565,5 +1566,5 @@ For the detailed per-file component map and configure/build pipeline, see
 | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots (`TLB_SWAP_TIERED` falls back to SD without PSRAM; `TLB_SWAP_SDCARD`; `TLB_SWAP_PSRAM` disabled on Pico 2) |
 | `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend for PSRAM boards; on Pico 2 no PSRAM is present, so SD swap is used directly |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI0` (25–12 MHz; 12 MHz default/validated on Pico 2) and native RP2350 `PIO0` 4-bit SDIO (25–12 MHz; upstream, rejected on Pico 2 standard wiring) |
-| µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
+| µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement (once patches 0001 and 0002, `patches/micro-os-plus-iii/merged/`) |
 | `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

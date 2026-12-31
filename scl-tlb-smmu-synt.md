@@ -944,12 +944,12 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 
 - µOS++ IIIe SMP provides the preemptive scheduler, thread objects,
   mutexes, clocks and memory resources; both cores share one ready list.
-- Eight µOS++ patches under `patches/micro-os-plus-iii/` add CPU hot-plug
+- Nine changes made for this project (`patches/micro-os-plus-iii/`; the first six
+  are in µOS++ since 31 December 2026, their files in `merged/`) add CPU hot-plug
   (`cpu_online`), wake placement to an idle allowed core, PSRAM reset
   fixes (volatile loops, RX FIFO drain, multicore guard), a mutex
-  pre-scheduler fix, hooks at a context switch to end a faulty app, and
-  Core 1's `mscratch` at start (RISC-V). One more, in
-  `patches/micro-os-plus-iii-riscv/`, lets apps run in U-mode. The PSRAM fixes remain in the kernel clone even
+  pre-scheduler fix, hooks at a context switch to end a faulty app, Core 1's `mscratch` at start (RISC-V), and weak C++ exception globals. More, in
+  `patches/micro-os-plus-iii-riscv/`, let apps run in U-mode. The PSRAM fixes remain in the kernel clone even
   though PSRAM init is compiled out on these builds.
 - Native app/worker threads get a one-shot placement hint for an idle
   online core, then are restored to `AFF=0+1`; threads remain unpinned.

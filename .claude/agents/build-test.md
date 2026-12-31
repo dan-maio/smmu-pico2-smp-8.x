@@ -24,7 +24,9 @@ for the project facts). Work from the repository root.
    ```
    If `xpacks/.bin` is missing, stop and report it.
 2. The four images (`cmake --preset` also clones the pinned µOS++ and applies
-   `patches/`; report a patch that does not apply):
+   `patches/<package>/*.patch`, not the `merged/` folders, which are history;
+   report a patch that does not apply, and the warning "not built on the pinned
+   commit": then `build/xpacks` is an old clone, and the build is not valid):
    ```sh
    for p in arm riscv weact-arm weact-riscv; do
      cmake --preset $p && cmake --build --preset $p; done

@@ -57,10 +57,12 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
 
 - `cmake/os-config.cmake` turns the JSON profile into `gen/os_config.h`.
 - `patches/` — the local patches `scripts/clone-deps.sh` applies at each
-  build (the CMake configure runs it) on the µOS++ 8.1 branches: kernel 3 (0007–0009), RISC-V
-  port 2, Cortex-M port 1. The `merged/` folders (kernel 0001–0006, Cortex-M
-  port 0002) are history: the pinned commits hold them, never apply them. SCL 7 and common-elf-reader 1 are
-  history (on SCL's `master`, not applied). `patches.md` explains each.
+  build (the CMake configure runs it) on the µOS++ 8.1 branches:
+  kernel 3 (0007–0009), RISC-V port 2, Cortex-M port 1. The `merged/` folders
+  (kernel 0001–0006, Cortex-M port 0002) are history: the pinned commits hold
+  them, never apply them. SCL 7 and common-elf-reader 1 are history too (on
+  SCL's `master`). `patches/README.md` lists what is used, `patches.md` explains
+  each patch.
 
 ## µOS++ 8.1: pins and rules
 

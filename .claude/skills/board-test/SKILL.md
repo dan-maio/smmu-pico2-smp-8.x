@@ -139,8 +139,13 @@ says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
 
 The dependencies are pinned commits on dan-maio's GitHub (clone-deps.sh,
 patches.md Section 0). In the smp-8.x trees (cortex-m33-pico2-smp-8.x, mmu-pico2-smp-8.x; µOS++ 8.1) the kernel
-and port changes stay in `patches/` (applied at each build): there, a new
-change is a new patch file, and `REPO=<that tree> brd.sh` tests it. To test
+and port changes that µOS++ does not hold are in `patches/<package>/*.patch`,
+applied at each build; those it holds are in `patches/<package>/merged/`, as
+history, never applied (`patches/README.md`). There, a new change is a new patch
+file, and `REPO=<that tree> brd.sh` tests it. When µOS++ takes a patch in, its
+file moves to `merged/` in the same commit as the new pin; then rename
+`build/xpacks`, build all six images and compare them with the old ones (step 4
+below): the same bytes need no new board run. To test
 a change to them without touching the repos:
 1. clone the dependency repos into the scratchpad, commit the change there,
    add `<name>.git` symlinks;

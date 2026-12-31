@@ -62,8 +62,8 @@ tree, from upstream:
 The rest is tests and documents (the RISC-V port: `package-lock.json`
 only).
 
-Tests of these pins: all four images build; host tests 44/0. No board test
-yet. The ARM root ran under a QEMU model of the RP2350 made for this test
+Tests of these pins: all four images build; host tests 44/0. The
+board tests are with the fix below. The ARM root ran under a QEMU model of the RP2350 made for this test
 (not in this repository: two Cortex-M33, core 1 also as Hazard3, no PSRAM,
 an SD card on SPI0; no instruction timing). The board image, unchanged,
 boots on it and runs its whole self-test, swap and the RISC-V guests
@@ -87,8 +87,12 @@ then used that core's entry. Both reads now have interrupts off:
 the kernel lock, and the OS also asks for the thread with other locks held.
 
 Tested under the same QEMU model (ARM root, Pico 2 and WeAct images):
-219/0 in 7 of 7 runs of the final images (4 and 3). Not run on a board
-yet, and the RISC-V side is only built.
+219/0 in 7 of 7 runs of the final images (4 and 3).
+
+Board tests with these pins and this fix, 31 December 2026 (Pico 2, one
+run each): ARM 219/0, RISC-V 219/0, the counts of 30 December. The WeAct
+has not run them yet. The race was never seen on a board, so these runs
+show no regression, not that it is gone.
 
 # 0. Upstream, not applied (mmu-pico2, 30 December 2026)
 

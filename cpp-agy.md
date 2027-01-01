@@ -168,8 +168,8 @@ The reasons are in section 5.
 - **Use only functions that somebody gives:** the firmware (the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`), the C++ library `libcxx` (the list `agy-shlib/libcxx/symbols.txt`), or your own libraries. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
 - **Share a variable between threads with `std::atomic` or a mutex,** never with a plain variable or `volatile`. Section 5.6 has the limits.
 - **`std::vector`, `std::string`, `std::map` and many others work,** if the file `libcxx-arm.lib` or `libcxx-riscv.lib` is on the card. Build the module without `-ffreestanding`, as the tests do. Section 5.5 says what is there and what is not.
-- **Build with `-isystem agy-shlib/libcxx/include`** if the module uses the C++ library: it makes `std::shared_ptr` safe between threads (section 5.5).
-- **For threads and locks use `agy::rtos`,** not `std::thread` or `std::mutex`, which this compiler does not have.
+- **Build with `-isystem agy-shlib/libcxx/include`** if the module uses the C++ library: it gives `std::thread` and `std::mutex`, and makes `std::shared_ptr` safe between threads (section 5.5).
+- **For threads and locks use either `std::thread`, `std::mutex` and the others, or `agy::rtos`.** Both are the same threads and locks inside. `agy::rtos` needs no C++ library, and lets you choose the stack (section 5.5).
 - **Put big data in `agy_vmalloc()`,** not on the stack. An app has 8 KB of stack, a thread 6 KB unless you ask for more.
 - **Free everything.** What an app forgets comes back when it ends, but until then the memory is missing. The board test checks that no SRAM is lost.
 - **File names have up to 23 characters,** with the ending (`-arm.lib`, `-riscv.elf`).
@@ -224,8 +224,8 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 
 | | Arm | RISC-V |
 |---|---:|---:|
-| Code in the Flash, one time | 45 KB | 67 KB |
-| Variables, for each app | 108 bytes | 112 bytes |
+| Code in the Flash, one time | 48 KB | 71 KB |
+| Variables, for each app | 124 bytes | 132 bytes |
 
 **What works** (the tests use each of these): `vector`, `string`, `map`, `set`, `list`, `unordered_map`, `function`, `unique_ptr`, `shared_ptr`, `sort`, `to_string` (also of a `float` or `double`), `stoi`, `stod`, `stof`, the clocks of `<chrono>`, `std::any`, `std::pmr`, `new` of types with a large alignment (`alignas(32)`, `alignas(256)`), the standard error classes such as `std::out_of_range`, and the usual functions of `<cmath>`, `<cstring>` and `<cstdlib>`. `deque`, `queue`, `variant`, `optional`, `<random>` and simple coroutines also find all they need; no test runs them yet.
 
@@ -233,7 +233,8 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 
 | Not there | Why | Use instead |
 |---|---|---|
-| `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, `std::latch`, `std::counting_semaphore` | The compiler has no threads for bare metal | `agy::rtos::Thread`, `Mutex`, `CondVar`, `Semaphore` |
+| `std::counting_semaphore`, `std::latch`, `std::barrier`, `std::jthread`, `wait()` of `std::atomic` | Each module would have its own list of waiting threads, and a wake-up from another module would be lost | `std::condition_variable`, `agy::rtos::Semaphore`, `std::thread` |
+| `std::async`, `std::future`, `std::promise` | Their part of the library is missing; `#include <future>` stops with an error that says so | `std::thread` and a `std::condition_variable` |
 | `thread_local` | The firmware keeps no such memory for each thread | A local variable, or one object for each thread |
 | `std::cout`, `<iostream>`, `<fstream>`, `<sstream>`, `<filesystem>`, `std::regex`, `std::format` | Very large | `printf`, `snprintf` |
 | The date and the time of day | The board does not know them: `steady_clock` and `system_clock` both count from its start | `steady_clock` for measuring |
@@ -243,10 +244,38 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 
 **If the loader says `symbol_not_found <name>`:** add that name to `agy-shlib/libcxx/symbols.txt`, build, and copy the new `libcxx` to the card. If the compiler's library has the function, this is all.
 
+**Threads and locks.** `std::thread`, `std::mutex`, `std::recursive_mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::condition_variable`, `std::call_once`, `std::lock_guard`, `std::unique_lock`, `std::scoped_lock` and `std::this_thread` (`sleep_for`, `yield`, `get_id`) work as on a PC, on both cores:
+
+```cpp
+#include <mutex>
+#include <thread>
+
+int sum_of_two() {
+    std::mutex m;
+    int        sum = 0;
+    auto       work = [&](int n) {
+        const std::lock_guard lock(m);
+        sum += n;
+    };
+    std::thread a(work, 1), b(work, 2);
+    a.join();
+    b.join();
+    return sum; // 3
+}
+```
+
+What is different from a PC:
+
+- **A `std::thread` has 8 KB of stack,** and C++ has no way to ask for another size. If you need one, use `agy::rtos::Thread`.
+- **If there is no memory for a thread or a mutex, you get a `std::system_error`:** from the constructor of `std::thread`, and from `lock()` of a mutex.
+- **The app ends only when its detached threads have ended.** They use its code and its data. A detached thread that never ends keeps the app there for ever.
+- **`constinit std::mutex` does not compile:** each mutex asks the kernel for its part when it is made. A normal global mutex is fine.
+- **An exception that leaves the function of a thread stops the system,** as it stops the program on a PC.
+
 **`std::shared_ptr` and threads.** Two threads may copy, drop and lock (`weak_ptr::lock`) pointers to the same object at the same moment, on both cores. The object is destroyed once, when the last one is gone. The compiler's own version cannot do this, because the compiler believes that there is only one thread; the folder `agy-shlib/libcxx/include` changes that, and the firmware does the counting, also when the object is in the PSRAM. Three rules stay, as on a PC:
 
 - **One pointer variable that one thread changes while another reads it** needs `std::atomic<std::shared_ptr<T>>`, or a mutex. Two threads with a pointer variable each need nothing.
-- **Only the counter is protected, not the object.** If two threads change the object itself, use an `agy::rtos::Mutex`.
+- **Only the counter is protected, not the object.** If two threads change the object itself, use a mutex.
 - **Build every module that hands a `shared_ptr` to another one with `-isystem agy-shlib/libcxx/include`.** The projects do this already. A module with `agy_rtos.hpp` that forgets it stops with an error when it is built. Modules from before 1 January 2027 must be built again.
 
 **Numbers with a point.** `printf`, `snprintf` and `to_string` of a `float` or `double` use memory that all threads share, so the firmware lets only one thread at a time do it. Other texts do not wait. `stod`, `stof` and `strtod` are our own: exact, without any memory from the heap.
@@ -271,7 +300,7 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 - **In a library it is slow.** The variables of a library are in virtual memory, and each access there is a trap of some microseconds. For a counter that changes all the time, let the app own it and give the library a pointer.
 - **Each app has its own copy** of a library's variables, also of the atomic ones. Two apps cannot talk through them.
 - **Not in the PSRAM** (only on a board that has one). `new` takes the SRAM first, and the PSRAM only when the SRAM is full. In the PSRAM, a change of 1, 2 or 4 bytes is not safe between the two cores: the chip has no such protection there. Make the variable global or `static`, or put it on the stack: those are always in the SRAM, or in virtual memory for a library.
-- **No `wait()` and `notify_one()`**, and no `std::latch`, `std::barrier`, `std::counting_semaphore`: the compiler has no threads. Use `agy::rtos::Semaphore` or `agy::rtos::CondVar`.
+- **No `wait()` and `notify_one()`**, and no `std::latch`, `std::barrier`, `std::counting_semaphore`: section 5.5 says why. Use `std::condition_variable` or `agy::rtos::Semaphore`.
 - **Each operation is safe, a group of them is not.** If two variables must change together, use an `agy::rtos::Mutex`.
 - **A loop that waits for another thread must call `agy::rtos::yield()`.** Without it, it can keep the core from the thread it waits for.
 
@@ -309,7 +338,7 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | App variables / RTTI imported by a library: 512 KB for all together, app built with `-fdata-sections` + `agy_app_rel.ld` | Each imported object gets its own per-ASID `tlb-smmu` pages (no GOT) | Yes: the number of pages is a constant |
 | Destructor in the `.cpp` | How C++ compilers work | No |
 | Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Yes: add a name to `symbols.txt` |
-| No `iostream`, `std::thread`, `thread_local` | Size; the compiler has no threads | Use `printf` and `agy::rtos` |
+| No `iostream`, `thread_local`, `std::async`, `std::counting_semaphore` | Size; not written yet | Use `printf`, `std::thread` and `std::condition_variable` |
 | No date | The board has no such clock | Yes, if something tells it the time |
 | `std::atomic`: slow in a library, not in the PSRAM, 8 bytes not in interrupts | How the chip works | No |
 | Stack size | Little SRAM | Yes, but it costs SRAM |
@@ -452,7 +481,7 @@ Each app returns 0 if all is well.
 | `app_static` | none | Static objects made inside one another, and wanted by three threads at once | no | no | yes |
 | `app_vram` | none | 1 MB of virtual memory, more than the SRAM: written and read back | no | no | yes |
 | `app_work` | `libwork` | The example of this guide: virtual call, exception, own counter, two threads, 1 MB | by hand | yes | yes |
-| `app_cxx1` | `libwords`, `libcxx` | 35 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `std::shared_ptr` between threads, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
+| `app_cxx1` | `libwords`, `libcxx` | 48 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `std::shared_ptr` between threads, `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
 | `app_cxx2` | `libwords`, `libcxx` | The same checks with other data: it would see the data of `app_cxx1` if the two were mixed | yes | yes | yes |
 
 On the PC, the real Arm and RISC-V files are linked and checked, but their code does not run; `app_alpha`, `app_beta` and the two `app_mt_cpp` are also built for the PC itself and run there. `app_work` runs there by hand, as section 6 shows. QEMU runs the Arm code on one core. Only a board runs both kinds on two cores.

@@ -161,7 +161,7 @@ $(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf 
 	rm -f $@.full
 
 # ---- The standard C++ library, and two apps and a library that use it
-GTHR := ../libcxx/include/agy_gthr.h ../libcxx/include/bits/gthr-default.h ../libcxx/include/bits/shared_ptr_base.h
+GTHR := $(filter-out %/bits,$(wildcard ../libcxx/include/* ../libcxx/include/bits/*))
 LIBCXX_SRC := $(GTHR) ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../core/cpp_runtime.cpp ../core/atomic_rt.hpp $(ET_LD)
 $(OUT)/libcxx-arm.lib: $(LIBCXX_SRC) | $(OUT)
 	python3 ../libcxx/mk_libcxx.py --cxx $(ARM_CXX) --isa arm --out $@ --exports $(OUT)/firmware-arm.txt -- $(filter -m%,$(ARM_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti

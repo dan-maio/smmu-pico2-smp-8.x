@@ -1,0 +1,33 @@
+// In front of the compiler's own file, with another std::call_once: the compiler's
+// one keeps the function in one place for all threads, cannot be used inside itself,
+// and never ends after an exception. This one uses what protects static objects.
+#ifndef AGY_MUTEX
+#define AGY_MUTEX
+#pragma GCC system_header
+#include <bits/c++config.h>
+#if __cplusplus >= 201103L
+#define call_once __agy_not_used_call_once
+#include_next <mutex>
+#undef call_once
+#include <bits/invoke.h>
+
+namespace std {
+/// Run @p f once for this flag; the other threads wait. After an exception the next one tries.
+template <typename F, typename... Args>
+void call_once(once_flag& flag, F&& f, Args&&... args) {
+    static_assert(sizeof(once_flag) == sizeof(__gthread_once_t), "once_flag is not what this needs");
+    auto* const once = reinterpret_cast<__gthread_once_t*>(&flag);
+    if (!__agy_once_begin(once)) return;
+    struct end {
+        __gthread_once_t* once;
+        bool              done;
+        ~end() { __agy_once_end(once, done); }
+    } e{once, false};
+    std::__invoke(std::forward<F>(f), std::forward<Args>(args)...);
+    e.done = true;
+}
+}
+#else
+#include_next <mutex>
+#endif
+#endif

@@ -3,7 +3,9 @@
  * @brief The few functions that the parts of libcxx.lib need and that are
  *        different on agy.
  */
+#define _GLIBCXX_THREAD_IMPL // std::thread::_State is open to us
 #include <cerrno>
+#include <condition_variable>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -11,11 +13,16 @@
 #include <cxxabi.h>
 #include <exception>
 #include <memory>
+#include <system_error>
+#include <thread>
 
 extern "C" {
 
 int      printf(const char*, ...);
+int      snprintf(char*, size_t, const char*, ...);
 uint64_t agy_time_us(void);
+void*    agy_thread_create(const char* name, void* (*fn)(void*), void* arg, uint32_t stack_bytes);
+void     agy_sleep_ms(uint32_t ms);
 
 [[noreturn]] void abort() { std::terminate(); }
 
@@ -51,6 +58,75 @@ namespace std {
 _Sp_locker::_Sp_locker(const void*) noexcept { (void)agy_mutex_lock(the_ptr_lock().m); }
 _Sp_locker::_Sp_locker(const void*, const void*) noexcept { (void)agy_mutex_lock(the_ptr_lock().m); }
 _Sp_locker::~_Sp_locker() { (void)agy_mutex_unlock(the_ptr_lock().m); }
+}
+
+// The part of <thread> and <condition_variable> that is not in the headers. The
+// compiler's library has it only in a compiler with threads.
+namespace {
+constexpr uint32_t kStdThreadStack = 8192u; // For another size: agy::rtos::Thread
+
+void* run_std_thread(void* p) {
+    const std::thread::_State_ptr state(static_cast<std::thread::_State*>(p));
+    state->_M_run();
+    return nullptr;
+}
+}
+namespace std {
+thread::_State::~_State() = default;
+void thread::_M_start_thread(_State_ptr state, void (*)()) {
+    void* const h = agy_thread_create("std", run_std_thread, state.get(), kStdThreadStack);
+    if (!h) __throw_system_error(EAGAIN);
+    (void)state.release(); // The thread destroys it
+    _M_id = id(h);
+}
+void thread::join() {
+    if (!joinable()) __throw_system_error(EINVAL);
+    if (_M_id == this_thread::get_id()) __throw_system_error(EDEADLK);
+    (void)__gthread_join(_M_id._M_thread, nullptr);
+    _M_id = id();
+}
+void thread::detach() {
+    if (!joinable()) __throw_system_error(EINVAL);
+    (void)__gthread_detach(_M_id._M_thread);
+    _M_id = id();
+}
+unsigned thread::hardware_concurrency() noexcept { return 2u; }
+
+void this_thread::__sleep_for(chrono::seconds s, chrono::nanoseconds ns) {
+    const auto us  = chrono::microseconds(s) + chrono::ceil<chrono::microseconds>(ns);
+    const auto end = int64_t(agy_time_us()) + us.count();
+    for (;;) { // never less than asked for
+        const int64_t left = end - int64_t(agy_time_us());
+        if (left <= 0) return;
+        agy_sleep_ms(left < 3600000000ll ? uint32_t((left + 999) / 1000) : 3600000u);
+    }
+}
+
+condition_variable::condition_variable() noexcept {
+    if (!_M_cond.native_handle()->h) {
+        printf("no memory for a std::condition_variable\n");
+        std::terminate();
+    }
+}
+condition_variable::~condition_variable() noexcept = default;
+void condition_variable::wait(unique_lock<mutex>& lock) { _M_cond.wait(*lock.mutex()); }
+void condition_variable::notify_one() noexcept { _M_cond.notify_one(); }
+void condition_variable::notify_all() noexcept { _M_cond.notify_all(); }
+}
+
+// The text of std::system_error, without newlib's 4 KB of them.
+extern "C" int __xpg_strerror_r(int e, char* out, size_t size) {
+    const char* t = e == EINVAL  ? "Invalid argument" : e == EAGAIN    ? "No more threads or memory"
+                  : e == EPERM   ? "Not owner"        : e == EDEADLK   ? "Deadlock"
+                  : e == ENOMEM  ? "Not enough memory" : e == ETIMEDOUT ? "Timed out"
+                  : e == 0       ? "Success"          : nullptr;
+    if (t) {
+        std::strncpy(out, t, size);
+        if (size) out[size - 1] = 0;
+    } else {
+        snprintf(out, size, "Error %d", e);
+    }
+    return 0;
 }
 
 // Both clocks count from the start of the board: it has no date.

@@ -421,7 +421,10 @@ struct agy_thread_box {
     void*              arg;
     tlb_space_t*       space;
     os::rtos::thread*  th;
+    agy_thread_box*    next; // In s_detached
+    volatile bool      done; // The app's function has ended
 };
+static_assert(offsetof(agy_thread_box, thread_storage) == 0u, "agy_thread_self");
 
 static void* agy_thread_trampoline(void* raw) {
     auto* box = static_cast<agy_thread_box*>(raw);
@@ -436,6 +439,7 @@ static void* agy_thread_trampoline(void* raw) {
         tlb_uos_unbind_thread(self);
     }
     eh_release_thread_slot(self);
+    box->done = true;
     return res;
 }
 
@@ -443,6 +447,11 @@ extern "C" void* agy_mutex_create(const char* name) {
     void* mem = global_mem().alloc(sizeof(os::rtos::mutex), alignof(os::rtos::mutex), mem_tier::sram_only);
     if (!mem) return nullptr;
     return new (mem) os::rtos::mutex(name ? name : "agy-mtx");
+}
+extern "C" void* agy_mutex_create_recursive(const char* name) {
+    void* mem = global_mem().alloc(sizeof(os::rtos::mutex), alignof(os::rtos::mutex), mem_tier::sram_only);
+    if (!mem) return nullptr;
+    return new (mem) os::rtos::mutex(name ? name : "agy-rmtx", os::rtos::mutex::attributes_recursive{});
 }
 extern "C" void agy_mutex_destroy(void* p) {
     if (!p) return;
@@ -475,6 +484,11 @@ extern "C" int agy_cond_wait(void* cv, void* mtx) {
     return static_cast<int>(
         static_cast<os::rtos::condition_variable*>(cv)->wait(*static_cast<os::rtos::mutex*>(mtx)));
 }
+extern "C" int agy_cond_timed_wait(void* cv, void* mtx, uint32_t ms) {
+    if (!cv || !mtx) return -1;
+    return static_cast<int>(static_cast<os::rtos::condition_variable*>(cv)->timed_wait(
+        *static_cast<os::rtos::mutex*>(mtx), ms));
+}
 extern "C" int agy_cond_signal(void* cv) {
     return cv ? static_cast<int>(static_cast<os::rtos::condition_variable*>(cv)->signal()) : -1;
 }
@@ -506,9 +520,48 @@ extern "C" int agy_sem_try_wait(void* p) {
     return p ? static_cast<int>(static_cast<os::rtos::semaphore_counting*>(p)->try_wait()) : -1;
 }
 
+// Threads that nobody joins. Their memory comes back when the next thread is made,
+// and an app ends only after all of its own: they use its code and its data.
+namespace {
+os::rtos::mutex s_detached_mtx{"detached"};
+agy_thread_box* s_detached = nullptr;
+
+/// Take one out of the list: one that has ended, or any one of @p space.
+agy_thread_box* take_detached(const tlb_space_t* space) {
+    s_detached_mtx.lock();
+    agy_thread_box** at = &s_detached;
+    while (*at && !(space ? (*at)->space == space : (*at)->done)) at = &(*at)->next;
+    agy_thread_box* box = *at;
+    if (box) *at = box->next;
+    s_detached_mtx.unlock();
+    return box;
+}
+}
+
+extern "C" int agy_thread_join(void* handle, void** out_ret);
+
+/// Wait for the threads of an app that nobody joins.
+static void end_detached(const tlb_space_t* space) {
+    while (agy_thread_box* box = take_detached(space)) (void)agy_thread_join(box, nullptr);
+}
+
+extern "C" int agy_thread_detach(void* handle) {
+    if (!handle) return -1;
+    auto* box = static_cast<agy_thread_box*>(handle);
+    s_detached_mtx.lock();
+    box->next  = s_detached;
+    s_detached = box;
+    s_detached_mtx.unlock();
+    return 0;
+}
+
+/// The same address as the handle, for a thread of agy_thread_create; its own for any other.
+extern "C" void* agy_thread_self() { return &os::rtos::this_thread::thread(); }
+
 extern "C" void* agy_thread_create(const char* name, void* (*fn)(void*), void* arg,
                                    uint32_t stack_bytes) {
     if (!fn) return nullptr;
+    end_detached(nullptr);
     if (stack_bytes < 4096u) stack_bytes = 4096u;
     auto* box = static_cast<agy_thread_box*>(
         global_mem().alloc(sizeof(agy_thread_box), alignof(agy_thread_box), mem_tier::sram_only));
@@ -522,6 +575,8 @@ extern "C" void* agy_thread_create(const char* name, void* (*fn)(void*), void* a
     box->fn        = fn;
     box->arg       = arg;
     box->space     = tlb_current_space();
+    box->next      = nullptr;
+    box->done      = false;
 
     os::rtos::thread::attributes attr{};
     attr.th_stack_address    = stk;
@@ -638,6 +693,10 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_sem_try_wait",     agy_sem_try_wait),
     AGY_EXP("agy_thread_create",    agy_thread_create),
     AGY_EXP("agy_thread_join",      agy_thread_join),
+    AGY_EXP("agy_thread_detach", agy_thread_detach),
+    AGY_EXP("agy_thread_self", agy_thread_self),
+    AGY_EXP("agy_mutex_create_recursive", agy_mutex_create_recursive),
+    AGY_EXP("agy_cond_timed_wait", agy_cond_timed_wait),
     AGY_EXP("agy_thread_yield",     agy_thread_yield),
     AGY_EXP("agy_sleep_ms",         agy_sleep_ms),
     AGY_EXP("agy_ticks_ms",         agy_ticks_ms),
@@ -694,6 +753,10 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_sem_try_wait",     agy_host_stub),
     AGY_EXP("agy_thread_create",    agy_host_stub),
     AGY_EXP("agy_thread_join",      agy_host_stub),
+    AGY_EXP("agy_thread_detach", agy_host_stub),
+    AGY_EXP("agy_thread_self", agy_host_stub),
+    AGY_EXP("agy_mutex_create_recursive", agy_host_stub),
+    AGY_EXP("agy_cond_timed_wait", agy_host_stub),
     AGY_EXP("agy_thread_yield",     agy_host_stub),
     AGY_EXP("agy_sleep_ms",         agy_host_stub),
     AGY_EXP("agy_ticks_ms",         agy_host_stub),
@@ -882,7 +945,10 @@ int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexce
     const uint32_t exec_entry = (app.machine == reloc::kMachineArm) ? (raw_entry | 1u) : raw_entry;
     const int rc = reinterpret_cast<entry_fn_t>(static_cast<uintptr_t>(exec_entry))(argc, argv);
 
-    // 4. Destroy static objects, run app's .fini_array, then shared libraries' .fini_array in reverse order.
+    // 4. Wait for its detached threads, destroy static objects, run app's .fini_array, then shared libraries' .fini_array in reverse order.
+#if defined(AGY_HW_BUILD)
+    if (app.tlb_space) end_detached(static_cast<const tlb_space_t*>(app.tlb_space));
+#endif
     app_heap_run_atexit(app.tlb_space);
     run_array(app.hdr.fini_base, app.hdr.fini_count, true);
     for (uint32_t i = app.nlibs; i > 0u; --i) {

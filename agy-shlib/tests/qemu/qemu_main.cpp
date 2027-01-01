@@ -152,6 +152,7 @@ struct q_thread {
     volatile uint32_t wake_tick;
     void*        wait_obj;
     bool         owns_stack;
+    bool         detached;
 };
 
 q_thread          s_thr[kMaxThreads]{};
@@ -243,6 +244,8 @@ int32_t alloc_thread(void* (*fn)(void*), void* arg, void* stk, uint32_t stk_byte
 // ---- Sync primitives backed by our Cortex-M33 scheduler --------------------
 struct q_mutex {
     volatile int32_t owner{-1};
+    bool             recursive{false};
+    int32_t          again{0};
 };
 struct q_cond {
     uint32_t tag{0xC04Du};
@@ -422,6 +425,12 @@ void __cxa_free_exception(void* obj) {
 }
 
 // ---- Exported RTOS C ABI for ET_REL apps & single-copy libs ----------------
+// This thread is marked as blocked: let the others run. If none is ready, the
+// scheduler comes back at once, and the thread must still wait.
+static void wait_here() {
+    trigger_pendsv();
+    while (s_thr[s_cur_thr].state == THR_BLOCKED) {}
+}
 void* agy_mutex_create(const char*) {
     void* p = agy::global_mem().alloc(sizeof(q_mutex), 8u, agy::mem_tier::sram_only);
     return p ? new (p) q_mutex{} : nullptr;
@@ -437,10 +446,15 @@ int agy_mutex_lock(void* p) {
             irq_restore(pm);
             return 0;
         }
+        if (m->recursive && m->owner == s_cur_thr) {
+            ++m->again;
+            irq_restore(pm);
+            return 0;
+        }
         s_thr[s_cur_thr].wait_obj = m;
         s_thr[s_cur_thr].state    = THR_BLOCKED;
         irq_restore(pm);
-        trigger_pendsv();
+        wait_here();
     }
 }
 int agy_mutex_try_lock(void* p) {
@@ -449,6 +463,7 @@ int agy_mutex_try_lock(void* p) {
     const uint32_t pm = irq_save();
     int rc = -1;
     if (m->owner < 0) { m->owner = s_cur_thr; rc = 0; }
+    else if (m->recursive && m->owner == s_cur_thr) { ++m->again; rc = 0; }
     irq_restore(pm);
     return rc;
 }
@@ -456,10 +471,20 @@ int agy_mutex_unlock(void* p) {
     auto* m = static_cast<q_mutex*>(p);
     if (!m) return -1;
     const uint32_t pm = irq_save();
+    if (m->again) {
+        --m->again;
+        irq_restore(pm);
+        return 0;
+    }
     m->owner = -1;
     irq_restore(pm);
     wake_waiters(m, false);
     return 0;
+}
+void* agy_mutex_create_recursive(const char* name) {
+    auto* m = static_cast<q_mutex*>(agy_mutex_create(name));
+    if (m) m->recursive = true;
+    return m;
 }
 
 void* agy_cond_create(const char*) {
@@ -476,8 +501,28 @@ int agy_cond_wait(void* cv, void* mtx) {
     s_thr[s_cur_thr].state    = THR_BLOCKED;
     irq_restore(pm);
     wake_waiters(m, false);
-    trigger_pendsv();
+    wait_here();
     return agy_mutex_lock(mtx);
+}
+int agy_cond_timed_wait(void* cv, void* mtx, uint32_t ms) {
+    auto* m = static_cast<q_mutex*>(mtx);
+    if (!cv || !m) return -1;
+    q_thread& me = s_thr[s_cur_thr];
+    uint32_t pm = irq_save();
+    m->owner = -1;
+    me.wait_obj  = cv;
+    me.wake_tick = (s_ticks_ms + ms + 1u) | 1u; // 0 is "no time"
+    me.state     = THR_BLOCKED;
+    irq_restore(pm);
+    wake_waiters(m, false);
+    wait_here();
+    pm = irq_save();
+    const int rc = me.wait_obj == cv ? 1 : 0;
+    me.wait_obj  = nullptr;
+    me.wake_tick = 0u;
+    irq_restore(pm);
+    (void)agy_mutex_lock(mtx);
+    return rc;
 }
 int agy_cond_signal(void* cv)    { wake_waiters(cv, false); return 0; }
 int agy_cond_broadcast(void* cv) { wake_waiters(cv, true);  return 0; }
@@ -509,7 +554,7 @@ int agy_sem_wait(void* p) {
         s_thr[s_cur_thr].wait_obj = s;
         s_thr[s_cur_thr].state    = THR_BLOCKED;
         irq_restore(pm);
-        trigger_pendsv();
+        wait_here();
     }
 }
 int agy_sem_try_wait(void* p) {
@@ -522,8 +567,28 @@ int agy_sem_try_wait(void* p) {
     return rc;
 }
 
+int agy_thread_join(void* handle, void** out_ret);
+
+// As on the board: the memory of a detached thread comes back later, and an app waits for its own ones.
+void end_detached(const tlb_space_t* space) {
+    for (auto& t : s_thr) {
+        const uint32_t pm = irq_save();
+        const bool mine = t.detached && (space ? t.space == space : t.state == THR_DONE);
+        if (mine) t.detached = false;
+        irq_restore(pm);
+        if (mine) (void)agy_thread_join(&t, nullptr);
+    }
+}
+int agy_thread_detach(void* handle) {
+    if (!handle) return -1;
+    static_cast<q_thread*>(handle)->detached = true;
+    return 0;
+}
+void* agy_thread_self(void) { return s_cur_thr >= 0 ? &s_thr[s_cur_thr] : nullptr; }
+
 void* agy_thread_create(const char*, void* (*fn)(void*), void* arg, uint32_t stack_bytes) {
     if (!fn) return nullptr;
+    end_detached(nullptr);
     if (stack_bytes < 4096u) stack_bytes = 4096u;
     void* stk = agy::global_mem().alloc(stack_bytes, 8u, agy::mem_tier::sram_only);
     if (!stk) return nullptr;
@@ -552,7 +617,7 @@ int agy_thread_join(void* handle, void** out_ret) {
         s_thr[s_cur_thr].wait_obj = t;
         s_thr[s_cur_thr].state    = THR_BLOCKED;
         irq_restore(pm);
-        trigger_pendsv();
+        wait_here();
     }
 }
 
@@ -564,7 +629,7 @@ void     agy_sleep_ms(uint32_t ms)     {
         s_thr[s_cur_thr].wake_tick = end;
         s_thr[s_cur_thr].state     = THR_BLOCKED;
         irq_restore(pm);
-        trigger_pendsv();
+        wait_here();
     }
 }
 uint32_t agy_ticks_ms(void)            { return s_ticks_ms; }
@@ -706,6 +771,8 @@ static const exp_ent kQemuExports[] = {
     QE("agy_sem_create", agy_sem_create), QE("agy_sem_destroy", agy_sem_destroy),
     QE("agy_sem_post", agy_sem_post), QE("agy_sem_wait", agy_sem_wait),
     QE("agy_sem_try_wait", agy_sem_try_wait),
+    QE("agy_mutex_create_recursive", agy_mutex_create_recursive), QE("agy_cond_timed_wait", agy_cond_timed_wait),
+    QE("agy_thread_detach", agy_thread_detach), QE("agy_thread_self", agy_thread_self),
     QE("agy_thread_create", agy_thread_create), QE("agy_thread_join", agy_thread_join),
     QE("agy_thread_yield", agy_thread_yield), QE("agy_sleep_ms", agy_sleep_ms),
     QE("agy_ticks_ms", agy_ticks_ms), QE("agy_time_us", agy_time_us), QE("agy_core_id", agy_core_id),
@@ -757,6 +824,7 @@ int exec_loaded_app(const agy::reloc::app_instance& app, int argc, char** argv) 
     using entry_fn_t = int (*)(int, char**);
     const uint32_t ep = (app.hdr.code_run + app.hdr.entry_off) | 1u;
     const int rc = reinterpret_cast<entry_fn_t>(ep)(argc, argv);
+    if (app.tlb_space) end_detached(static_cast<const tlb_space_t*>(app.tlb_space));
     agy::app_heap_run_atexit(app.tlb_space);
 
     run_arr(app.hdr.fini_base, app.hdr.fini_count, true);

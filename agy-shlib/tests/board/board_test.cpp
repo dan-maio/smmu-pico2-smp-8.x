@@ -94,7 +94,8 @@ bool clock_never_back(uint32_t core) noexcept {
 // time, in the SRAM, in virtual memory and (if there is one) in the PSRAM.
 bool counters(volatile int* c) noexcept {
     if (!c) return false;
-    c[0] = c[1] = 0;
+    c[0] = 0;
+    c[1] = 0;
     static std::atomic<int> ready;
     ready = 0;
     auto work = [](void* q) -> void* {
@@ -180,8 +181,16 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     char        nm[40], nm2[40];
     auto        app = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.elf", base, suf); return out; };
     auto        lib = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.lib", base, suf); return out; };
-    auto        run = [&](const char* base) { return agy_bt_rc = env.run_app(env.ctx, app(base, nm), 0, nullptr); };
-    auto        run2 = [&](const char* a, const char* b) { return agy_bt_rc = env.run_concurrent(env.ctx, app(a, nm), app(b, nm2)); };
+    auto        run = [&](const char* base) {
+        const int rc = env.run_app(env.ctx, app(base, nm), 0, nullptr);
+        agy_bt_rc    = rc;
+        return rc;
+    };
+    auto        run2 = [&](const char* a, const char* b) {
+        const int rc = env.run_concurrent(env.ctx, app(a, nm), app(b, nm2));
+        agy_bt_rc    = rc;
+        return rc;
+    };
     auto&       stk = os::rtos::this_thread::thread().stack();
 
     std::printf("\n=== Agy-ShLib board test (%s) ===\n", suf);

@@ -49,7 +49,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 207,156 B text, 236 KB arena (59 frames); RISC-V 248,688 B, 208 KB (52).
+Sizes on 1 January 2027: Arm 208,612 B text, 236 KB arena (59 frames); RISC-V 249,896 B, 208 KB (52).
 
 ## The standard C++ library (`libcxx`)
 
@@ -67,6 +67,11 @@ Sizes on 1 January 2027: Arm 207,156 B text, 236 KB arena (59 frames); RISC-V 24
   `s_double_mtx` in `cpp_runtime.cpp` lets one thread at a time do it.
 - `agy_time_us()` (both C++ clocks) reads a counter that both cores share. Not
   `os::rtos::hrclock` on RISC-V: on core 1 it can go back by one tick.
+- `std::thread`, `std::mutex` ...: `libcxx/include/agy_gthr.h` (functions for the headers),
+  `bits/c++config.h` (switches them on), `mutex` (own `call_once`), `glue.cpp` (the library's
+  part). `bits/version.h` keeps `std::atomic::wait`, semaphore, latch, barrier, `jthread` off:
+  their waiting lists would be one per module. `std::thread` has 8 KB of stack.
+  An app waits for its detached threads (`end_detached` in `cpp_runtime.cpp`, and in QEMU).
 - `libcxx/include` (`-isystem`, before the compiler's headers) says "there are threads":
   `std::shared_ptr` then counts with `agy_count_add`/`agy_count_cas` (`atomic_rt.cpp`),
   right in the PSRAM too. `bits/shared_ptr_base.h` there changes one inline
@@ -86,8 +91,8 @@ section 12. A new test goes there too.
 
 ## Board test
 
-The RISC-V test firmware is larger than 512 KB, so in that build the flash store
-starts at `0x100C0000`.
+The test firmware is larger than 512 KB, so in that build the flash store
+starts at `0x10100000`.
 
 
 `-DAGY_BOARD_TEST=ON` puts the modules in the firmware. At boot it writes them to

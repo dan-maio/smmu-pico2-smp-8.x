@@ -11,14 +11,19 @@
 #include <chrono>
 #include <cerrno>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <cstdlib>
 #include <functional>
 #include <list>
 #include <memory>
 #include <memory_resource>
+#include <mutex>
 #include <numeric>
 #include <set>
+#include <shared_mutex>
+#include <system_error>
+#include <thread>
 #include <unordered_map>
 
 struct Work { agy::rtos::Mutex m{"cxx"}; std::vector<std::string> all; int seed = 0; int bad = 0; };
@@ -163,6 +168,155 @@ static void* shared_worker(void* p) {
     return nullptr;
 }
 #pragma GCC diagnostic pop
+
+// The threads and locks of the C++ library itself. Gives 0 or the number of the check.
+static std::once_flag   s_once;
+static std::mutex       s_global;       // made before main
+static std::atomic<int> s_late{0};
+inline int std_thread_checks(int seed) {
+    using namespace std::chrono_literals;
+    using clock = std::chrono::steady_clock;
+
+    // std::thread and std::mutex: a count without atomics, arguments, a move, the ids
+    {
+        struct { std::mutex m; long count = 0; } s;
+        std::vector<std::thread> all;
+        std::set<size_t>         ids;
+        for (int t = 1; t <= 3; ++t)
+            all.emplace_back([&](int step, const std::string& text) {
+                for (int i = 0; i < 2000; ++i) {
+                    const std::lock_guard lock(s.m);
+                    const long            old = s.count;
+                    if (i % 64 == 0) std::this_thread::yield();
+                    s.count = old + step;
+                }
+                const std::scoped_lock two(s.m, s_global);
+                ids.insert(std::hash<std::thread::id>()(std::this_thread::get_id()) + text.size());
+            }, t, std::string("text"));
+        ids.insert(std::hash<std::thread::id>()(std::this_thread::get_id()) + 4);
+        const auto        id = all[0].get_id();
+        const std::thread none;
+        if (id == std::this_thread::get_id() || id == none.get_id() || none.joinable()) return 36;
+        for (auto& t : all) t.join();
+        if (s.count != 2000 * (1 + 2 + 3) || all[0].joinable()) return 37;
+        if (ids.size() != 4) return 38;
+    }
+
+    // std::condition_variable: a queue for two threads, and waits that end by the time
+    {
+        std::mutex              m;
+        std::condition_variable not_empty, not_full;
+        std::list<int>          queue;
+        long                    sum = 0;
+        auto take = [&] {
+            for (;;) {
+                std::unique_lock lock(m);
+                not_empty.wait(lock, [&] { return !queue.empty(); });
+                const int n = queue.front();
+                if (n < 0) return;
+                queue.pop_front();
+                sum += n;
+                not_full.notify_one();
+            }
+        };
+        std::thread a(take), b(take);
+        for (int i = 0; i <= 500; ++i) {
+            std::unique_lock lock(m);
+            not_full.wait(lock, [&] { return queue.size() < 4; });
+            queue.push_back(i);
+            not_empty.notify_one();
+        }
+        {
+            const std::lock_guard lock(m);
+            queue.push_back(-1); // the end, for both
+        }
+        not_empty.notify_all();
+        a.join();
+        b.join();
+        if (sum != 500 * 501 / 2 || queue.size() != 1) return 39;
+
+        std::unique_lock lock(m);
+        const auto       t0 = clock::now();
+        if (not_full.wait_for(lock, 20ms, [] { return false; }) || clock::now() - t0 < 20ms || clock::now() - t0 > 2s) return 40;
+        if (!lock.owns_lock() || not_full.wait_until(lock, t0) != std::cv_status::timeout) return 41;
+    }
+
+    // recursive_mutex, timed_mutex, shared_mutex
+    {
+        std::recursive_mutex r;
+        std::timed_mutex     t;
+        std::shared_mutex    s;
+        int                  got = 0;
+        r.lock();
+        if (!r.try_lock()) return 42;
+        r.unlock(); // once more to go
+        t.lock();
+        s.lock_shared();
+        std::thread([&] {
+            got += r.try_lock() ? 0 : 1;
+            const auto t0 = clock::now();
+            got += !t.try_lock_for(20ms) && clock::now() - t0 >= 20ms ? 2 : 0;
+            got += s.try_lock_shared() ? 4 : 0;
+            got += s.try_lock() ? 0 : 8;
+            s.unlock_shared();
+        }).join();
+        r.unlock();
+        t.unlock();
+        s.unlock_shared();
+        std::thread([&] {
+            got += r.try_lock() ? 16 : 0;
+            got += t.try_lock_for(20ms) ? 32 : 0;
+            got += s.try_lock() ? 64 : 0;
+            r.unlock();
+            t.unlock();
+            s.unlock();
+        }).join();
+        if (got != 127) return 43;
+    }
+
+    // std::call_once: the first try fails with an exception, then one thread does it
+    {
+        std::atomic<int> tries{0}, done{0}, failed{0}, early{0};
+        auto work = [&] {
+            try {
+                std::call_once(s_once, [&](int x) {
+                    if (tries++ == 0) throw std::runtime_error("the first one");
+                    std::this_thread::sleep_for(5ms);
+                    done += x;
+                }, seed);
+                early += done == seed ? 0 : 1;
+            } catch (const std::runtime_error&) { ++failed; }
+        };
+        std::thread a(work), b(work), c(work);
+        a.join();
+        b.join();
+        c.join();
+        if (tries != 2 || done != seed || failed != 1 || early != 0) return 44;
+    }
+
+    // Errors, sleep
+    try {
+        std::thread().join();
+        return 45;
+    } catch (const std::system_error& e) {
+        if (e.code() != std::errc::invalid_argument || std::strstr(e.what(), "nvalid argument") == nullptr) return 46;
+    }
+    const auto t0 = clock::now();
+    std::this_thread::sleep_for(3ms);
+    std::this_thread::sleep_until(t0 + 5ms);
+    if (clock::now() - t0 < 5ms) return 47;
+
+    // detach: one that ends now, and one that still runs when main ends. The app waits for it.
+    std::thread([] { ++s_late; }).detach();
+    for (int i = 0; i < 1000 && s_late == 0; ++i) std::this_thread::sleep_for(1ms);
+    if (s_late != 1) return 48;
+    std::thread([text = std::string("a text longer than fifteen")] {
+        std::this_thread::sleep_for(50ms);
+        const std::lock_guard lock(s_global); // destroyed only after this
+        s_late += static_cast<int>(text.size());
+    }).detach();
+    return 0;
+}
 
 struct alignas(32) Wide { char b[32]; };
 struct alignas(256) Page { char b[4096]; };
@@ -326,5 +480,7 @@ inline int cxx_checks(int seed, const char* name) {
         if (Counted::alive != 2 || weak.lock() || !weak.expired()) return 34;
     }
     if (Counted::alive != 0) return 35;
-    return 0;
+
+    // 14. std::thread, std::mutex and the others
+    return std_thread_checks(seed);
 }

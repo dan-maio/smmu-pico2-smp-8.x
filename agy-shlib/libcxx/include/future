@@ -1,0 +1,2 @@
+#pragma GCC system_header
+#error "agy: libcxx.lib has no std::future, std::promise and std::async; use std::thread"

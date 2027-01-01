@@ -43,12 +43,16 @@ else ()
   set (AGY_STORE_BYTES 3670016)  # 3.5 MB persistent XIP store!
 endif ()
 
-# The board test has all modules in its image; for RISC-V they need more than 512 KB,
-# so there (and only there) the store starts 256 KB later.
+# The board test has all modules in its image; they need more than 512 KB, so in that
+# build (and only there) the store starts 512 KB later.
 option (AGY_BOARD_TEST "Run the board test at start, then the shell" OFF)
-if (AGY_BOARD_TEST AND CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
-  set (AGY_STORE_BASE 0x100C0000)
-  math (EXPR AGY_STORE_BYTES "${AGY_STORE_BYTES} - 262144")
+if (AGY_BOARD_TEST)
+  set (AGY_STORE_BASE 0x10100000)
+  math (EXPR AGY_STORE_BYTES "${AGY_STORE_BYTES} - 524288")
+endif ()
+math (EXPR _store_end "${AGY_STORE_BASE} - 0x10000000 + ${AGY_STORE_BYTES}")
+if (NOT _store_end EQUAL AGY_FLASH_BYTES)
+  message (FATAL_ERROR "The Flash store ends at ${_store_end}, the Flash at ${AGY_FLASH_BYTES}")
 endif ()
 
 # ---- Reuse µOS++ IIIe SMP & SCL headers from repo build/xpacks (patch-free smp-8.1) ----
@@ -249,6 +253,7 @@ set (MOD_APP_COMMON ${MOD_ARCH} -Os -ffreestanding -nostdlib -fno-pic -fdata-sec
                     -T "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld")
 set (MOD_CXX_FLAGS -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics)
 
+file (GLOB CXX_HEADERS LIST_DIRECTORIES false CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/libcxx/include/*" "${PROJECT_SOURCE_DIR}/libcxx/include/bits/*.h")
 # Full C++: the standard headers too (libcxx.lib on the card has their functions).
 set (MOD_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -isystem "${PROJECT_SOURCE_DIR}/libcxx/include" -nostdlib -fno-pic
                    -Wall -Wextra -r -Wl,--force-group-allocation
@@ -305,9 +310,7 @@ add_custom_command (
   DEPENDS "${PROJECT_SOURCE_DIR}/libcxx/mk_libcxx.py"
           "${PROJECT_SOURCE_DIR}/libcxx/symbols.txt"
           "${PROJECT_SOURCE_DIR}/libcxx/glue.cpp"
-          "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
-          "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
-          "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
+          ${CXX_HEADERS}
           "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
           "${PROJECT_SOURCE_DIR}/core/atomic_rt.hpp"
           "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
@@ -329,9 +332,7 @@ foreach (_lib IN ITEMS libbroker libcompute)
             "${PROJECT_SOURCE_DIR}/examples/broker_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/compute_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rtos.hpp"
-            "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
-            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
-            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
+            ${CXX_HEADERS}
             "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
             "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
     COMMENT "Building C++20 exception/template shared library ${_lib}-${MOD_SUF}.lib"
@@ -354,9 +355,7 @@ foreach (_app IN ITEMS app_mt_cpp app_mt_cpp2)
             "${PROJECT_SOURCE_DIR}/examples/broker_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/compute_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rtos.hpp"
-            "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
-            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
-            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
+            ${CXX_HEADERS}
             "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
             "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld"
     COMMENT "Building C++20 multithreaded exception app ${_app}-${MOD_SUF}.elf"
@@ -391,9 +390,7 @@ if (AGY_BOARD_TEST)
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
       DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp"
               "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" ${_crt}
-              "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
-              "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
-              "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
+              ${CXX_HEADERS}
               "${_mld}"
       VERBATIM)
     list (APPEND BT_MODULES "${_o}")

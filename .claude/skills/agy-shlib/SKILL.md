@@ -33,13 +33,13 @@ relocatable files (`-fno-pic -r`), no GOT or PLT.
 | `agy-shlib/examples/` | `libdsp`, `libbroker`, `libcompute`, five apps |
 | `agy-shlib/tests/` | PC tests, `qemu/`, `board/`, `modules/` |
 
-Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, 32 MB of VRAM.
+Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib→App per-ASID data/RTTI pages downward from `0x61F00000` (32 slots = 128 KB), 32 MB of VRAM.
 
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 416 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 30 / 0 (SRAM), 32 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 449 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 35 / 0 (SRAM), 37 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -91,8 +91,8 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 28 / 0, then 29 / 0 | 27 / 0, then 28 / 0 |
-| WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 | 27 / 0, then 28 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 31 / 0, then 32 / 0 | 30 / 0, then 31 / 0 |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 *(prior)* | 27 / 0, then 28 / 0 *(prior)* |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
 already holds the same modules in its flash gives the restart number on the first start too.)
@@ -116,10 +116,8 @@ already holds the same modules in its flash gives the restart number on the firs
   (size, CRC-32), the firmware (`runtime_abi_id()`) and the copies of its
   libraries (`dep_extent`, `dep_gen`) are the same. After a change of
   `flash_obj_header`, change `kObjMagic`.
-- **A library can call an app, but not use its variables or type information:**
-  the loader refuses with `data_import`. Keep it an error, not a wrong address.
-- Limits: 8 apps, 16 libraries per app, 128 veneers, 64 `.lib` files per ISA, names
-  up to 23 characters.
+- **Lib → App variables and RTTI (`extern int app_var`, `_ZTI*`)** work via per-ASID 4 KB `tlb-smmu` data pages (`kImportIsData`, up to 32 slots total / 16 per app, ≤ 4 KB each) when `.elf` apps are built with `-fdata-sections -T agy_app_rel.ld`. Oversized (`> 4 KB`) or unsplit objects are still refused cleanly with `data_import`.
+- Limits: 8 apps, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI slots, 64 `.lib` files per ISA, names up to 23 characters.
 - Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
 - Never add the RISC-V A extension to the flags of the modules.
 - Known and open: `demo` followed by one app can link more than needed; the same

@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 |
-| QEMU, Arm, without PSRAM | 30 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 32 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, Arm | whole board test: 28 passed, 0 failed; after a restart 29 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 449 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 35 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 37 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 31 passed, 0 failed; after a restart 32 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 30 passed, 0 failed; after a restart 31 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -163,8 +163,8 @@ int main(int, char**) {
 
 The reasons are in section 5.
 
-- **The library may call functions of the app, but never use its variables.** Otherwise the loader refuses the app with `data_import` and prints the symbol's name.
-- **Classes used by both sides belong to the library.** Define their destructor in the library's `.cpp`, not in the header. Otherwise exceptions and `dynamic_cast` across the two files may not work.
+- **A library may call functions of the app AND use its variables or class RTTI** (up to 4 KB per variable/RTTI record, up to 32 slots total / 16 per app), provided the app is built with `-fdata-sections -T agy-shlib/ld/agy_app_rel.ld` (the default for all `.elf` apps). Each such object gets its own per-ASID `tlb-smmu` page, so two concurrent apps stay isolated even while sharing one Flash copy of the library. Variables larger than 4 KB, or apps built without `-fdata-sections`, are still refused cleanly with `data_import` and the symbol's name. (For hot counters, a getter or library-owned class is still faster because virtual memory traps take ~2 µs.)
+- **Give every shared virtual class an out-of-line destructor** in its owning `.cpp` file, not in the header. Otherwise the library and the app can emit duplicate weak vtables/RTTI records.
 - **Use only functions that somebody gives:** the firmware (the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`), the C++ library `libcxx` (the list `agy-shlib/libcxx/symbols.txt`), or your own libraries. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
 - **Share a variable between threads with `std::atomic` or a mutex,** never with a plain variable or `volatile`. Section 5.6 has the limits.
 - **`std::vector`, `std::string`, `std::map` and many others work,** if the file `libcxx-arm.lib` or `libcxx-riscv.lib` is on the card. Build the module without `-ffreestanding`, as the tests do. Section 5.5 says what is there and what is not.
@@ -182,25 +182,24 @@ When a library is linked, the loader writes real addresses into its code: "call 
 
 > **A picture to remember:** the library is like a printed book. Many people read the same copy, and nobody can write their own notes in it.
 
-## 5.1 A Library Cannot Use an App's Variables
+## 5.1 How a Shared Library Uses an App's Variables
 
-App A has its `limit` at one address, app B has its own at another. The library has room for only one address. Which one should be printed in the book?
+App A has its `app_var` at one place, app B has its own at another. The library in Flash has room for only one address.
 
-**For functions there is a trick.** The library calls a small jump in SRAM, a *veneer*, which is like a signpost. The loader turns the signpost towards A or B, and the book does not change.
+**For functions** the library calls a small jump in SRAM, a *veneer*, which turns toward A or B (Mode A ~12 ns for one app, Mode B per-ASID when two apps run together).
 
-**For variables the trick does not work.** A signpost is code: one can jump to it. To read a variable, the processor goes to the address and takes what is there. It would read the signpost itself as if it were the number.
+**For variables** a jump does not work — reading a jump would read machine code instead of the number. Instead, Agy uses **`libtlb_smmu` per-ASID virtual pages**, with zero GOT and zero `-fpic`:
 
-The library would then silently use a wrong value, so the loader refuses the app with `data_import`.
+1. Each `.elf` app is compiled with `-fdata-sections` and linked with `agy_app_rel.ld`, so each global variable (`.data.<sym>`, `.bss.<sym>`) sits alone at offset 0 of its own section.
+2. When a library imports an app data symbol (`STT_OBJECT`), the loader assigns it one fixed 4 KB virtual slot at the top of the shared-library window (`0x61EFF000` downward on 32 MB Pico 2; `0x6FEFF000` downward on 256 MB PSRAM; up to 32 slots total, 16 per app).
+3. Both the single-copy library and each app relocate that symbol to the **same virtual address `VA_k`**, while each app's `tlb-smmu` address space maps `VA_k` privately to its own relocated 4 KB page template. Two concurrent apps sharing `libvar` each read and write their own private `app_var` at `VA_k`!
+4. If the variable is **larger than 4 KB** (or the app was built without `-fdata-sections`), it cannot fit on one per-ASID page, so the loader refuses it cleanly with `data_import` and prints the symbol's name.
 
-**What to do:** let the app give the value through a function, as `int32_t app_limit() { return 1000; }` does.
+**Tip:** Accessing a per-ASID `tlb-smmu` page traps into the software MMU (~2 µs), so for hot inner-loop values a getter function (like `int32_t app_limit()`) or passing a pointer is still much faster.
 
-Linux solves this with an additional table of addresses (GOT). Agy does without one on purpose, to keep the code simple and fast.
+## 5.2 The Same for App Type Information (RTTI)
 
-## 5.2 The Same for Type Information
-
-`catch` and `dynamic_cast` need a small record that says "this is class X". The record is **data, not code**, so the problem is the same.
-
-**What to do:** let the library own the shared classes. An app can use the library's records directly: the library has one fixed address, and the app is linked after it.
+`catch` and `dynamic_cast` read a small `type_info` record (`_ZTI*`), which is **data, not code** (typically 8–16 bytes, well under 4 KB). Because `agy_app_rel.ld` keeps `.rodata._ZTI*` in its own section, the exact same per-ASID `tlb-smmu` data-page mechanism lets a single-copy library subclass an **app-owned** base class, run `dynamic_cast`, and `throw`/`catch` across the boundary in **both** directions (ARM and RISC-V). Putting shared base classes in the library is still slightly faster (direct Flash XIP read, 0 µs trap), and remains good practice when convenient.
 
 ## 5.3 The Destructor Goes in the `.cpp` File
 
@@ -293,13 +292,14 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | Apps at the same time | 8 |
 | Libraries for one app, with those that they need | 16 |
 | Functions of apps that libraries call, all together | 128 |
+| App variables / RTTI imported by libraries (per-ASID 4 KB pages) | 32 total (16 per app) |
 | RISC-V: apps and libraries with exceptions, loaded at the same time | 32 |
 
 ## 5.9 In Short
 
 | Limit | Real reason | Can it change? |
 |---|---|---|
-| Variables and type information of the app | One shared copy in the Flash | Only with another design |
+| App variables / RTTI imported by a library: ≤ 4 KB each, app built with `-fdata-sections` + `agy_app_rel.ld` | Each imported object gets one per-ASID 4 KB `tlb-smmu` page (no GOT) | Yes: multi-page mapping if ever needed; or pass a pointer / getter |
 | Destructor in the `.cpp` | How C++ compilers work | No |
 | Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Yes: add a name to `symbols.txt` |
 | No `iostream`, `std::thread`, `thread_local` | Size; the compiler has no threads | Use `printf` and `agy::rtos` |
@@ -308,8 +308,6 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | `shared_ptr` needs a lock | The compiler's library counts for one thread only | Only with another compiler library |
 | Stack size | Little SRAM | Yes, but it costs SRAM |
 | Names, number of libraries | Fixed tables | Yes, easily |
-
-Only the first is a true wall, and a small function gets around it.
 
 # 6. Try It on the PC First
 
@@ -351,7 +349,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work` and the C++ library: 30 and 32 passed, 0 failed. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **35 and 37 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -380,7 +378,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work` and the four checks of the C++ library: **Arm 28 passed on a first start, 29 after a restart; RISC-V 27, then 28**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
+With `app_work`, the Lib→App variable/RTTI checks, and the four checks of the C++ library: **Arm 31 passed on a first start, 32 after a restart; RISC-V 30, then 31**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -393,7 +391,7 @@ A test that never fails proves nothing. Break something on purpose: in `app_work
 | What you see | What it means |
 |---|---|
 | The app returns 1 to 6 | The check with this number: see section 2 |
-| `data_import <symbol>` | The library uses a variable or the type information of the app |
+| `data_import <symbol>` | The library imports an app variable/RTTI that is larger than 4 KB, or the app was built without `-fdata-sections -T agy_app_rel.ld`, or the library was already running while bound to a veneer |
 | `symbol_not_found` | The library is not on the card, or the app uses a function that nobody gives: the loader prints its name, see section 5.5 |
 | `called unbound external app symbol veneer` | The library called a function that neither the app nor the firmware has |
 | `This header is not available in freestanding mode` | The module is built with `-ffreestanding`: leave that flag out |

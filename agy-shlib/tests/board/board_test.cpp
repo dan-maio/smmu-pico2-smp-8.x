@@ -165,9 +165,14 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
         check(false, "no libbroker, or no memory");
     }
 
-    // Fault 4: refused, with the symbol's name.
-    check(run("app_var") != 0 && std::strcmp(env.loader->last_symbol(), "app_var") == 0, "variable of the app: refused");
-    check(run("app_rtti") != 0 && std::strcmp(env.loader->last_symbol(), "_ZTI7AppBase") == 0, "type information of the app: refused");
+    // Lib -> App mutable variables & App RTTI via per-ASID tlb-smmu data pages!
+    check(run("app_var") == 0, "variable of the app: read and written by single-copy lib");
+    check(run("app_var2") == 0, "second app using the same libvar");
+    check(env.run_concurrent(env.ctx, app("app_var", nm), app("app_var2", nm2)) == 0,
+          "app_var and app_var2 together (per-ASID variable isolation)");
+    check(run("app_var_big") != 0 && std::strcmp(env.loader->last_symbol(), "app_var") == 0,
+          "oversized (> 4 KB) app variable: refused");
+    check(run("app_rtti") == 0, "type information of the app: dynamic_cast and catch both ways");
     // Fault 6.
     check(run("app_static") == 0, "static objects inside one another, and in three threads");
     check(run("app_vram") == 0, "1 MB of virtual memory");
@@ -191,7 +196,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
 
     // The test's own modules leave the card; the examples stay.
-    for (const char* b : {"app_var", "app_rtti", "app_static", "app_vram", "app_work", "app_cxx1", "app_cxx2"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_rtti", "app_static", "app_vram", "app_work", "app_cxx1", "app_cxx2"}) (void)fat32_remove_file(vol, app(b, nm));
     for (const char* b : {"libvar", "librtti", "libwork", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
     std::printf("=== Agy-ShLib board test: %lu passed, %lu failed, %lu bytes of main stack never used ===\n",
                 static_cast<unsigned long>(agy_bt_pass), static_cast<unsigned long>(agy_bt_fail),

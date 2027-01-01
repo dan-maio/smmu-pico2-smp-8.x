@@ -18,22 +18,37 @@ ARM_OBJCOPY := $(XPACKS_BIN)/arm-none-eabi-objcopy
 RV_CXX      := $(XPACKS_BIN)/riscv-none-elf-g++
 RV_OBJCOPY  := $(XPACKS_BIN)/riscv-none-elf-objcopy
 
-ET_LD := ../ld/agy_et_rel.ld
-ARM_ET_FLAGS    := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
-                   -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fno-exceptions -fno-rtti \
-                   -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(ET_LD)
-ARM_ET_EH_FLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
-                   -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
-                   -r -Wl,--force-group-allocation -T $(ET_LD)
+ET_LD  := ../ld/agy_et_rel.ld
+APP_LD := ../ld/agy_app_rel.ld
+ARM_ET_FLAGS     := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
+                    -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fno-exceptions -fno-rtti \
+                    -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(ET_LD)
+ARM_APP_FLAGS    := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
+                    -Os -ffreestanding -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fno-exceptions -fno-rtti \
+                    -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(APP_LD)
+ARM_ET_EH_FLAGS  := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
+                    -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
+                    -r -Wl,--force-group-allocation -T $(ET_LD)
+ARM_APP_EH_FLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
+                    -Os -fno-builtin-printf -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fexceptions -frtti \
+                    -r -Wl,--force-group-allocation -T $(APP_LD)
 
-RV_ET_FLAGS     := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
-                   -mno-relax -msmall-data-limit=0 -fno-asynchronous-unwind-tables -fno-unwind-tables \
-                   -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fno-exceptions -fno-rtti \
-                   -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(ET_LD)
-RV_ET_EH_FLAGS  := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
-                   -mno-relax -msmall-data-limit=0 \
-                   -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
-                   -r -Wl,--force-group-allocation -T $(ET_LD)
+RV_ET_FLAGS      := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
+                    -mno-relax -msmall-data-limit=0 -fno-asynchronous-unwind-tables -fno-unwind-tables \
+                    -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fno-exceptions -fno-rtti \
+                    -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(ET_LD)
+RV_APP_FLAGS     := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
+                    -mno-relax -msmall-data-limit=0 -fno-asynchronous-unwind-tables -fno-unwind-tables \
+                    -Os -ffreestanding -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fno-exceptions -fno-rtti \
+                    -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(APP_LD)
+RV_ET_EH_FLAGS   := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
+                    -mno-relax -msmall-data-limit=0 \
+                    -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
+                    -r -Wl,--force-group-allocation -T $(ET_LD)
+RV_APP_EH_FLAGS  := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
+                    -mno-relax -msmall-data-limit=0 \
+                    -Os -fno-builtin-printf -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fexceptions -frtti \
+                    -r -Wl,--force-group-allocation -T $(APP_LD)
 
 HOST_CXX   := g++
 HOST_FLAGS := -O2 -std=gnu++20 -Wall -Wextra -I.. -I$(SCL_DIR)/include -I$(SCL_DIR)/common-elf-reader/include
@@ -44,7 +59,8 @@ ET_MODS := \
     $(OUT)/libbroker-arm.lib  $(OUT)/libcompute-arm.lib  $(OUT)/app_mt_cpp-arm.elf  $(OUT)/app_mt_cpp2-arm.elf \
     $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf
 
-TEST_MODS := $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf
+TEST_MODS := $(foreach i,arm riscv,$(OUT)/libvar-$(i).lib $(OUT)/librtti-$(i).lib \
+             $(OUT)/app_var-$(i).elf $(OUT)/app_var2-$(i).elf $(OUT)/app_var_big-$(i).elf $(OUT)/app_rtti-$(i).elf)
 CXX_MODS  := $(foreach i,arm riscv,$(OUT)/libcxx-$(i).lib $(OUT)/libwords-$(i).lib $(OUT)/app_cxx1-$(i).elf $(OUT)/app_cxx2-$(i).elf)
 
 NATIVE_BINS := \
@@ -87,8 +103,8 @@ $(OUT)/libdsp-arm.lib: ../examples/libdsp.cpp ../examples/dsp_iface.hpp $(ET_LD)
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf: $(OUT)/%-arm.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp $(ET_LD) | $(OUT)
-	$(ARM_CXX) $(ARM_ET_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf: $(OUT)/%-arm.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp $(APP_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_APP_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
@@ -97,8 +113,8 @@ $(OUT)/libdsp-riscv.lib: ../examples/libdsp.cpp ../examples/dsp_iface.hpp $(ET_L
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_alpha-riscv.elf $(OUT)/app_beta-riscv.elf $(OUT)/app_gamma-riscv.elf: $(OUT)/%-riscv.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp $(ET_LD) | $(OUT)
-	$(RV_CXX) $(RV_ET_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_alpha-riscv.elf $(OUT)/app_beta-riscv.elf $(OUT)/app_gamma-riscv.elf: $(OUT)/%-riscv.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp $(APP_LD) | $(OUT)
+	$(RV_CXX) $(RV_APP_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
@@ -108,8 +124,8 @@ $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib: $(OUT)/%-arm.lib: ../example
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf: $(OUT)/%-arm.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/broker_iface.hpp ../examples/compute_iface.hpp ../examples/agy_rtos.hpp $(ET_LD) | $(OUT)
-	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf: $(OUT)/%-arm.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/broker_iface.hpp ../examples/compute_iface.hpp ../examples/agy_rtos.hpp $(APP_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
@@ -118,20 +134,30 @@ $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib: $(OUT)/%-riscv.lib: ../e
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf: $(OUT)/%-riscv.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/broker_iface.hpp ../examples/compute_iface.hpp ../examples/agy_rtos.hpp $(ET_LD) | $(OUT)
-	$(RV_CXX) $(RV_ET_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf: $(OUT)/%-riscv.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/broker_iface.hpp ../examples/compute_iface.hpp ../examples/agy_rtos.hpp $(APP_LD) | $(OUT)
+	$(RV_CXX) $(RV_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-# ---- Modules of Test 10: what a shared library must not do
+# ---- Modules of Test 10: Lib -> App variables & App RTTI (ARM + RISC-V) + work
 $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/libwork-arm.lib: $(OUT)/%-arm.lib: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp $(ET_LD) | $(OUT)
 	$(ARM_CXX) $(ARM_ET_EH_FLAGS) $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(ET_LD) | $(OUT)
-	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf $(OUT)/app_var_big-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
+	rm -f $@.full
+
+$(OUT)/libvar-riscv.lib $(OUT)/librtti-riscv.lib $(OUT)/libwork-riscv.lib: $(OUT)/%-riscv.lib: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp $(ET_LD) | $(OUT)
+	$(RV_CXX) $(RV_ET_EH_FLAGS) $< -o $@.full
+	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
+	rm -f $@.full
+
+$(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf $(OUT)/app_rtti-riscv.elf $(OUT)/app_work-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
+	$(RV_CXX) $(RV_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
+	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
 # ---- The standard C++ library, and two apps and a library that use it
@@ -153,13 +179,13 @@ $(OUT)/libwords-riscv.lib: modules/libwords.cpp $(CXX_DEPS) | $(OUT)
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) | $(OUT)
-	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) $(APP_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) | $(OUT)
-	$(RV_CXX) $(RV_ET_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) $(APP_LD) | $(OUT)
+	$(RV_CXX) $(RV_APP_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
@@ -211,6 +237,8 @@ QEMU_CXX_SRCS := qemu/qemu_main.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
                  $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf \
+                 $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf \
+                 $(OUT)/app_var_big-arm.elf $(OUT)/app_rtti-arm.elf \
                  $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf \
                  $(OUT)/libcxx-arm.lib $(OUT)/libwords-arm.lib $(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf
 QEMU_LDFLAGS  := -nostartfiles --specs=nano.specs -u _printf_float -Wl,--gc-sections -Wl,--no-warn-rwx-segments \

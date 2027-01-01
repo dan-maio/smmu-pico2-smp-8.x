@@ -204,7 +204,7 @@ A copy in the Flash holds absolute addresses, so it may be used again only if ev
 |---|---|---|
 | The firmware | `runtime_abi_id()`: a hash of the name and address of every exported function, the trap address and the veneer base, kept as `build_id` | Every library and app is linked again at its next start |
 | A `.lib` or `.elf` on the card | File size and CRC-32 | That file is linked again |
-| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY2"`) | The library that uses it is linked again too |
+| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY3"`) | The library that uses it is linked again too |
 | A library while an app uses it | `refcount > 0` | The copy in use stays until the last app ends |
 
 The loader looks at up to 64 `.lib` files of the ISA on the card (`kMaxCardLibs`).
@@ -219,7 +219,7 @@ The loader looks at up to 64 `.lib` files of the ISA on the card (`kMaxCardLibs`
 | **Lib → App via C++ virtual override** (App subclasses Lib's class) | Standard C++ `vptr` dispatch into App's Flash XIP vtable | **No (1 copy)** | **0 ns (native XIP)** |
 | **Lib → App direct call / split class method / App base class** | **Adaptive SRAM Veneer** (`sram_veneers[k]`) bound on app launch | **No (1 copy)** | **~12 ns** (1 app) / **~2.1 µs** (concurrent) |
 | **App A ↔ App B** (optional resident service app) | Registered in Unified Symbol Index (`FK_APP` exports); bound via direct reloc or veneer | **No** | **0 ns / ~12 ns** |
-| **Lib → App writable data global** (`extern int app_var;`) | *Explicit design rule:* expose cross-boundary mutable state via a getter/virtual method, not through a raw data import. The loader refuses an app whose variable, vtable or type information (`_ZTI*`) a library imports: `status::data_import`, with the symbol in `last_symbol()`. | — | Load fails with a clear message |
+| **Lib → App data global / App RTTI** (`extern int app_var;`, `_ZTI7AppBase`) | **Per-ASID `tlb-smmu` data page** (`VA_k = share_va_end - (k+1)*4 KB`, `kImportIsData`, up to 32 slots / 16 per app, ≤ 4 KB each; apps compiled with `-fdata-sections -T agy_app_rel.ld`). Oversized `> 4 KB` or unsplit objects are cleanly refused with `status::data_import` + `last_symbol()`. | **No (1 copy)** | **~2 µs** (software MMU page access; full per-ASID isolation) |
 
 ## 4.5 Clean `agy::reloc` Public C++ API
 
@@ -268,7 +268,7 @@ public:
 } // namespace agy::reloc
 ```
 
-Limits: 8 apps at a time, 16 libraries per app, 128 veneers, 64 sections per file, 64 `.lib` files per ISA on the card.
+Limits: 8 apps at a time, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI pages (16 per app, ≤ 4 KB each), 64 sections per file, 64 `.lib` files per ISA on the card.
 
 ---
 

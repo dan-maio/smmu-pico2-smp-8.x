@@ -244,12 +244,18 @@ endif ()
 set (MOD_COMMON ${MOD_ARCH} -Os -ffreestanding -nostdlib -fno-pic
                 -Wall -Wextra -r -Wl,--force-group-allocation
                 -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
+set (MOD_APP_COMMON ${MOD_ARCH} -Os -ffreestanding -nostdlib -fno-pic -fdata-sections
+                    -Wall -Wextra -r -Wl,--force-group-allocation
+                    -T "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld")
 set (MOD_CXX_FLAGS -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics)
 
 # Full C++: the standard headers too (libcxx.lib on the card has their functions).
 set (MOD_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -nostdlib -fno-pic
                    -Wall -Wextra -r -Wl,--force-group-allocation
                    -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
+set (MOD_APP_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -nostdlib -fno-pic -fdata-sections
+                       -Wall -Wextra -r -Wl,--force-group-allocation
+                       -T "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld")
 set (MOD_CXX_EH_FLAGS -std=gnu++20 -fexceptions -frtti)
 
 set (LIBDSP_OUT "${SD_OUT}/libdsp-${MOD_SUF}.lib")
@@ -272,7 +278,7 @@ foreach (_app IN ITEMS app_alpha app_beta app_gamma)
   set (_out "${SD_OUT}/${_app}-${MOD_SUF}.elf")
   add_custom_command (
     OUTPUT "${_out}"
-    COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON} ${MOD_CXX_FLAGS}
+    COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_APP_COMMON} ${MOD_CXX_FLAGS}
             -x c++ "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
             "${PROJECT_SOURCE_DIR}/examples/${_app}.cpp" -o "${_out}.full"
     COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR}
@@ -282,7 +288,7 @@ foreach (_app IN ITEMS app_alpha app_beta app_gamma)
             "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
             "${PROJECT_SOURCE_DIR}/examples/dsp_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
-            "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+            "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld"
     COMMENT "Building ET_REL main app ${_app}-${MOD_SUF}.elf"
     VERBATIM)
   list (APPEND SD_MODULES "${_out}")
@@ -331,7 +337,7 @@ foreach (_app IN ITEMS app_mt_cpp app_mt_cpp2)
   set (_aout "${SD_OUT}/${_app}-${MOD_SUF}.elf")
   add_custom_command (
     OUTPUT "${_aout}"
-    COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS}
+    COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_APP_COMMON_EH} ${MOD_CXX_EH_FLAGS}
             -x c++ "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
             "${PROJECT_SOURCE_DIR}/examples/${_app}.cpp" -o "${_aout}.full"
     COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR}
@@ -343,7 +349,7 @@ foreach (_app IN ITEMS app_mt_cpp app_mt_cpp2)
             "${PROJECT_SOURCE_DIR}/examples/compute_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rtos.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
-            "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+            "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld"
     COMMENT "Building C++20 multithreaded exception app ${_app}-${MOD_SUF}.elf"
     VERBATIM)
   list (APPEND SD_MODULES "${_aout}")
@@ -356,23 +362,27 @@ add_custom_target (agy-sd-modules ALL DEPENDS ${SD_MODULES})
 if (AGY_BOARD_TEST)
   set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
   set (BT_MODULES ${SD_MODULES})
-  foreach (_m IN ITEMS libvar librtti app_var app_rtti app_static app_vram libwork app_work libwords app_cxx1 app_cxx2)
+  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_rtti app_static app_vram libwork app_work libwords app_cxx1 app_cxx2)
     if (_m MATCHES "^lib")
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
       set (_crt)
+      set (_mflags ${MOD_COMMON_EH})
+      set (_mld "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
     else ()
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.elf")
       set (_crt "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c")
+      set (_mflags ${MOD_APP_COMMON_EH})
+      set (_mld "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld")
     endif ()
     add_custom_command (
       OUTPUT "${_o}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/test-modules"
-      COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS}
+      COMMAND "${CMAKE_CXX_COMPILER}" ${_mflags} ${MOD_CXX_EH_FLAGS}
               -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
       DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp"
               "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" ${_crt}
-              "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+              "${_mld}"
       VERBATIM)
     list (APPEND BT_MODULES "${_o}")
   endforeach ()

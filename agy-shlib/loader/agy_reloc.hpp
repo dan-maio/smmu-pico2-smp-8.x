@@ -29,9 +29,12 @@ inline constexpr uint32_t kMaxSections     = 64u;
 inline constexpr uint32_t kMaxModulesInSet = 16u;
 inline constexpr uint32_t kMaxAttachedLibs = 16u;
 inline constexpr uint32_t kMaxVeneerSlots  = 128u; // Up to 1,024 fit in one 4 KB ASID page
+inline constexpr uint32_t kMaxDataSlots    = 32u;  // 32 x 4 KB per-ASID Lib->App data pages
+inline constexpr uint32_t kMaxAppDataMaps  = 16u;  // Up to 16 Lib->App data pages per app
 inline constexpr uint32_t kMaxActiveApps   = 8u;
-inline constexpr uint32_t kObjMagic        = 0x41475932u; // "AGY2": with the dependencies' place
+inline constexpr uint32_t kObjMagic        = 0x41475933u; // "AGY3": with per-ASID app data pages
 inline constexpr uint32_t kExportIsData    = 0x80000000u; // in flash_export_rec::name_off
+inline constexpr uint32_t kImportIsData    = 0x80000000u; // in flash_import_rec::veneer_slot
 
 enum class status : uint8_t {
     ok = 0,
@@ -99,6 +102,9 @@ struct flash_obj_header {
     char     dep_names[kMaxAttachedLibs][24];
     uint32_t dep_extent[kMaxAttachedLibs]; ///< Where each dependency was when this was linked ...
     uint32_t dep_gen[kMaxAttachedLibs];    ///< ... and which copy it was: another one means a relink
+    uint32_t data_map_count;               ///< FK_APP: per-ASID Lib->App data/RTTI pages
+    uint32_t data_map_va[kMaxAppDataMaps]; ///< Fixed tlb-smmu VA for each app data page
+    uint32_t data_map_off[kMaxAppDataMaps];///< Byte offset of 4 KB template in Flash extent
 };
 
 /// Single-copy shared library handle tracked in RAM while resident/cached.
@@ -309,13 +315,25 @@ private:
         bool        in_use;
     };
 
+    struct data_slot_t {
+        char     name[128];
+        uint32_t hash;
+        uint16_t machine;
+        bool     in_use;
+    };
+
     bool     get_or_alloc_veneer(std::string_view name, uint32_t& out_slot,
                                  uint32_t& out_exec_addr) noexcept;
+    bool     find_data_slot(std::string_view name, uint32_t& out_slot,
+                            uint32_t& out_va) const noexcept;
+    bool     get_or_alloc_data_slot(std::string_view name, uint32_t& out_slot,
+                                    uint32_t& out_va) noexcept;
     void     recompute_veneer(uint32_t k) noexcept;
     status   bind_app_veneers(app_instance& app) noexcept;
     void     unbind_app_veneers(app_instance& app) noexcept;
     status   ensure_shlib_impl(const char* lib_name, shlib_handle*& out,
-                               const char* const* loading, uint32_t depth) noexcept;
+                               const char* const* loading, uint32_t depth,
+                               bool force_relink = false) noexcept;
     /// True while the flash store still holds the copy that `sh` describes.
     bool          is_resident(const shlib_handle& sh) const noexcept;
     bool          depends_on(const shlib_handle& sh, const char* lib_name, uint32_t depth) const noexcept;
@@ -339,6 +357,10 @@ private:
     uint32_t      veneer_run_base_{0};
     veneer_slot_t veneers_[kMaxVeneerSlots]{};
     uint32_t      veneer_count_{0};
+    data_slot_t   data_slots_[kMaxDataSlots]{};
+    uint32_t      data_slot_count_{0};
+    bool        (*cur_app_is_data_)(void* ctx, std::string_view name) noexcept = nullptr;
+    void*         cur_app_data_ctx_{nullptr};
 
     shlib_handle  shlibs_[32]{};
     uint32_t      epoch_{0};

@@ -186,10 +186,11 @@ struct sim_sd_catalog {
 // Simulated tlb-smmu tracker (verifies per-ASID isolation & CoW mappings!)
 // ============================================================================
 struct sim_tlb_space {
-    std::string                  name;
-    uint16_t                     asid;
-    std::map<uint32_t, uint32_t> cow_maps;   // share_va -> share_bytes
-    std::map<uint32_t, uint32_t> asid_slots; // slot_k -> target_addr
+    std::string                          name;
+    uint16_t                             asid;
+    std::map<uint32_t, uint32_t>         cow_maps;   // share_va -> share_bytes
+    std::map<uint32_t, const uint8_t*>   cow_tpls;   // share_va -> Flash template ptr
+    std::map<uint32_t, uint32_t>         asid_slots; // slot_k -> target_addr
 };
 
 struct sim_tlb_env {
@@ -203,7 +204,7 @@ struct sim_tlb_env {
             [](void* c, const char* nm) noexcept -> void* {
                 auto* e = static_cast<sim_tlb_env*>(c);
                 ++e->spaces_alive;
-                return new sim_tlb_space{nm, e->next_asid++, {}, {}};
+                return new sim_tlb_space{nm, e->next_asid++, {}, {}, {}};
             },
             [](void* c, void* vsp) noexcept {
                 auto* e = static_cast<sim_tlb_env*>(c);
@@ -216,6 +217,7 @@ struct sim_tlb_env {
                 auto* sp = static_cast<sim_tlb_space*>(vsp);
                 if (!sp || !tpl || sz == 0u) return false;
                 sp->cow_maps[va] = sz;
+                sp->cow_tpls[va] = tpl;
                 return true;
             },
             [](void*, void* vsp, uint32_t, uint32_t k, uint32_t tgt) noexcept -> bool {
@@ -1003,15 +1005,17 @@ using namespace agy::reloc;
 
 uint32_t g_shift = 0u; // where "this firmware" has its functions
 
-bool rt_find(void*, std::string_view nm, uint32_t& out) noexcept {
+bool rt_find(void* ctx, std::string_view nm, uint32_t& out) noexcept {
     static std::map<std::string, uint32_t> known;
+    const uint16_t m = ctx ? *static_cast<const uint16_t*>(ctx) : kMachineArm;
     const std::string s(nm);
     for (const char* own : {"app_", "broker", "compute", "dsp", "AppBase", "lib_", "make_lib"}) {
         if (s.find(own) != std::string::npos) return false; // of a module, not of the firmware
     }
     auto it = known.find(s);
     if (it == known.end()) it = known.emplace(s, 0x10002000u + static_cast<uint32_t>(known.size()) * 0x20u).first;
-    out = (it->second + g_shift) | 1u;
+    const bool is_data = (s.rfind("_ZTV", 0) == 0 || s.rfind("_ZTI", 0) == 0);
+    out = (it->second + g_shift) | ((m == kMachineArm && !is_data) ? 1u : 0u);
     return true;
 }
 
@@ -1021,21 +1025,24 @@ struct rig {
     sim_sd_catalog   sd;
     sim_tlb_env      tlb;
     alignas(16) uint8_t veneers[kMaxVeneerSlots * kVeneerStride]{};
+    uint16_t         machine{kMachineArm};
     loader_engine    eng;
 
-    void boot(uint32_t build_id) {
+    void boot(uint32_t build_id, uint16_t mach = kMachineArm) {
+        machine = mach;
         store.init(nor.ops(), 1024u * 1024u, build_id);
         loader_config c{};
+        c.machine              = mach;
         c.share_va_base        = 0x6F001000u;
         c.share_va_end         = 0x6FF00000u;
         c.asid_veneer_va       = 0x6F000000u;
-        c.unresolved_trap_addr = 0x10001235u;
+        c.unresolved_trap_addr = (mach == kMachineArm) ? 0x10001235u : 0x10001234u;
         c.veneer_sram_buf      = veneers;
         c.veneer_run_base      = 0x20008000u;
         c.app_globals_run_base = 0x20010000u;
         c.flash                = &store;
         c.catalog              = sd.ops();
-        c.runtime              = runtime_resolver{rt_find, nullptr};
+        c.runtime              = runtime_resolver{rt_find, &machine};
         c.tlb                  = tlb.hooks();
         eng.init(c);
     }
@@ -1103,15 +1110,72 @@ void run(const std::string& dir) {
         CHECK(g.eng.load_app("app_mt_cpp-arm.elf", app) == status::ok && g.nor.erases == erases, "then no flash write");
         g.eng.unload_app(app);
     }
-    {
-        static rig g;
-        for (const char* f : {"libvar-arm.lib", "app_var-arm.elf", "librtti-arm.lib", "app_rtti-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
-        g.boot(1u);
-        CHECK(g.eng.load_app("app_var-arm.elf", app) == status::data_import && std::strcmp(g.eng.last_symbol(), "app_var") == 0,
-              "a library that reads a variable of the app is refused");
-        CHECK(g.eng.load_app("app_rtti-arm.elf", app) == status::data_import && std::strcmp(g.eng.last_symbol(), "_ZTI7AppBase") == 0,
-              "a library that needs the app's type information is refused");
-        CHECK(g.eng.active_app_count() == 0u && g.tlb.spaces_alive == 0u && agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+    for (int isa = 0; isa < 2; ++isa) {
+        const uint16_t mach = (isa == 0) ? kMachineArm : kMachineRiscv;
+        const std::string s = (isa == 0) ? "arm" : "riscv";
+        auto g = std::make_unique<rig>();
+        for (const std::string& f : {"libvar-" + s + ".lib", "app_var-" + s + ".elf", "app_var2-" + s + ".elf",
+                                     "app_var_big-" + s + ".elf", "librtti-" + s + ".lib", "app_rtti-" + s + ".elf"}) {
+            CHECK(g->sd.add_disk_file(f, dir + "/" + f), f.c_str());
+        }
+        g->boot(1u, mach);
+
+        // 1. Lib -> App mutable variable (single-copy libvar + concurrent app_var & app_var2 per-ASID isolation!)
+        app_instance *a1 = nullptr, *a2 = nullptr;
+        CHECK(g->eng.load_app(("app_var-" + s + ".elf").c_str(), a1) == status::ok && a1 != nullptr,
+              "Lib->App variable (app_var) loads cleanly via per-ASID tlb-smmu data page");
+        CHECK(g->eng.load_app(("app_var2-" + s + ".elf").c_str(), a2) == status::ok && a2 != nullptr,
+              "concurrent app_var2 shares exact same single-copy libvar");
+        if (a1 && a2) {
+            CHECK(a1->libs[0] == a2->libs[0] && a1->libs[0]->refcount == 2u && g->eng.stats().shlib_links == 1u,
+                  "libvar linked ONCE and shared concurrently by app_var and app_var2");
+            CHECK(a1->hdr.data_map_count == 1u && a2->hdr.data_map_count == 1u &&
+                  a1->hdr.data_map_va[0] == 0x6FEFF000u && a2->hdr.data_map_va[0] == 0x6FEFF000u,
+                  "both apps pin app_var at identical fixed VA 0x6FEFF000");
+            auto* sp1 = static_cast<sim_tlb_space*>(a1->tlb_space);
+            auto* sp2 = static_cast<sim_tlb_space*>(a2->tlb_space);
+            CHECK(sp1->cow_maps[0x6FEFF000u] == 4096u && sp2->cow_maps[0x6FEFF000u] == 4096u,
+                  "both ASIDs map per-ASID data page 0x6FEFF000");
+            CHECK(rd32_le(sp1->cow_tpls[0x6FEFF000u]) == 42u && rd32_le(sp2->cow_tpls[0x6FEFF000u]) == 777u,
+                  "ASID 1 sees app_var=42 while ASID 2 sees app_var=777 at the SAME VA!");
+            g->eng.unload_app(a1);
+            g->eng.unload_app(a2);
+        }
+
+        // 2. Oversized (> 4 KB) App variable is STILL refused cleanly with status::data_import!
+        app_instance* big = nullptr;
+        CHECK(g->eng.load_app(("app_var_big-" + s + ".elf").c_str(), big) == status::data_import &&
+              std::strcmp(g->eng.last_symbol(), "app_var") == 0,
+              "oversized (> 4 KB) app variable is still refused with data_import");
+
+        // 3. Lib -> App RTTI (_ZTI7AppBase): dynamic_cast + cross-boundary throw/catch!
+        app_instance* ar = nullptr;
+        CHECK(g->eng.load_app(("app_rtti-" + s + ".elf").c_str(), ar) == status::ok && ar != nullptr,
+              "Lib->App RTTI (app_rtti) loads cleanly via per-ASID tlb-smmu data page");
+        if (ar) {
+            CHECK(ar->hdr.data_map_count == 1u && ar->hdr.data_map_va[0] == 0x6FEFE000u,
+                  "_ZTI7AppBase pinned at second per-ASID data page 0x6FEFE000");
+            auto* spr = static_cast<sim_tlb_space*>(ar->tlb_space);
+            CHECK(spr->cow_maps[0x6FEFE000u] == 4096u &&
+                  rd32_le(spr->cow_tpls[0x6FEFE000u] + 0) != 0u &&
+                  rd32_le(spr->cow_tpls[0x6FEFE000u] + 4) != 0u,
+                  "_ZTI7AppBase relocated cleanly inside its Flash template page");
+            g->eng.unload_app(ar);
+        }
+
+        // 4. Warm reboot preserves kImportIsData slots -> 0 Flash erases on reload!
+        g->boot(1u, mach);
+        const uint32_t erases0 = g->nor.erases;
+        CHECK(g->eng.load_app(("app_var-" + s + ".elf").c_str(), a1) == status::ok && a1 && a1->cache_hit,
+              "warm reboot: app_var cache hit with persisted data_map");
+        CHECK(g->eng.load_app(("app_rtti-" + s + ".elf").c_str(), ar) == status::ok && ar && ar->cache_hit,
+              "warm reboot: app_rtti cache hit with persisted data_map");
+        CHECK(g->nor.erases == erases0, "warm reboot reload performs 0 Flash erases");
+        if (a1) g->eng.unload_app(a1);
+        if (ar) g->eng.unload_app(ar);
+        CHECK(g->eng.active_app_count() == 0u && g->tlb.spaces_alive == 0u &&
+              agy::global_mem().stats().sram_used_bytes == 0u,
+              "nothing left behind");
     }
     {
         // A card that holds many other libraries, listed before the one needed.

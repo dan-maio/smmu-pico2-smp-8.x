@@ -1092,6 +1092,19 @@ void* qemu_test_thread(void*) {
 
     QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
 
+    // 5b. Live Lib -> App mutable variables & App RTTI (dynamic_cast + cross-boundary throw/catch)
+    QCHECK(agy::shell_exec_line(sh, "run app_var") == 0,
+           "LIVE Cortex-M33: app_var (libvar reads & writes mutable App variable via per-ASID VA!)");
+    QCHECK(agy::shell_exec_line(sh, "run app_var2") == 0,
+           "LIVE Cortex-M33: app_var2 (reuses single-copy libvar with its own App variable)");
+    QCHECK(agy::shell_exec_line(sh, "demo app_var app_var2") == 0,
+           "LIVE Cortex-M33 CONCURRENT: demo app_var + app_var2 (per-ASID isolation of same VA!)");
+    QCHECK(agy::shell_exec_line(sh, "run app_var_big") != 0 &&
+           std::strcmp(s_loader.last_symbol(), "app_var") == 0,
+           "LIVE Cortex-M33: oversized (> 4 KB) app_var_big still refused with data_import");
+    QCHECK(agy::shell_exec_line(sh, "run app_rtti") == 0,
+           "LIVE Cortex-M33: app_rtti (AppBase RTTI: dynamic_cast + throw/catch both directions!)");
+
     // The standard C++ library (libcxx), one copy for two apps and for libwords.
     const auto cxx0 = s_loader.stats();
     const auto mem0 = agy::global_mem().stats();

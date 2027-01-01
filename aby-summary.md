@@ -256,12 +256,12 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,956 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,472 B |
-| Pico 2 (no PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
-| Pico 2 (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,440 B |
-| WeAct RP2350B (no PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
-| WeAct RP2350B (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 31 passed, 0 failed | 32 passed, 0 failed | 7,852 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 30 passed, 0 failed | 31 passed, 0 failed | 5,392 B |
+| Pico 2 (no PSRAM) | ARM | 31 passed, 0 failed | 32 passed, 0 failed | 7,692 B |
+| Pico 2 (no PSRAM) | RISC-V | 30 passed, 0 failed | 31 passed, 0 failed | 5,520 B |
+| WeAct RP2350B (no PSRAM, prior suite) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
+| WeAct RP2350B (no PSRAM, prior suite) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
 The main stack is 12,288 bytes.
 
@@ -269,7 +269,7 @@ On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory
 
 ## 7.2 Limits
 
-- **A library cannot use a variable or the type information (RTTI) of an app.** A call from the library to the app goes through a small jump in SRAM; a variable has no such jump. The loader refuses the app with `data_import` and prints the symbol's name. Use a function of the app that returns the value, and define the key function of a shared base class in the library.
+- **A library CAN use an app's variables and type information (RTTI), up to 4 KB per symbol** (up to 32 slots total, 16 per app), when the app is built with `-fdata-sections -T agy_app_rel.ld` (the default for all `.elf` apps). Each imported app variable or `_ZTI*` record gets its own per-ASID 4 KB `tlb-smmu` page, so concurrent apps stay isolated while sharing one copy of the library. Objects larger than 4 KB (or apps built without `-fdata-sections`) are refused cleanly with `data_import` and the symbol's name. For hot values, a getter function is still faster than a ~2 µs virtual-memory trap.
 - **The loader looks at the first 64 `.lib` files of the ISA on the card.** Names may have up to 23 characters.
 - **A module can use only the functions that the firmware gives,** and those of other modules, among them `libcxx.lib`. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
 - **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map` and many others, one copy for all apps. Not there: `<iostream>`, `<sstream>`, `std::format`, `std::thread`, `std::mutex`, `thread_local`, `std::stod`, `to_string(double)`, the clocks of `<chrono>`, `std::any`. The full list, with what to use instead: `cpp-agy.md`, section 5.5.

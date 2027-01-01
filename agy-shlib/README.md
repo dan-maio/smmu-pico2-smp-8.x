@@ -39,4 +39,4 @@ cmake --preset agy-weact-arm && cmake --build --preset agy-weact-arm
 cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm
 ```
 
-Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-arm.elf`, `app_gamma-arm.elf`) onto the microSD FAT32 Partition 1 and flash `build/agy-arm/agy-shlib-arm.elf`.
+Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-arm.elf`, `app_gamma-arm.elf`, plus the C++20 multi-library template/exception/µOS++ SMP modules `libbroker-arm.lib`, `libcompute-arm.lib`, `app_mt_cpp-arm.elf`, `app_mt_cpp2-arm.elf`) onto the microSD FAT32 Partition 1 and flash `build/agy-arm/agy-shlib-arm.elf`.

@@ -64,7 +64,7 @@ bool cached_byte_source::init(const file_reader_ops& ops, uint8_t* external_buf,
         owns_buf_ = false;
     } else {
         buf_ = static_cast<uint8_t*>(
-            global_mem().alloc(slots * kSectorSize, 8u, mem_tier::any));
+            global_mem().alloc(slots * kSectorSize, 8u, mem_tier::ext_pref));
         if (!buf_) return false;
         owns_buf_ = true;
     }

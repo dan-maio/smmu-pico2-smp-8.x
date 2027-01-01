@@ -42,38 +42,30 @@ bool mem_mgr::init(void* sram_base, uint32_t sram_bytes, uint32_t tlb_floor_kb,
     ext_ = ext_ram_layout{};
     if (ext_base != nullptr && ext_bytes >= (1024u * 1024u)) {
         const uintptr_t eb = reinterpret_cast<uintptr_t>(ext_base);
-        // Partition Tier 1 PSRAM/SDRAM cleanly:
-        //   0x000000 .. +512 KB : 256 x 2 KB L2 page tables (256 MB VRAM window)
-        //   +512 KB  .. +544 KB : 32 KB swap bitmap (1 GB max swap)
-        //   +544 KB  .. +1024KB : 480 KB Tier 1 dynamic spill heap + linker workspace
-        //   +1024 KB .. +1536KB : 512 KB optional direct-PSRAM shared-lib data windows
-        //   +1536 KB .. end     : Tier-1 fast swap (remaining ~6.5 MB on 8 MB PSRAM)
-        uint32_t off = 0u;
-        ext_.available = true;
-
-        ext_.l2_pool_addr  = eb + off;
+        // Exact non-overlapping 8 MB QMI PSRAM layout matching rp2350_uos_smp.cpp:
+        //   0x000000 .. +512 KB  : 256 x 2 KB L2 page tables (256 MB VRAM window, 0 B SRAM!)
+        //   +512 KB  .. +1536 KB : 1,024 KB Tier 1 dynamic PSRAM pool (linker sym_index,
+        //                          16-sector FAT32 LRU cache, streaming buffers, app spill heaps)
+        //   +1536 KB .. end-32KB : ~6.47 MB Tier-1 Fast Swap (TLB_PSRAM_SWAP_OFF = 0x180000,
+        //                          accessed via uncached DMA alias 0x15180000, ~130 us/page!)
+        //   end-32KB .. end      : 32 KB swap bitmap (1 GB max combined PSRAM + SD swap)
+        ext_.available      = true;
+        ext_.l2_pool_addr   = eb;
         ext_.l2_table_count = (ext_bytes >= 2u * 1024u * 1024u) ? 256u : 64u;
-        off += ext_.l2_table_count * 2048u;
+        const uint32_t l2_sz = ext_.l2_table_count * 2048u;
 
-        ext_.swap_bitmap_addr  = eb + off;
-        ext_.swap_bitmap_bytes = 32u * 1024u;
-        off += ext_.swap_bitmap_bytes;
+        const uint32_t bm_sz = 32u * 1024u;
+        ext_.swap_bitmap_bytes = bm_sz;
+        ext_.swap_bitmap_addr  = eb + ext_bytes - bm_sz;
 
-        const uint32_t heap_sz = (ext_bytes >= 4u * 1024u * 1024u) ? (480u * 1024u) : (128u * 1024u);
-        ext_.dyn_heap_addr  = eb + off;
-        ext_.dyn_heap_bytes = heap_sz;
-        off += heap_sz;
+        const uint32_t dyn_sz = (ext_bytes >= 4u * 1024u * 1024u) ? (1024u * 1024u) : (256u * 1024u);
+        ext_.dyn_heap_addr  = eb + l2_sz;
+        ext_.dyn_heap_bytes = dyn_sz;
 
-        if (ext_bytes >= 4u * 1024u * 1024u) {
-            ext_.lib_win_addr  = eb + off;
-            ext_.lib_win_bytes = 512u * 1024u;
-            off += ext_.lib_win_bytes;
-        }
-
-        off = (off + kPageSize - 1u) & ~(kPageSize - 1u);
-        if (ext_bytes > off) {
-            ext_.swap_addr  = eb + off;
-            ext_.swap_bytes = (ext_bytes - off) & ~(kPageSize - 1u);
+        const uint32_t swap_off = (l2_sz + dyn_sz + kPageSize - 1u) & ~(kPageSize - 1u);
+        if (ext_bytes > swap_off + bm_sz) {
+            ext_.swap_addr  = eb + swap_off;
+            ext_.swap_bytes = (ext_bytes - bm_sz - swap_off) & ~(kPageSize - 1u);
         }
     }
     return true;

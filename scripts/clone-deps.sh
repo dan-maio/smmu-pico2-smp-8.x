@@ -10,7 +10,7 @@
 #
 # This tree builds on µOS++ 8.1: the branches smp-development-8.1 of the
 # kernel and the two ports (dan-maio's micro-os-plus-iii-suite, branch
-# smp-development-8.1, pins the same commits).
+# smp-development-8.1, pins the same sources).
 #
 # No patch is applied: since 1 January 2027 the pinned commits hold all of
 # this project's changes to µOS++. Their files are in the merged/ folders of
@@ -57,12 +57,13 @@ SCL_GIT_BASE=${SCL_GIT_BASE:-$UOS_GIT_BASE}
 SCL_BRANCH=${SCL_BRANCH:-master}
 # The commits used, not the branch tips (a tip moves, the build must not):
 # the µOS++ ones are those dan-maio's micro-os-plus-iii-suite (branch
-# smp-development-8.1) pins; SCL's pins its common-elf-reader submodule at
+# smp-development-8.1) pins (its kernel, e215ef4c, adds only a test of the
+# suite to this one); SCL's pins its common-elf-reader submodule at
 # 6dce2509. Moving one means building and testing again, and
 # updating patches.md.
 UOS_KERNEL_COMMIT=${UOS_KERNEL_COMMIT:-3bb1a3422d6589dd8b8b7a22f50ca28faf0efad2}
 UOS_CORTEXM_COMMIT=${UOS_CORTEXM_COMMIT:-734dcbe3757dc5c254e82eebbde5cdcbf6b63c3d}
-UOS_RISCV_COMMIT=${UOS_RISCV_COMMIT:-a94c1336521a7a1bf1b88087b5384fe9e566d3bb}
+UOS_RISCV_COMMIT=${UOS_RISCV_COMMIT:-b3df38b36359b0262271d12c15457edd6c2c0204}
 UOS_RP2XXX_COMMIT=${UOS_RP2XXX_COMMIT:-45fb301bbc4885b80918575db2a9d7ab5a1e2421}
 SCL_COMMIT=${SCL_COMMIT:-4605693c2ef8615ba20621703733553cc36f5e56}
 

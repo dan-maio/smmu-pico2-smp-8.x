@@ -66,7 +66,8 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
 ## µOS++ 8.1: pins and rules
 
 - `scripts/clone-deps.sh` pins the commits (kernel `3bb1a342`, Cortex-M port
-  `734dcbe3`, RISC-V port `a94c1336`), those of the suite. On 2027-01-01
+  `734dcbe3`, RISC-V port `b3df38b3`, with `hrclock` fixed on
+  core 1), those of the suite. On 2027-01-01
   the six images of both projects were byte for byte the same without patches as
   with them, and the board runs passed: Pico 2 Arm 219 / 0, RISC-V 219 / 0; the
   WeAct was not run with that build.

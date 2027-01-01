@@ -163,10 +163,10 @@ It writes the example modules and the test modules to the main folder of the car
 |---|---|---|---|---:|
 | Pico 2 | ARM | 52 passed, 0 failed | 53 passed, 0 failed | 5,644 B |
 | Pico 2 | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,056 B |
-| WeAct RP2350B | ARM | 52 passed, 0 failed | 53 passed, 0 failed | 5,516 B |
-| WeAct RP2350B | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,040 B |
+| WeAct RP2350B | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
+| WeAct RP2350B | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 4,960 B |
 
-On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory).
+On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory). After a restart there is one more if `app_alpha` is still in the Flash.
 
 The image of this test is larger than 1 MB, so in this build only, the Flash store starts at `0x10180000` instead of `0x10080000`.
 

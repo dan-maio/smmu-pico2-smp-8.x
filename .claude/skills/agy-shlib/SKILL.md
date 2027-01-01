@@ -68,8 +68,9 @@ Sizes on 1 January 2027: Arm 172,352 B text, 264 KB arena (66 frames); RISC-V 21
 - Never take newlib's `strtod`/`strtof` (memory pool shared by threads, never freed):
   ours are in `libcxx/glue.cpp`. `printf` of a `double` uses that pool too:
   `s_double_mtx` in `cpp_runtime.cpp` lets one thread at a time do it.
-- `agy_time_us()` (both C++ clocks) reads a counter that both cores share. Not
-  `os::rtos::hrclock` on RISC-V: on core 1 it can go back by one tick.
+- `agy_time_us()` (both C++ clocks) reads a counter that both cores share. Before
+  the port's `b3df38b` (1 January 2027), `os::rtos::hrclock` on RISC-V could go
+  back by one tick on core 1.
 - `std::thread`, `std::mutex` ...: `libcxx/include/agy_gthr.h` (functions for the headers),
   `bits/c++config.h` (switches them on), `mutex` (own `call_once`), `glue.cpp` (the library's
   part). `std::thread` has 8 KB of stack.
@@ -125,7 +126,7 @@ Run the first line, then the second, for each ISA. About one to two minutes each
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
 | Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 52 / 0, then 53 / 0 | 51 / 0, then 51 / 0 |
-| WeAct | `weact` | `2e8a:000c` (the same probe) | 52 / 0, then 53 / 0 | 51 / 0, then 51 / 0 |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | 52 / 0, then 52 or 53 / 0 | 51 / 0, then 51 / 0 |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
 already holds the same modules in its flash gives the restart number on the first start too.)

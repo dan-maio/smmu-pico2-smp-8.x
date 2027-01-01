@@ -696,8 +696,8 @@ extern "C" uint32_t agy_ticks_ms()           { return static_cast<uint32_t>(os::
 // Microseconds since the start, from a counter that both cores read.
 extern "C" uint64_t agy_time_us() {
 #if defined(__riscv)
-    // Not hrclock: there it is the ticks plus the time since the last one, and
-    // core 0 changes these two at different moments: core 1 would see it go back.
+    // The counter hrclock reads too, since the port's b3df38b. (Before, hrclock
+    // was the ticks plus the time since the last one, and could go back on core 1.)
     const uint64_t n = clint::now();
     const uint64_t f = riscv_board::TIMEBASE_HZ;
 #else

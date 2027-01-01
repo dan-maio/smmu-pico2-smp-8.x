@@ -256,14 +256,16 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 52 passed, 0 failed | 52 passed, 0 failed | 5,732 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,088 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 52 passed, 0 failed | 52 passed, 0 failed | 5,604 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,008 B |
 | Pico 2 (no PSRAM) | ARM | 52 passed, 0 failed | 53 passed, 0 failed | 5,644 B |
 | Pico 2 (no PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,056 B |
-| WeAct RP2350B (no PSRAM) | ARM | 52 passed, 0 failed | 53 passed, 0 failed | 5,516 B |
-| WeAct RP2350B (no PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,040 B |
+| WeAct RP2350B (no PSRAM) | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
+| WeAct RP2350B (no PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 4,960 B |
 
-The main stack is 12,288 bytes.
+The main stack is 12,288 bytes. The last column is the lowest value seen.
+
+The PiZero and the WeAct passed again with the RISC-V port `b3df38b` (`hrclock` fixed on core 1); the Pico 2 was run with the port before it.
 
 On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory).
 

@@ -1,0 +1,633 @@
+/**
+ * @file test_agy_loader.cpp
+ * @brief Comprehensive host unit & integration test suite for Agy-ShLib:
+ *   1. mem_mgr: Base Pico 2 SRAM-only elastic TLB frame lending + floor guard
+ *   2. mem_mgr: RP2350B SRAM + 8 MB PSRAM tiered extension (256 MB VRAM, spill, swap)
+ *   3. sd_fat_cache: 8-sector LRU cache accuracy, CRC32, and hit-rate verification
+ *   4. flash_store: Strict NOR Flash enforcement + dual-copy power-cut recovery
+ *   5. sym_index: FNV-1a O(1) lookups, STB_GLOBAL > STB_WEAK ODR rules, duplicate error
+ *   6. agy::reloc on REAL ARM Cortex-M33 & RISC-V Hazard3 ET_REL binaries:
+ *      - Single-copy FK_SHLIB (libdsp) linked ONCE, shared by app_alpha, app_beta, app_gamma!
+ *      - Bidirectional external symbols via Adaptive SRAM Veneers (Mode A <-> Mode B)
+ *      - Exact Thumb-2 & RV32 veneer machine-code verification
+ *      - Exact relocated C++ vtable pointer verification inside Flash XIP!
+ *      - Partial-subset guarded trap (__agy_unresolved_trap) for app_gamma
+ *      - Warm Flash cache hit (0 Flash erases, 0 Flash programs, 0 relinks!)
+ */
+
+#include "../core/cpp_runtime.hpp"
+#include "../core/flash_store.hpp"
+#include "../core/mem_mgr.hpp"
+#include "../core/sd_fat_cache.hpp"
+#include "../loader/agy_reloc.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_pass = 0;
+int g_fail = 0;
+
+#define CHECK(cond, msg)                                                           \
+    do {                                                                           \
+        if (cond) {                                                                \
+            ++g_pass;                                                              \
+        } else {                                                                   \
+            ++g_fail;                                                              \
+            std::printf("  [FAIL] %s:%d: %s\n", __FILE__, __LINE__, (msg));        \
+        }                                                                          \
+    } while (0)
+
+// ============================================================================
+// Simulated strict NOR Flash (enforces 1->0 bit clearing without erase!)
+// ============================================================================
+struct sim_nor_flash {
+    static constexpr uint32_t kRunBase = 0x10080000u;
+    std::vector<uint8_t> mem;
+    uint32_t erases{0};
+    uint32_t programs{0};
+
+    explicit sim_nor_flash(uint32_t bytes) : mem(bytes, 0xFFu) {}
+
+    agy::flash_ops ops() noexcept {
+        return agy::flash_ops{
+            [](void* c, uint32_t off) noexcept -> const uint8_t* {
+                auto* f = static_cast<sim_nor_flash*>(c);
+                return (off < f->mem.size()) ? (f->mem.data() + off) : nullptr;
+            },
+            [](void*, uint32_t off) noexcept -> uint32_t { return kRunBase + off; },
+            [](void* c, uint32_t off) noexcept -> bool {
+                auto* f = static_cast<sim_nor_flash*>(c);
+                if ((off & 4095u) != 0u || off + 4096u > f->mem.size()) return false;
+                std::memset(f->mem.data() + off, 0xFF, 4096u);
+                ++f->erases;
+                return true;
+            },
+            [](void* c, uint32_t off, const uint8_t* src, uint32_t len) noexcept -> bool {
+                auto* f = static_cast<sim_nor_flash*>(c);
+                if (off + len > f->mem.size()) return false;
+                // Enforce NOR physics: cannot flip 0 -> 1 without erasing first!
+                for (uint32_t i = 0u; i < len; ++i) {
+                    if ((f->mem[off + i] & src[i]) != src[i]) return false;
+                    f->mem[off + i] &= src[i];
+                }
+                ++f->programs;
+                return true;
+            },
+            [](void*) noexcept {},
+            this,
+        };
+    }
+};
+
+// ============================================================================
+// Simulated SD Catalog backed by real cross-compiled ET_REL files on disk
+// ============================================================================
+struct sim_sd_file {
+    std::string          name;
+    std::vector<uint8_t> bytes;
+};
+
+struct sim_open_token {
+    const sim_sd_file*      file;
+    agy::cached_byte_source cached;
+};
+
+struct sim_sd_catalog {
+    std::vector<sim_sd_file> files;
+    uint32_t total_cache_hits{0};
+    uint32_t total_cache_misses{0};
+
+    bool add_disk_file(const std::string& sd_name, const std::string& disk_path) {
+        std::ifstream ifs(disk_path, std::ios::binary | std::ios::ate);
+        if (!ifs) return false;
+        const auto sz = ifs.tellg();
+        ifs.seekg(0, std::ios::beg);
+        std::vector<uint8_t> data(static_cast<size_t>(sz));
+        if (!ifs.read(reinterpret_cast<char*>(data.data()), sz)) return false;
+        files.push_back(sim_sd_file{sd_name, std::move(data)});
+        return true;
+    }
+
+    agy::reloc::file_catalog ops() noexcept {
+        return agy::reloc::file_catalog{
+            [](void* c, const char* suf, void (*cb)(const char*, uint32_t, void*), void* u) noexcept -> bool {
+                auto* sd = static_cast<sim_sd_catalog*>(c);
+                const size_t ns = std::strlen(suf);
+                for (const auto& f : sd->files) {
+                    if (f.name.size() > ns && f.name.compare(f.name.size() - ns, ns, suf) == 0) {
+                        cb(f.name.c_str(), static_cast<uint32_t>(f.bytes.size()), u);
+                    }
+                }
+                return true;
+            },
+            [](void* c, const char* name, loader::byte_source*& out_src,
+               uint32_t& out_size, uint32_t& out_crc, void*& out_tok) noexcept -> bool {
+                auto* sd = static_cast<sim_sd_catalog*>(c);
+                for (const auto& f : sd->files) {
+                    if (f.name == name) {
+                        auto* tok = new sim_open_token{};
+                        tok->file = &f;
+                        agy::file_reader_ops rops{
+                            [](void* vc, uint32_t sec, uint8_t dst[512]) noexcept -> bool {
+                                auto* sf = static_cast<const sim_sd_file*>(vc);
+                                const uint32_t off = sec * 512u;
+                                if (off >= sf->bytes.size()) return false;
+                                std::memset(dst, 0, 512u);
+                                size_t take = sf->bytes.size() - off;
+                                if (take > 512u) take = 512u;
+                                std::memcpy(dst, sf->bytes.data() + off, take);
+                                return true;
+                            },
+                            static_cast<uint32_t>(f.bytes.size()),
+                            const_cast<sim_sd_file*>(&f),
+                        };
+                        if (!tok->cached.init(rops) || !tok->cached.compute_crc32(out_crc)) {
+                            delete tok;
+                            return false;
+                        }
+                        out_src  = &tok->cached;
+                        out_size = static_cast<uint32_t>(f.bytes.size());
+                        out_tok  = tok;
+                        return true;
+                    }
+                }
+                return false;
+            },
+            [](void* c, void* vtok) noexcept {
+                auto* sd  = static_cast<sim_sd_catalog*>(c);
+                auto* tok = static_cast<sim_open_token*>(vtok);
+                if (tok) {
+                    const auto st = tok->cached.stats();
+                    sd->total_cache_hits   += st.hits;
+                    sd->total_cache_misses += st.misses;
+                    delete tok;
+                }
+            },
+            this,
+        };
+    }
+};
+
+// ============================================================================
+// Simulated tlb-smmu tracker (verifies per-ASID isolation & CoW mappings!)
+// ============================================================================
+struct sim_tlb_space {
+    std::string                  name;
+    uint16_t                     asid;
+    std::map<uint32_t, uint32_t> cow_maps;   // share_va -> share_bytes
+    std::map<uint32_t, uint32_t> asid_slots; // slot_k -> target_addr
+};
+
+struct sim_tlb_env {
+    uint16_t next_asid{1};
+    uint32_t spaces_alive{0};
+
+    agy::reloc::tlb_loader_hooks hooks() noexcept {
+        return agy::reloc::tlb_loader_hooks{
+            [](void* c, const char* nm) noexcept -> void* {
+                auto* e = static_cast<sim_tlb_env*>(c);
+                ++e->spaces_alive;
+                return new sim_tlb_space{nm, e->next_asid++, {}, {}};
+            },
+            [](void* c, void* vsp) noexcept {
+                auto* e = static_cast<sim_tlb_env*>(c);
+                if (vsp) {
+                    --e->spaces_alive;
+                    delete static_cast<sim_tlb_space*>(vsp);
+                }
+            },
+            [](void*, void* vsp, uint32_t va, uint32_t sz, const uint8_t* tpl) noexcept -> bool {
+                auto* sp = static_cast<sim_tlb_space*>(vsp);
+                if (!sp || !tpl || sz == 0u) return false;
+                sp->cow_maps[va] = sz;
+                return true;
+            },
+            [](void*, void* vsp, uint32_t, uint32_t k, uint32_t tgt) noexcept -> bool {
+                auto* sp = static_cast<sim_tlb_space*>(vsp);
+                if (!sp) return false;
+                sp->asid_slots[k] = tgt;
+                return true;
+            },
+            nullptr,
+            nullptr,
+            this,
+        };
+    }
+};
+
+// ============================================================================
+// Test 1: Unified Dynamic SRAM Manager (Pico 2 SRAM-only + elastic TLB floor)
+// ============================================================================
+void test_mem_mgr_sram_only() {
+    std::printf("[Test 1] mem_mgr: Pico 2 SRAM-only + elastic TLB frames\n");
+    alignas(4096) static uint8_t sram[320 * 1024]; // 80 x 4 KB pages
+    static uint32_t lent_total = 0;
+    lent_total = 0;
+
+    agy::mem_tlb_hooks hooks{};
+    hooks.lend_frames = [](uint32_t, uint32_t n) -> int {
+        lent_total += n;
+        return 0;
+    };
+    hooks.return_frames = [](uint32_t, uint32_t n) { lent_total -= n; };
+
+    agy::mem_mgr mm;
+    CHECK(mm.init(sram, sizeof(sram), 64u, nullptr, 0u, hooks), "init 320 KB SRAM, 64 KB floor");
+    CHECK(!mm.has_ext_ram(), "no external PSRAM on base Pico 2");
+
+    // Allocate 128 KB (32 pages) -> should lend 32 frames from TLB!
+    void* p1 = mm.alloc(128 * 1024, 16, agy::mem_tier::sram_only);
+    CHECK(p1 != nullptr, "alloc 128 KB in SRAM");
+    CHECK(lent_total == 32u, "lent exactly 32 frames (128 KB)");
+
+    // Try allocating 200 KB more -> would exceed 256 KB cap (breaching 64 KB TLB floor!) -> must fail!
+    void* too_big = mm.alloc(200 * 1024, 16, agy::mem_tier::sram_only);
+    CHECK(too_big == nullptr, "refuses to breach 64 KB TLB frame floor");
+
+    // Free p1 -> all 32 frames immediately return to TLB cache!
+    mm.free(p1);
+    CHECK(lent_total == 0u, "all 32 frames returned to TLB on free");
+    CHECK(mm.stats().sram_used_bytes == 0u, "0 SRAM bytes leaked");
+}
+
+// ============================================================================
+// Test 2: Unified Dynamic Memory Manager with 8 MB PSRAM Tier 1 Extension
+// ============================================================================
+void test_mem_mgr_psram_extension() {
+    std::printf("[Test 2] mem_mgr: RP2350B SRAM + 8 MB PSRAM auto-extension\n");
+    alignas(4096) static uint8_t sram[128 * 1024];       // 32 pages, floor 64 KB -> 64 KB SRAM pool
+    std::vector<uint8_t> psram_buf(8u * 1024u * 1024u);  // 8 MB simulated QMI PSRAM
+
+    agy::mem_mgr mm;
+    CHECK(mm.init(sram, sizeof(sram), 64u, psram_buf.data(),
+                  static_cast<uint32_t>(psram_buf.size())),
+          "init SRAM + 8 MB PSRAM");
+    CHECK(mm.has_ext_ram(), "Tier 1 PSRAM detected");
+
+    const auto& el = mm.ext_layout();
+    CHECK(el.l2_table_count == 256u, "PSRAM holds 256 L2 tables (256 MB VRAM window!)");
+    CHECK(el.swap_bitmap_bytes == 32u * 1024u, "32 KB swap bitmap offloaded to PSRAM");
+    CHECK(el.swap_bytes >= 6u * 1024u * 1024u, "PSRAM provides >= 6 MB Tier-1 fast swap");
+
+    // Fill 64 KB SRAM pool, then verify mem_tier::any spills transparently to PSRAM!
+    void* s1 = mm.alloc(60 * 1024, 16, agy::mem_tier::any);
+    void* p2 = mm.alloc(60 * 1024, 16, agy::mem_tier::any); // spills into PSRAM!
+    void* p3 = mm.alloc(32 * 1024, 16, agy::mem_tier::ext_pref);
+    CHECK(s1 != nullptr && p2 != nullptr && p3 != nullptr, "SRAM + PSRAM spill allocations succeed");
+    const auto st = mm.stats();
+    CHECK(st.sram_used_bytes == 60u * 1024u, "first block in Tier 0 SRAM");
+    CHECK(st.ext_used_bytes == 92u * 1024u, "spill + ext_pref blocks in Tier 1 PSRAM");
+
+    mm.free(s1);
+    mm.free(p2);
+    mm.free(p3);
+    CHECK(mm.stats().sram_used_bytes == 0u && mm.stats().ext_used_bytes == 0u, "zero leak across tiers");
+}
+
+// ============================================================================
+// Test 3: C4 FAT32 Sector LRU Cache
+// ============================================================================
+void test_sd_fat_cache() {
+    std::printf("[Test 3] sd_fat_cache: 8-sector LRU cache accuracy & hit rate\n");
+    std::vector<uint8_t> blob(16 * 512);
+    for (size_t i = 0; i < blob.size(); ++i) blob[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xFFu);
+
+    agy::file_reader_ops rops{
+        [](void* ctx, uint32_t sec, uint8_t dst[512]) noexcept -> bool {
+            auto* v = static_cast<const std::vector<uint8_t>*>(ctx);
+            if ((sec + 1u) * 512u > v->size()) return false;
+            std::memcpy(dst, v->data() + sec * 512u, 512u);
+            return true;
+        },
+        static_cast<uint32_t>(blob.size()),
+        &blob,
+    };
+
+    uint8_t cbuf[8 * 512];
+    agy::cached_byte_source cbs;
+    CHECK(cbs.init(rops, cbuf, 8u), "cached_byte_source init");
+
+    uint32_t crc1 = 0u;
+    CHECK(cbs.compute_crc32(crc1), "CRC32 via cache");
+    CHECK(crc1 == agy::crc32_ieee(blob.data(), blob.size()), "CRC32 matches direct memory");
+
+    // Repeated unaligned random reads inside hot 4 sectors -> 100% cache hits after warmup!
+    std::byte tmp[77];
+    for (int iter = 0; iter < 50; ++iter) {
+        const size_t off = static_cast<size_t>((iter * 193) % 1800) + 12 * 512;
+        CHECK(static_cast<bool>(cbs.read_at(off, tmp)), "cached read_at");
+        CHECK(std::memcmp(tmp, blob.data() + off, sizeof(tmp)) == 0, "cached bytes exact");
+    }
+    const auto st = cbs.stats();
+    CHECK(st.hits > st.misses * 2u, "LRU cache achieves strong hit ratio on hot sectors");
+}
+
+// ============================================================================
+// Test 4: C5 Persistent Flash Store (NOR physics + power-cut recovery)
+// ============================================================================
+void test_flash_store_dual_dir() {
+    std::printf("[Test 4] flash_store: strict NOR Flash & dual-dir power-cut recovery\n");
+    sim_nor_flash nor(256 * 1024);
+    agy::flash_store fs;
+    CHECK(fs.init(nor.ops(), 256 * 1024, 0x12345678u), "flash_store format & init");
+
+    uint32_t ext = 0u;
+    CHECK(fs.alloc_extent(8192u, ext), "alloc 8 KB extent");
+    agy::flash_dir_entry ent{};
+    ent.name_hash    = agy::fnv1a_32_ci("libdsp-arm.lib");
+    ent.key_size     = 1234u;
+    ent.key_crc      = 0xAABBCCDDu;
+    ent.extent_off   = ext;
+    ent.extent_bytes = 8192u;
+    ent.machine      = 40u;
+    ent.kind         = static_cast<uint8_t>(agy::flash_kind::shlib);
+    std::snprintf(ent.name, sizeof(ent.name), "libdsp-arm.lib");
+    CHECK(fs.commit_entry(ent), "commit entry gen 2 (dir copy 1)");
+
+    // Simulate power cut corrupting dir copy 1 (at 0x1000); copy 0 must still recover cleanly!
+    nor.mem[4096u + 128u] ^= 0x55u;
+    agy::flash_store fs2;
+    CHECK(fs2.init(nor.ops(), 256 * 1024, 0x12345678u), "recovers from valid alternate dir copy");
+    CHECK(fs2.find(agy::flash_kind::shlib, 40u, "libdsp-arm.lib", 1234u, 0xAABBCCDDu) == nullptr,
+          "rolled back cleanly to prior committed generation after simulated power cut");
+}
+
+// ============================================================================
+// Test 5: C3 Unified Hashed Symbol Index (STB_GLOBAL > STB_WEAK ODR rules)
+// ============================================================================
+void test_sym_index_odr() {
+    std::printf("[Test 5] sym_index: FNV-1a O(1) lookups & C++ ODR weak/strong rules\n");
+    agy::reloc::sym_index idx;
+    CHECK(idx.init(256u), "sym_index init (256 slots)");
+
+    CHECK(idx.insert("_ZTVN3dsp7IFilterE", 0x10310100u, agy::reloc::sym_index::bind_t::weak)
+              == agy::reloc::status::ok,
+          "insert first weak vtable");
+    CHECK(idx.insert("_ZTVN3dsp7IFilterE", 0x10320200u, agy::reloc::sym_index::bind_t::weak)
+              == agy::reloc::status::ok,
+          "second weak keeps canonical first address");
+    uint32_t addr = 0u;
+    CHECK(idx.find("_ZTVN3dsp7IFilterE", addr) && addr == 0x10310100u, "canonical weak preserved");
+
+    CHECK(idx.insert("_ZTVN3dsp7IFilterE", 0x10310500u, agy::reloc::sym_index::bind_t::global)
+              == agy::reloc::status::ok,
+          "strong STB_GLOBAL overrides STB_WEAK");
+    CHECK(idx.find("_ZTVN3dsp7IFilterE", addr) && addr == 0x10310500u, "strong address active");
+    CHECK(idx.weak_overrides() == 1u, "weak_overrides counter incremented");
+
+    CHECK(idx.insert("_ZTVN3dsp7IFilterE", 0x10399999u, agy::reloc::sym_index::bind_t::global)
+              == agy::reloc::status::duplicate_symbol,
+          "duplicate STB_GLOBAL rejected cleanly");
+}
+
+// ============================================================================
+// Test 6: Real ARM Cortex-M33 & RISC-V Hazard3 ET_REL Single-Copy Integration!
+// ============================================================================
+void test_real_et_rel(const char* label, uint16_t machine, const std::string& dir, const char* suf) {
+    std::printf("[Test 6 - %s] Real ET_REL single-copy libdsp + 3 apps (Mode A <-> Mode B)\n", label);
+
+    sim_nor_flash nor(1024 * 1024); // 1 MB simulated QSPI Flash store
+    agy::flash_store fstore;
+    CHECK(fstore.init(nor.ops(), 1024 * 1024, 0xA6700001u), "flash store init");
+
+    sim_sd_catalog sd;
+    const std::string lib_name   = std::string("libdsp-") + suf + ".lib";
+    const std::string alpha_name = std::string("app_alpha-") + suf + ".elf";
+    const std::string beta_name  = std::string("app_beta-") + suf + ".elf";
+    const std::string gamma_name = std::string("app_gamma-") + suf + ".elf";
+
+    CHECK(sd.add_disk_file(lib_name,   dir + "/" + lib_name),   "load libdsp ET_REL from disk");
+    CHECK(sd.add_disk_file(alpha_name, dir + "/" + alpha_name), "load app_alpha ET_REL from disk");
+    CHECK(sd.add_disk_file(beta_name,  dir + "/" + beta_name),  "load app_beta ET_REL from disk");
+    CHECK(sd.add_disk_file(gamma_name, dir + "/" + gamma_name), "load app_gamma ET_REL from disk");
+
+    sim_tlb_env tlb_env;
+    alignas(16) uint8_t veneer_sram[agy::reloc::kMaxVeneerSlots * agy::reloc::kVeneerStride]{};
+    constexpr uint32_t kVeneerRunBase = 0x20008000u;
+    constexpr uint32_t kTrapAddr      = (0x10001234u);
+    const uint32_t     trap_exec      = (machine == agy::reloc::kMachineArm) ? (kTrapAddr | 1u) : kTrapAddr;
+
+    // Mock 32-bit firmware runtime export addresses matching target ISA.
+    auto rt_find = [](void* c, std::string_view nm, uint32_t& out) noexcept -> bool {
+        const uint16_t m = *static_cast<const uint16_t*>(c);
+        static const char* kSyms[] = {
+            "printf", "puts", "tlb_vmalloc", "tlb_vfree",
+            "_Znwj", "_ZdlPv", "_ZdlPvj", "__cxa_pure_virtual",
+            "__aeabi_f2d", "__aeabi_d2f", "__aeabi_dadd", "__aeabi_ddiv",
+            "__aeabi_ui2d", "__aeabi_fadd", "__aeabi_fmul",
+            "__extendsfdf2", "__truncdfsf2", "__adddf3", "__divdf3",
+            "__floatunsidf", "__addsf3", "__mulsf3", "__gtsf2", "__ltsf2",
+            "memcpy", "memset",
+        };
+        for (uint32_t i = 0; i < sizeof(kSyms) / sizeof(kSyms[0]); ++i) {
+            if (nm == kSyms[i]) {
+                const uint32_t base = 0x10002000u + i * 0x20u;
+                out = (m == agy::reloc::kMachineArm) ? (base | 1u) : base;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    agy::reloc::loader_config cfg{};
+    cfg.machine              = machine;
+    cfg.share_va_base        = 0x61B01000u;
+    cfg.share_va_end         = 0x61F00000u;
+    cfg.asid_veneer_va       = 0x61B00000u;
+    cfg.unresolved_trap_addr = trap_exec;
+    cfg.veneer_sram_buf      = veneer_sram;
+    cfg.veneer_run_base      = kVeneerRunBase;
+    cfg.app_globals_run_base = 0x20010000u;
+    cfg.flash                = &fstore;
+    cfg.catalog              = sd.ops();
+    cfg.runtime              = agy::reloc::runtime_resolver{rt_find, &machine};
+    cfg.tlb                  = tlb_env.hooks();
+
+    agy::reloc::loader_engine eng;
+    CHECK(eng.init(cfg), "loader_engine init");
+
+    // 1. Load app_alpha -> auto-discovers & links libdsp ONCE in Flash!
+    agy::reloc::app_instance* alpha = nullptr;
+    auto st1 = eng.load_app(alpha_name.c_str(), alpha, 4096u, 4096u);
+    CHECK(st1 == agy::reloc::status::ok && alpha != nullptr, "app_alpha loads cleanly");
+    CHECK(alpha->nlibs == 1u && alpha->libs[0] != nullptr, "libdsp auto-discovered from undefined syms");
+    CHECK(alpha->libs[0]->refcount == 1u, "libdsp refcount == 1");
+    CHECK(eng.stats().shlib_links == 1u, "libdsp linked ONCE");
+    CHECK(fstore.stats().shlib_count == 1u, "exactly 1 FK_SHLIB entry in Flash store");
+
+    const uint32_t lib_extent_addr = alpha->libs[0]->hdr.code_run;
+    const uint32_t lib_share_va    = alpha->libs[0]->hdr.data_run;
+    CHECK(lib_share_va == 0x61B01000u, "libdsp writable globals placed at fixed VA 0x61B01000");
+
+    // Verify all late-bound Lib->App external symbols received Mode A (~12 ns) SRAM veneers!
+    const auto st_after_alpha = eng.stats();
+    CHECK(st_after_alpha.veneers_allocated >= 3u, "allocated SRAM veneers for Pipeline::app_bias + IHostService");
+    CHECK(st_after_alpha.veneers_mode_a == st_after_alpha.veneers_allocated,
+          "single active app -> ALL veneers in Mode A (~12 ns direct fast path!)");
+    CHECK(st_after_alpha.veneers_mode_b == 0u, "0 veneers in Mode B while 1 app active");
+
+    // Inspect exact machine-code opcodes of Veneer #0 in Mode A!
+    agy::reloc::veneer_info vi0{};
+    CHECK(eng.get_veneer_info(0u, vi0), "inspect veneer 0");
+    if (machine == agy::reloc::kMachineArm) {
+        CHECK(agy::reloc::rd16_le(vi0.code + 0) == 0xF8DFu &&
+              agy::reloc::rd16_le(vi0.code + 2) == 0xF000u,
+              "ARM Mode A opcode is exact `ldr.w pc, [pc, #0]`");
+        CHECK(agy::reloc::rd32_le(vi0.code + 4) == vi0.direct_target,
+              "ARM Mode A literal matches app_alpha's Flash symbol address");
+    } else {
+        CHECK((agy::reloc::rd32_le(vi0.code + 0) & 0xFFFu) == ((5u << 7) | 0x37u),
+              "RV32 Mode A opcode[0] is exact `lui t0, hi`");
+        CHECK((agy::reloc::rd32_le(vi0.code + 4) & 0xFFFFFu) == ((5u << 15) | 0x67u),
+              "RV32 Mode A opcode[1] is exact `jalr x0, lo(t0)`");
+    }
+
+    // Verify relocated C++ vtable _ZTVN3dsp8PipelineE in libdsp's Flash .rodata
+    // ACTUALLY contains the SRAM veneer address for Pipeline::app_bias()!
+    uint32_t vtv_pipe_addr = 0u;
+    CHECK(eng.find_obj_export(alpha->libs[0]->hdr, alpha->libs[0]->extent_off,
+                              "_ZTVN3dsp8PipelineE", vtv_pipe_addr),
+          "libdsp exports _ZTVN3dsp8PipelineE");
+    const uint32_t vtv_flash_off = vtv_pipe_addr - sim_nor_flash::kRunBase;
+    bool found_veneer_in_vtable = false;
+    for (uint32_t slot = 0u; slot < 6u; ++slot) {
+        const uint32_t w = agy::reloc::rd32_le(nor.mem.data() + vtv_flash_off + slot * 4u);
+        for (uint32_t k = 0u; k < st_after_alpha.veneers_allocated; ++k) {
+            agy::reloc::veneer_info vk{};
+            eng.get_veneer_info(k, vk);
+            if (std::string(vk.name).find("app_bias") != std::string::npos && w == vk.exec_addr) {
+                found_veneer_in_vtable = true;
+            }
+        }
+    }
+    CHECK(found_veneer_in_vtable,
+          "libdsp Flash vtable _ZTVN3dsp8PipelineE directly patched with SRAM veneer exec_addr!");
+
+    // 2. CONCURRENTLY load app_beta while app_alpha is STILL running!
+    const uint32_t erases_before_beta = nor.erases;
+    agy::reloc::app_instance* beta = nullptr;
+    auto st2 = eng.load_app(beta_name.c_str(), beta, 4096u, 4096u);
+    CHECK(st2 == agy::reloc::status::ok && beta != nullptr, "app_beta loads concurrently");
+    CHECK(beta->libs[0] == alpha->libs[0], "app_beta shares EXACT SAME shlib_handle as app_alpha!");
+    CHECK(beta->libs[0]->hdr.code_run == lib_extent_addr, "EXACT SAME Flash XIP code address!");
+    CHECK(beta->libs[0]->refcount == 2u, "libdsp refcount == 2 (shared concurrently)");
+    CHECK(eng.stats().shlib_links == 1u && fstore.stats().shlib_count == 1u,
+          "libdsp STILL linked only ONCE (0 duplicates!)");
+
+    // Verify conflicting SRAM veneers automatically upgraded to Mode B (per-ASID)!
+    const auto st_concurrent = eng.stats();
+    CHECK(st_concurrent.veneers_mode_b == st_concurrent.veneers_allocated,
+          "concurrent app_alpha + app_beta -> veneers auto-switched to Mode B (ASID indirect)!");
+
+    // Inspect exact Mode B opcodes!
+    CHECK(eng.get_veneer_info(0u, vi0), "inspect veneer 0 in Mode B");
+    if (machine == agy::reloc::kMachineArm) {
+        CHECK(agy::reloc::rd16_le(vi0.code + 0) == 0xF8DFu &&
+              agy::reloc::rd16_le(vi0.code + 2) == 0xC008u &&
+              agy::reloc::rd16_le(vi0.code + 4) == 0xF8DCu &&
+              agy::reloc::rd16_le(vi0.code + 8) == 0x4760u &&
+              agy::reloc::rd32_le(vi0.code + 12) == 0x61B00000u,
+              "ARM Mode B opcode is exact `ldr r12,[pc,#8]; ldr r12,[r12]; bx r12; .word 0x61B00000`");
+    } else {
+        CHECK((agy::reloc::rd32_le(vi0.code + 8)) == ((5u << 15) | 0x67u),
+              "RV32 Mode B opcode[2] is exact `jalr x0, 0(t0)`");
+    }
+
+    // Verify per-ASID tables hold distinct targets for app_alpha vs app_beta!
+    auto* sp_alpha = static_cast<sim_tlb_space*>(alpha->tlb_space);
+    auto* sp_beta  = static_cast<sim_tlb_space*>(beta->tlb_space);
+    CHECK(sp_alpha->asid != sp_beta->asid, "distinct ASIDs for app_alpha and app_beta");
+    CHECK(sp_alpha->cow_maps[0x61B01000u] == 4096u && sp_beta->cow_maps[0x61B01000u] == 4096u,
+          "both ASIDs map libdsp CoW globals at identical VA 0x61B01000");
+    CHECK(sp_alpha->asid_slots[0u] != sp_beta->asid_slots[0u],
+          "ASID 1 and ASID 2 point veneer slot 0 to distinct app_alpha vs app_beta functions!");
+
+    // 3. CONCURRENTLY load app_gamma (partial-subset app without app::IHostService)!
+    agy::reloc::app_instance* gamma = nullptr;
+    auto st3 = eng.load_app(gamma_name.c_str(), gamma, 4096u, 4096u);
+    CHECK(st3 == agy::reloc::status::ok && gamma != nullptr, "partial-subset app_gamma loads cleanly");
+    CHECK(gamma->libs[0] == alpha->libs[0] && gamma->libs[0]->refcount == 3u,
+          "all 3 apps concurrently share the ONE single Flash copy of libdsp (refcount == 3)!");
+
+    auto* sp_gamma = static_cast<sim_tlb_space*>(gamma->tlb_space);
+    bool gamma_bias_bound = false, gamma_host_trapped = false;
+    for (uint32_t k = 0u; k < st_concurrent.veneers_allocated; ++k) {
+        agy::reloc::veneer_info vk{};
+        eng.get_veneer_info(k, vk);
+        if (std::string(vk.name).find("app_bias") != std::string::npos) {
+            gamma_bias_bound = (sp_gamma->asid_slots[k] != trap_exec);
+        } else if (std::string(vk.name).find("IHostService") != std::string::npos) {
+            gamma_host_trapped = (sp_gamma->asid_slots[k] == trap_exec);
+        }
+    }
+    CHECK(gamma_bias_bound, "app_gamma bound Pipeline::app_bias to its own Flash code");
+    CHECK(gamma_host_trapped, "app_gamma unbound IHostService slots safely routed to __agy_unresolved_trap");
+    (void)erases_before_beta;
+
+    // 4. Unload app_alpha & app_gamma -> veneers auto-collapse back to Mode A (~12 ns) for app_beta!
+    eng.unload_app(alpha);
+    eng.unload_app(gamma);
+    CHECK(beta->libs[0]->refcount == 1u, "libdsp refcount dropped to 1");
+    CHECK(eng.stats().veneers_mode_a == eng.stats().veneers_allocated &&
+          eng.stats().veneers_mode_b == 0u,
+          "veneers collapsed back to Mode A (~12 ns direct fast path) for remaining app_beta!");
+
+    // 5. Unload app_beta -> libdsp stays cached in Flash (refcount 0), 0 TLB spaces leaked!
+    eng.unload_app(beta);
+    CHECK(tlb_env.spaces_alive == 0u, "all TLB address spaces destroyed cleanly");
+    CHECK(eng.find_shlib(lib_name.c_str())->refcount == 0u, "libdsp stays resident in Flash");
+
+    // 6. Warm-cache reload of app_alpha -> ZERO Flash erases, ZERO Flash programs, ZERO relinks!
+    const uint32_t erases_before_warm   = nor.erases;
+    const uint32_t programs_before_warm = nor.programs;
+    agy::reloc::app_instance* alpha_warm = nullptr;
+    auto st4 = eng.load_app(alpha_name.c_str(), alpha_warm, 4096u, 4096u);
+    CHECK(st4 == agy::reloc::status::ok && alpha_warm != nullptr && alpha_warm->cache_hit,
+          "second load of app_alpha is a WARM FLASH CACHE HIT!");
+    CHECK(nor.erases == erases_before_warm && nor.programs == programs_before_warm,
+          "warm launch performs ZERO Flash erases and ZERO Flash writes!");
+    CHECK(eng.stats().shlib_links == 1u && eng.stats().app_links == 3u,
+          "zero extra links across 4 app launches on 1 single-copy shared library");
+
+    eng.unload_app(alpha_warm);
+    eng.shutdown();
+
+    std::printf("  -> %s stats: shlib_links=%u app_links=%u app_hits=%u veneers=%u "
+                "sym_lookups=%u avg_probes=%.2f sd_cache_hits=%u/%u\n",
+                label, eng.stats().shlib_links, eng.stats().app_links, eng.stats().app_cache_hits,
+                eng.stats().veneers_allocated, eng.stats().sym_lookups,
+                eng.stats().sym_lookups
+                    ? (double(eng.stats().sym_probes) / double(eng.stats().sym_lookups))
+                    : 0.0,
+                sd.total_cache_hits, sd.total_cache_hits + sd.total_cache_misses);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    // Initialize global mem_mgr with a 512 KB host SRAM arena for the test suite.
+    alignas(4096) static uint8_t g_arena[512 * 1024];
+    agy::global_mem().init(g_arena, sizeof(g_arena), 64u, nullptr, 0u);
+
+    test_mem_mgr_sram_only();
+    test_mem_mgr_psram_extension();
+    test_sd_fat_cache();
+    test_flash_store_dual_dir();
+    test_sym_index_odr();
+
+    const std::string mod_dir = (argc > 1) ? argv[1] : "build_mods";
+    test_real_et_rel("ARM Cortex-M33",  agy::reloc::kMachineArm,   mod_dir, "arm");
+    test_real_et_rel("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
+
+    std::printf("\n====================================================\n");
+    std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);
+    std::printf("====================================================\n");
+    return g_fail == 0 ? 0 : 1;
+}

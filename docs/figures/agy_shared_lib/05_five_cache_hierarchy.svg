@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390">
+<rect width="960" height="390" fill="#FFFFFF"/>
+<defs>
+<marker id="arr_B45309" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#B45309"/></marker>
+<marker id="arr_2F6690" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2F6690"/></marker>
+<marker id="arr_6A4C93" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#6A4C93"/></marker>
+<marker id="arr_B03A3A" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#B03A3A"/></marker>
+<marker id="arr_7B8A99" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7B8A99"/></marker>
+<marker id="arr_12263A" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#12263A"/></marker>
+<marker id="arr_0E7C86" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0E7C86"/></marker>
+<marker id="arr_2E7D32" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2E7D32"/></marker>
+</defs>
+<text x="480.0" y="26.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14.5" text-anchor="middle" font-weight="bold" fill="#12263A">Five-Layer Caching Hierarchy in Agy-ShLib</text>
+<text x="480.0" y="44.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Every slow boundary (QSPI Flash, SD SPI0, ELF symbol lookup, VRAM paging) sits behind a dedicated minimal cache</text>
+<rect x="24.0" y="66.0" width="912.0" height="54.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.4"/>
+<rect x="36.0" y="79.0" width="42.0" height="28.0" rx="14.0" fill="#2E7D32" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="57.0" y="96.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">C1</text>
+<text x="92.0" y="89.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="start" font-weight="bold" fill="#12263A">Hardware QMI XIP Cache</text>
+<text x="92.0" y="106.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="start" font-weight="normal" fill="#5A6B7B">Caches Flash XIP instructions, C++ vtables (.rodata), and PSRAM accesses transparently</text>
+<rect x="640.0" y="76.0" width="165.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#CBD6E2" stroke-width="1.0"/>
+<text x="722.0" y="97.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.1" text-anchor="middle" font-weight="bold" fill="#12263A">16 KB on-chip (RP2350)</text>
+<rect x="816.0" y="76.0" width="108.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.2"/>
+<text x="870.0" y="97.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.4" text-anchor="middle" font-weight="bold" fill="#2E7D32">~4–8 ns hit</text>
+<rect x="24.0" y="128.0" width="912.0" height="54.0" rx="6" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.4"/>
+<rect x="36.0" y="141.0" width="42.0" height="28.0" rx="14.0" fill="#0E7C86" stroke="#0E7C86" stroke-width="1.1"/>
+<text x="57.0" y="158.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">C2</text>
+<text x="92.0" y="151.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="start" font-weight="bold" fill="#12263A">Per-Core Software TLB</text>
+<text x="92.0" y="168.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="start" font-weight="normal" fill="#5A6B7B">ASID-tagged (16-bit) translation cache; avoids 2-level page walk (~4 µs); zero-IPI shootdown</text>
+<rect x="640.0" y="138.0" width="165.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#CBD6E2" stroke-width="1.0"/>
+<text x="722.0" y="159.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.1" text-anchor="middle" font-weight="bold" fill="#12263A">32 entries × 2 cores (SRAM)</text>
+<rect x="816.0" y="138.0" width="108.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="870.0" y="159.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.4" text-anchor="middle" font-weight="bold" fill="#0E7C86">~2.1 µs hit</text>
+<rect x="24.0" y="190.0" width="912.0" height="54.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.4"/>
+<rect x="36.0" y="203.0" width="42.0" height="28.0" rx="14.0" fill="#2F6690" stroke="#2F6690" stroke-width="1.1"/>
+<text x="57.0" y="220.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">C3</text>
+<text x="92.0" y="213.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="start" font-weight="bold" fill="#12263A">Unified Symbol Index &amp; Flash Export Cache</text>
+<text x="92.0" y="230.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="start" font-weight="normal" fill="#5A6B7B">Replaces scl::reloc O(R·M·S) linear scans; resolves strong/weak C++ mangled symbols in 1–2 probes</text>
+<rect x="640.0" y="200.0" width="165.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#CBD6E2" stroke-width="1.0"/>
+<text x="722.0" y="221.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.1" text-anchor="middle" font-weight="bold" fill="#12263A">Temp SRAM hash + Flash table</text>
+<rect x="816.0" y="200.0" width="108.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.2"/>
+<text x="870.0" y="221.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.4" text-anchor="middle" font-weight="bold" fill="#2F6690">O(1) lookup</text>
+<rect x="24.0" y="252.0" width="912.0" height="54.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.4"/>
+<rect x="36.0" y="265.0" width="42.0" height="28.0" rx="14.0" fill="#6A4C93" stroke="#6A4C93" stroke-width="1.1"/>
+<text x="57.0" y="282.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">C4</text>
+<text x="92.0" y="275.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="start" font-weight="bold" fill="#12263A">FAT32 Cluster &amp; Sector LRU Cache</text>
+<text x="92.0" y="292.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="start" font-weight="normal" fill="#5A6B7B">Caches FAT cluster chain &amp; recent 512 B SD sectors while streaming ELF headers/relocations</text>
+<rect x="640.0" y="262.0" width="165.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#CBD6E2" stroke-width="1.0"/>
+<text x="722.0" y="283.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.1" text-anchor="middle" font-weight="bold" fill="#12263A">4–8 KB dynamic SRAM</text>
+<rect x="816.0" y="262.0" width="108.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.2"/>
+<text x="870.0" y="283.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.4" text-anchor="middle" font-weight="bold" fill="#6A4C93">~0.5 µs hit</text>
+<rect x="24.0" y="314.0" width="912.0" height="54.0" rx="6" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
+<rect x="36.0" y="327.0" width="42.0" height="28.0" rx="14.0" fill="#B45309" stroke="#B45309" stroke-width="1.1"/>
+<text x="57.0" y="344.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">C5</text>
+<text x="92.0" y="337.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="start" font-weight="bold" fill="#12263A">Persistent Flash Linked-Image Store + Tiered Swap</text>
+<text x="92.0" y="354.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="start" font-weight="normal" fill="#5A6B7B">FK_SHLIB (1 copy/lib) &amp; FK_APP survive reboots; Tier-1 PSRAM swap (~130 µs) shields SD (~1.5 ms)</text>
+<rect x="640.0" y="324.0" width="165.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#CBD6E2" stroke-width="1.0"/>
+<text x="722.0" y="345.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.1" text-anchor="middle" font-weight="bold" fill="#12263A">1–12 MB Flash (+ PSRAM/SD)</text>
+<rect x="816.0" y="324.0" width="108.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1.2"/>
+<text x="870.0" y="345.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.4" text-anchor="middle" font-weight="bold" fill="#B45309">Warm boot: ms</text>
+</svg>

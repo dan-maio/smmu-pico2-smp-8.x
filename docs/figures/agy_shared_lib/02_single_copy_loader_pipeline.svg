@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440">
+<rect width="960" height="440" fill="#FFFFFF"/>
+<defs>
+<marker id="arr_B45309" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#B45309"/></marker>
+<marker id="arr_2F6690" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2F6690"/></marker>
+<marker id="arr_6A4C93" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#6A4C93"/></marker>
+<marker id="arr_B03A3A" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#B03A3A"/></marker>
+<marker id="arr_7B8A99" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7B8A99"/></marker>
+<marker id="arr_12263A" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#12263A"/></marker>
+<marker id="arr_0E7C86" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0E7C86"/></marker>
+<marker id="arr_2E7D32" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2E7D32"/></marker>
+</defs>
+<text x="480.0" y="26.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14.5" text-anchor="middle" font-weight="bold" fill="#12263A">agy::reloc Single-Copy Loading &amp; Bidirectional Relocation Pipeline</text>
+<text x="480.0" y="44.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Shared libs link ONCE into Flash XIP; unresolved App imports bind through Adaptive SRAM Veneers (zero Flash rewrites)</text>
+<rect x="20.0" y="64.0" width="175.0" height="165.0" rx="6" fill="#FDF3E3" stroke="#B45309" stroke-width="1.5"/>
+<path d="M 26.0,64.0 H 189.0 Q 195.0,64.0 195.0,70.0 V 88.0 H 20.0 V 70.0 Q 20.0,64.0 26.0,64.0 Z" fill="#B45309"/>
+<text x="107.5" y="79.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">1. Discover &amp; Verify</text>
+<text x="107.0" y="121.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#12263A">Open .elf / .lib on SD</text>
+<text x="107.0" y="132.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#12263A">via FAT32 Sector Cache</text>
+<text x="107.0" y="143.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#12263A"></text>
+<text x="107.0" y="154.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#12263A">Compute CRC32 + deps</text>
+<text x="107.0" y="166.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#12263A">Check Flash Store:</text>
+<text x="107.0" y="177.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#12263A">• HIT → skip link!</text>
+<text x="107.0" y="188.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#12263A">• MISS → resolve graph</text>
+<rect x="215.0" y="64.0" width="215.0" height="165.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.5"/>
+<path d="M 221.0,64.0 H 424.0 Q 430.0,64.0 430.0,70.0 V 88.0 H 215.0 V 70.0 Q 215.0,64.0 221.0,64.0 Z" fill="#2F6690"/>
+<text x="322.5" y="79.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">2. Unified Symbol Index</text>
+<text x="322.0" y="121.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">Temp SRAM Hash Table (FNV-1a)</text>
+<text x="322.0" y="132.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">Ingests ALL exports in O(S):</text>
+<text x="322.0" y="143.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> 1. Runtime / Kernel table</text>
+<text x="322.0" y="154.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> 2. Loaded FK_SHLIB Flash tables</text>
+<text x="322.0" y="165.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> 3. Current link set (.symtab)</text>
+<text x="322.0" y="177.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">Rule: STB_GLOBAL &gt; STB_WEAK</text>
+<text x="322.0" y="188.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">(single canonical vtable/RTTI)</text>
+<rect x="450.0" y="64.0" width="235.0" height="165.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.5"/>
+<path d="M 456.0,64.0 H 679.0 Q 685.0,64.0 685.0,70.0 V 88.0 H 450.0 V 70.0 Q 450.0,64.0 456.0,64.0 Z" fill="#6A4C93"/>
+<text x="567.5" y="79.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">3. Place &amp; Assign Veneers</text>
+<text x="567.0" y="121.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">Measure sections (0 RAM copy)</text>
+<text x="567.0" y="132.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">For a Shared Library (.lib):</text>
+<text x="567.0" y="143.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • .text/.rodata → 1 Flash extent</text>
+<text x="567.0" y="154.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • .data/.bss → Fixed VA (0x61B0+)</text>
+<text x="567.0" y="165.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • Unresolved App sym U_k →</text>
+<text x="567.0" y="177.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">   reserve SRAM Veneer slot[k]</text>
+<text x="567.0" y="188.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">For an App: bind &amp; patch slot[k]!</text>
+<rect x="705.0" y="64.0" width="235.0" height="165.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.5"/>
+<path d="M 711.0,64.0 H 934.0 Q 940.0,64.0 940.0,70.0 V 88.0 H 705.0 V 70.0 Q 705.0,64.0 711.0,64.0 Z" fill="#2E7D32"/>
+<text x="822.5" y="79.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">4. Stream Reloc → Flash</text>
+<text x="822.0" y="121.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">4 KB chunked streaming:</text>
+<text x="822.0" y="132.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • Apply ARM REL / RV32 RELA</text>
+<text x="822.0" y="143.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A">   via O(1) Symbol Index</text>
+<text x="822.0" y="154.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • Collect &amp; sort .ARM.exidx</text>
+<text x="822.0" y="165.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • Write code + hash exports</text>
+<text x="822.0" y="177.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • Write 4 KB-aligned template</text>
+<text x="822.0" y="188.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#12263A"> • Atomic dual-dir commit</text>
+<line x1="195.0" y1="146.0" x2="215.0" y2="146.0" stroke="#B45309" stroke-width="2.0" marker-end="url(#arr_B45309)"/>
+<line x1="430.0" y1="146.0" x2="450.0" y2="146.0" stroke="#2F6690" stroke-width="2.0" marker-end="url(#arr_2F6690)"/>
+<line x1="685.0" y1="146.0" x2="705.0" y2="146.0" stroke="#6A4C93" stroke-width="2.0" marker-end="url(#arr_6A4C93)"/>
+<rect x="20.0" y="250.0" width="920.0" height="172.0" rx="6" fill="#F6F9FB" stroke="#0E7C86" stroke-width="1.5"/>
+<path d="M 26.0,250.0 H 934.0 Q 940.0,250.0 940.0,256.0 V 274.0 H 20.0 V 256.0 Q 20.0,250.0 26.0,250.0 Z" fill="#0E7C86"/>
+<text x="480.0" y="265.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">How Adaptive SRAM Veneers Let ONE Flash Copy of libdsp.lib Call Into ANY App (app_alpha OR app_beta)</text>
+<rect x="36.0" y="286.0" width="240.0" height="122.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="156.0" y="322.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="bold" fill="#12263A">libdsp-arm.lib in Flash (ONCE!)</text>
+<text x="156.0" y="333.4" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">0x10310000: .text + .rodata</text>
+<text x="156.0" y="344.4" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">vtable _ZTV10DspMonitor:</text>
+<text x="156.0" y="355.3" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">  slot[2] = 0x20008021 (Veneer #2)</text>
+<text x="156.0" y="366.2" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">call Pipeline::app_bias():</text>
+<text x="156.0" y="377.2" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">  blx 0x20008011 (Veneer #1)</text>
+<rect x="310.0" y="286.0" width="320.0" height="122.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="470.0" y="318.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="bold" fill="#6A4C93">Adaptive SRAM Veneer Slot[k] (12–16 B each)</text>
+<rect x="322.0" y="326.0" width="296.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.0"/>
+<text x="470.0" y="340.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#2E7D32">Single-App Fast Path (~12 ns, 0 traps):</text>
+<text x="470.0" y="351.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#2E7D32">ldr pc, [pc, #0] ; .word app_alpha::target</text>
+<rect x="322.0" y="366.0" width="296.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.0"/>
+<text x="470.0" y="380.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="middle" font-weight="normal" fill="#2F6690">Multi-App Concurrent Path (ASID-safe, 0 Flash edit):</text>
+<text x="470.0" y="390.8" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="middle" font-weight="normal" fill="#2F6690">ldr r12, =0x61B00000+k*4 ; ldr r12,[r12] ; bx r12</text>
+<rect x="666.0" y="286.0" width="258.0" height="56.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.4"/>
+<text x="795.0" y="311.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">app_alpha-arm.elf (ASID 1 @ 0x10330000)</text>
+<text x="795.0" y="322.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">app_bias() = +1.5f · log_tag() = &quot;ALPHA&quot;</text>
+<rect x="666.0" y="352.0" width="258.0" height="56.0" rx="6" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
+<text x="795.0" y="377.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">app_beta-arm.elf (ASID 2 @ 0x10340000)</text>
+<text x="795.0" y="388.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">app_bias() = -2.0f · log_tag() = &quot;BETA&quot;</text>
+<line x1="276.0" y1="345.0" x2="310.0" y2="345.0" stroke="#2E7D32" stroke-width="2.0" marker-end="url(#arr_2E7D32)"/>
+<line x1="630.0" y1="336.0" x2="666.0" y2="316.0" stroke="#2F6690" stroke-width="1.8" marker-end="url(#arr_2F6690)"/>
+<line x1="630.0" y1="374.0" x2="666.0" y2="380.0" stroke="#B45309" stroke-width="1.8" marker-end="url(#arr_B45309)"/>
+</svg>

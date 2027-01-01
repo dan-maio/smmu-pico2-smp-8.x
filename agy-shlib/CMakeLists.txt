@@ -1,0 +1,241 @@
+# Agy-ShLib: Minimal Single-Copy Shared Libraries & Extended Virtual Memory on Pico 2
+#
+# Standalone CMake project that reuses libtlb_smmu, µOS++ IIIe SMP, and SCL's
+# header-only ARM/RISC-V relocation appliers from the parent repository.
+#
+# Configure & build (from repo root):
+#   cmake --preset agy-arm   && cmake --build --preset agy-arm
+#   cmake --preset agy-riscv && cmake --build --preset agy-riscv
+
+cmake_minimum_required (VERSION 3.20)
+
+project (
+  agy-shlib
+  DESCRIPTION "Minimal single-copy ET_REL shared-library runtime with libtlb_smmu on RP2350"
+  LANGUAGES C CXX ASM
+)
+
+get_filename_component (REPO_ROOT "${PROJECT_SOURCE_DIR}/.." ABSOLUTE)
+get_filename_component (_cc_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+if (NOT _cc_dir STREQUAL "${REPO_ROOT}/xpacks/.bin")
+  message (FATAL_ERROR
+    "Expected xPack toolchain in ${REPO_ROOT}/xpacks/.bin (got ${CMAKE_C_COMPILER}). "
+    "Configure via preset: cmake --preset agy-arm | agy-riscv")
+endif ()
+
+set (BOARD_PROFILE "pico2" CACHE STRING "pico2 (4 MB Flash) or weact-rp2350 (16 MB Flash)")
+set (SYS_KHZ 250000 CACHE STRING "RP2350 system clock, kHz")
+set (SD_SPI_MHZ 12 CACHE STRING "SPI0 microSD clock, MHz")
+option (PICO2_NO_PSRAM "Disable QMI PSRAM probing (ON for Pico 2 / WeAct; OFF for PSRAM boards)" ON)
+option (SD_PIO_SDIO "Use PIO0 4-bit SDIO instead of SPI0" OFF)
+
+# Board pins & Flash dimensions
+set (CFG_UART_TX_PIN 0)
+set (CFG_UART_RX_PIN 1)
+set (CFG_LED_PIN     25)
+if (BOARD_PROFILE STREQUAL "weact-rp2350")
+  set (AGY_FLASH_BYTES 16777216) # 16 MB
+  set (AGY_STORE_BASE  0x10080000)
+  set (AGY_STORE_BYTES 16252928) # 15.5 MB persistent XIP store!
+else ()
+  set (AGY_FLASH_BYTES 4194304)  # 4 MB
+  set (AGY_STORE_BASE  0x10080000)
+  set (AGY_STORE_BYTES 3670016)  # 3.5 MB persistent XIP store!
+endif ()
+
+# ---- Reuse µOS++ IIIe SMP & SCL headers from repo build/xpacks --------------
+set (UOS_XPACKS_DIR "${REPO_ROOT}/build/xpacks" CACHE PATH "xpacks clone directory")
+set (UOS_KERNEL_DIR "${UOS_XPACKS_DIR}/@micro-os-plus/micro-os-plus-iii")
+set (SCL_DIR        "${UOS_XPACKS_DIR}/@dan-maio/SCL-shared-new")
+
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (_uos_packages micro-os-plus-iii micro-os-plus-iii-riscv)
+else ()
+  set (_uos_packages micro-os-plus-iii micro-os-plus-iii-cortexm
+                     micro-os-plus-iii-devices-rp2xxx)
+endif ()
+foreach (_pkg IN LISTS _uos_packages)
+  add_subdirectory ("${UOS_XPACKS_DIR}/@micro-os-plus/${_pkg}"
+                    "${CMAKE_BINARY_DIR}/xpacks/${_pkg}" EXCLUDE_FROM_ALL)
+endforeach ()
+
+# Minimal board interface (honors PICO2_NO_PSRAM dynamically!)
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (_p "${UOS_KERNEL_DIR}/tests/platforms/riscv-pico2")
+  add_library (agy-board INTERFACE)
+  target_include_directories (agy-board INTERFACE
+    "${REPO_ROOT}/tests/rp2350-unix-mixt/root-rv/include" "${_p}/include")
+  target_sources (agy-board INTERFACE
+    "${_p}/src/board.cpp" "${_p}/src/clocks.cpp" "${_p}/src/led.cpp"
+    "${_p}/src/multicore.cpp" "${_p}/src/uart.cpp"
+    "${_p}/src/image-def.S" "${_p}/src/secondary.S")
+  target_compile_definitions (agy-board INTERFACE
+    "OS_USE_OS_APP_CONFIG_H"
+    "TRACE"
+    "SEMIHOST_TRAP_CHOSEN"
+    "PICO2_UART_TX_PIN=${CFG_UART_TX_PIN}"
+    "PICO2_UART_RX_PIN=${CFG_UART_RX_PIN}"
+    "PICO2_LED_PIN=${CFG_LED_PIN}"
+    "PORT_GREETING=\"Agy-ShLib-RV32\""
+    "PICO2_SYS_CLK_KHZ=${SYS_KHZ}")
+  if (PICO2_NO_PSRAM)
+    target_compile_definitions (agy-board INTERFACE "PICO2_NO_PSRAM=1")
+  endif ()
+  set (_arch -march=rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp -mabi=ilp32 -mcmodel=medany)
+  target_compile_options (agy-board INTERFACE ${_arch})
+  target_link_options    (agy-board INTERFACE ${_arch} -march=rv32imc_zicsr_zifencei -mabi=ilp32)
+  target_link_libraries  (agy-board INTERFACE micro-os-plus::riscv)
+else ()
+  set (_p "${UOS_KERNEL_DIR}/tests/platforms/cortexm-pico2")
+  add_library (agy-board INTERFACE)
+  target_include_directories (agy-board INTERFACE "${_p}/include")
+  target_sources (agy-board INTERFACE
+    "${_p}/glue/multicore.cpp" "${_p}/glue/psram.cpp" "${_p}/glue/uart.cpp"
+    "${_p}/src/clocks.cpp" "${_p}/src/led.cpp" "${_p}/src/init-fini-stubs.c"
+    "${_p}/src/boot.S" "${_p}/src/interrupt-vectors.S"
+    "${UOS_KERNEL_DIR}/tests/board-tests/cortexm/syscalls.c")
+  target_compile_definitions (agy-board INTERFACE
+    "OS_USE_OS_APP_CONFIG_H"
+    "__ARM_ARCH_8M_MAIN__"
+    "SEMIHOST"
+    "PICO2_UART_TX_PIN=${CFG_UART_TX_PIN}"
+    "PICO2_UART_RX_PIN=${CFG_UART_RX_PIN}"
+    "PICO2_LED_PIN=${CFG_LED_PIN}"
+    "PICO2_SYS_CLK_KHZ=${SYS_KHZ}")
+  if (PICO2_NO_PSRAM)
+    target_compile_definitions (agy-board INTERFACE "PICO2_NO_PSRAM=1")
+  endif ()
+  set (_cpu -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16)
+  target_compile_options (agy-board INTERFACE ${_cpu} -fsigned-char)
+  target_link_options    (agy-board INTERFACE ${_cpu})
+  target_link_libraries  (agy-board INTERFACE
+    micro-os-plus::iii micro-os-plus::cortexm-rp2350 micro-os-plus::soc-rp2350)
+endif ()
+
+# Reuse libtlb_smmu directly from repo root
+add_subdirectory ("${REPO_ROOT}/tlb_smmu" "${CMAKE_BINARY_DIR}/tlb_smmu")
+
+# ---- Agy-ShLib Minimal Firmware Image ---------------------------------------
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (FW_NAME agy-shlib-riscv)
+  set (FW_LD   "${PROJECT_SOURCE_DIR}/ld/agy_rv.ld")
+  set (MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=8192")
+else ()
+  set (FW_NAME agy-shlib-arm)
+  set (FW_LD   "${PROJECT_SOURCE_DIR}/ld/agy_arm.ld")
+  set (MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=12288")
+endif ()
+
+add_executable (${FW_NAME}
+  "${PROJECT_SOURCE_DIR}/core/main.cpp"
+  "${PROJECT_SOURCE_DIR}/core/mem_mgr.cpp"
+  "${PROJECT_SOURCE_DIR}/core/sd_fat_cache.cpp"
+  "${PROJECT_SOURCE_DIR}/core/flash_store.cpp"
+  "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
+  "${PROJECT_SOURCE_DIR}/loader/agy_reloc.cpp"
+  "${REPO_ROOT}/tests/rp2350-unix-lite/fat32.cpp"
+)
+
+set_target_properties (${FW_NAME} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${FW_LD}")
+
+target_include_directories (${FW_NAME} PRIVATE
+  "${PROJECT_SOURCE_DIR}"
+  "${REPO_ROOT}/tests/rp2350-unix-lite"
+  "${SCL_DIR}/include"
+  "${SCL_DIR}/common-elf-reader/include"
+)
+
+target_compile_definitions (${FW_NAME} PRIVATE
+  "AGY_HW_BUILD=1"
+  "OS_NCPU=2"
+  "OS_USE_SMP_SCHEDULER=1"
+  "TLB_SRAM_L2_TABLES=48u"
+  "VRAM_WINDOW_MB=32u"
+  "TLB_PSRAM_SWAP_OFF=0x180000u"
+  "TLB_MAX_THREAD_BINDS=16u"
+  "AGY_STORE_BASE=${AGY_STORE_BASE}u"
+  "AGY_STORE_BYTES=${AGY_STORE_BYTES}u"
+  ${MAIN_STACK_DEF}
+)
+if (PICO2_NO_PSRAM)
+  target_compile_definitions (${FW_NAME} PRIVATE "PICO2_NO_PSRAM=1")
+endif ()
+
+target_compile_options (${FW_NAME} PRIVATE
+  -Os -g3 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter
+  $<$<COMPILE_LANGUAGE:C>:-std=gnu11>
+  $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20 -fno-exceptions -fno-rtti -fno-use-cxa-atexit>
+)
+
+target_link_options (${FW_NAME} PRIVATE
+  -nostartfiles -Wl,--gc-sections
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/${FW_NAME}.map"
+  "-T${FW_LD}" --specs=nano.specs -Wl,--no-warn-rwx-segments
+  "LINKER:--defsym=__agy_store_base=${AGY_STORE_BASE}"
+  "LINKER:--defsym=__agy_flash_len=${AGY_FLASH_BYTES}"
+)
+
+target_link_libraries (${FW_NAME} PRIVATE tlb-smmu::tlb-smmu agy-board m)
+
+add_custom_command (TARGET ${FW_NAME} POST_BUILD
+  COMMAND "${CMAKE_SIZE}" "$<TARGET_FILE:${FW_NAME}>"
+  VERBATIM)
+
+# ---- Build Pure-Relocation ET_REL Shared Lib & Example Apps for SD Card -----
+set (SD_OUT "${CMAKE_CURRENT_BINARY_DIR}/sdcard")
+file (MAKE_DIRECTORY "${SD_OUT}")
+
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (MOD_SUF "riscv")
+  set (MOD_ARCH -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+                -mcmodel=medany -mno-relax -msmall-data-limit=0
+                -fno-asynchronous-unwind-tables -fno-unwind-tables)
+  set (MOD_STRIP_ATTR -R .riscv.attributes)
+else ()
+  set (MOD_SUF "arm")
+  set (MOD_ARCH -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls)
+  set (MOD_STRIP_ATTR -R .ARM.attributes)
+endif ()
+
+set (MOD_COMMON ${MOD_ARCH} -Os -ffreestanding -nostdlib -fno-pic
+                -Wall -Wextra -r -Wl,--force-group-allocation
+                -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
+set (MOD_CXX_FLAGS -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics)
+
+set (LIBDSP_OUT "${SD_OUT}/libdsp-${MOD_SUF}.lib")
+add_custom_command (
+  OUTPUT "${LIBDSP_OUT}"
+  COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON} ${MOD_CXX_FLAGS}
+          "${PROJECT_SOURCE_DIR}/examples/libdsp.cpp" -o "${LIBDSP_OUT}.full"
+  COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR}
+          "${LIBDSP_OUT}.full" "${LIBDSP_OUT}"
+  COMMAND "${CMAKE_COMMAND}" -E rm -f "${LIBDSP_OUT}.full"
+  DEPENDS "${PROJECT_SOURCE_DIR}/examples/libdsp.cpp"
+          "${PROJECT_SOURCE_DIR}/examples/dsp_iface.hpp"
+          "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
+          "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+  COMMENT "Building single-copy ET_REL shared library libdsp-${MOD_SUF}.lib"
+  VERBATIM)
+
+set (SD_MODULES "${LIBDSP_OUT}")
+foreach (_app IN ITEMS app_alpha app_beta app_gamma)
+  set (_out "${SD_OUT}/${_app}-${MOD_SUF}.elf")
+  add_custom_command (
+    OUTPUT "${_out}"
+    COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON} ${MOD_CXX_FLAGS}
+            -x c++ "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
+            "${PROJECT_SOURCE_DIR}/examples/${_app}.cpp" -o "${_out}.full"
+    COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR}
+            "${_out}.full" "${_out}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${_out}.full"
+    DEPENDS "${PROJECT_SOURCE_DIR}/examples/${_app}.cpp"
+            "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
+            "${PROJECT_SOURCE_DIR}/examples/dsp_iface.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
+            "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+    COMMENT "Building ET_REL main app ${_app}-${MOD_SUF}.elf"
+    VERBATIM)
+  list (APPEND SD_MODULES "${_out}")
+endforeach ()
+
+add_custom_target (agy-sd-modules ALL DEPENDS ${SD_MODULES})

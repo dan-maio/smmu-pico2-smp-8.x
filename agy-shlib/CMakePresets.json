@@ -1,0 +1,64 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "agy-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "environment": {
+        "PATH": "${sourceDir}/../xpacks/.bin:$penv{PATH}"
+      }
+    },
+    {
+      "name": "agy-arm",
+      "displayName": "Agy-ShLib Pico 2 ARM (4 MB Flash, 3.5 MB XIP Store, SRAM-only)",
+      "inherits": "agy-base",
+      "binaryDir": "${sourceDir}/../build/agy-arm",
+      "toolchainFile": "${sourceDir}/../cmake/toolchains/arm-none-eabi-gcc.cmake",
+      "cacheVariables": {
+        "BOARD_PROFILE": "pico2",
+        "PICO2_NO_PSRAM": "ON"
+      }
+    },
+    {
+      "name": "agy-riscv",
+      "displayName": "Agy-ShLib Pico 2 RISC-V (4 MB Flash, 3.5 MB XIP Store, SRAM-only)",
+      "inherits": "agy-base",
+      "binaryDir": "${sourceDir}/../build/agy-riscv",
+      "toolchainFile": "${sourceDir}/../cmake/toolchains/riscv-none-elf-gcc.cmake",
+      "cacheVariables": {
+        "BOARD_PROFILE": "pico2",
+        "PICO2_NO_PSRAM": "ON"
+      }
+    },
+    {
+      "name": "agy-weact-arm",
+      "displayName": "Agy-ShLib WeAct RP2350B ARM (16 MB Flash, 15.5 MB XIP Store)",
+      "inherits": "agy-base",
+      "binaryDir": "${sourceDir}/../build/agy-weact-arm",
+      "toolchainFile": "${sourceDir}/../cmake/toolchains/arm-none-eabi-gcc.cmake",
+      "cacheVariables": {
+        "BOARD_PROFILE": "weact-rp2350",
+        "PICO2_NO_PSRAM": "ON"
+      }
+    },
+    {
+      "name": "agy-psram-arm",
+      "displayName": "Agy-ShLib RP2350B ARM + 8 MB QMI PSRAM (Tier 1 PSRAM + 256 MB VRAM)",
+      "inherits": "agy-base",
+      "binaryDir": "${sourceDir}/../build/agy-psram-arm",
+      "toolchainFile": "${sourceDir}/../cmake/toolchains/arm-none-eabi-gcc.cmake",
+      "cacheVariables": {
+        "BOARD_PROFILE": "weact-rp2350",
+        "PICO2_NO_PSRAM": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "agy-arm", "configurePreset": "agy-arm" },
+    { "name": "agy-riscv", "configurePreset": "agy-riscv" },
+    { "name": "agy-weact-arm", "configurePreset": "agy-weact-arm" },
+    { "name": "agy-psram-arm", "configurePreset": "agy-psram-arm" }
+  ]
+}

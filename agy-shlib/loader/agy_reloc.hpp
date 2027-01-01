@@ -1,0 +1,324 @@
+#pragma once
+/**
+ * @file agy_reloc.hpp
+ * @brief Minimal single-copy relocation-only loader (evolved from scl::reloc).
+ *
+ * Key upgrades over scl::reloc:
+ *  1. Unified Hashed Symbol Index (O(1) FNV-1a lookup, STB_GLOBAL > STB_WEAK,
+ *     canonical weak ODR deduplication for C++ vtables & RTTI).
+ *  2. Single-copy FK_SHLIB placement in QSPI Flash XIP: every .lib is linked
+ *     ONCE in ONE place and shared by many apps (sequentially & concurrently).
+ *  3. Adaptive SRAM Import Veneers: unresolved external symbols imported by a
+ *     shared library from an app bind through 16-byte executable SRAM veneers
+ *     (Mode A: ~12 ns direct; Mode B: per-ASID 0x61B00000+k*4) with zero
+ *     Flash rewrites and zero PIC/GOT/PLT.
+ */
+
+#include "loader/byte-source.hpp"
+#include "loader/error.hpp"
+#include "veneer_emit.hpp"
+#include "../core/flash_store.hpp"
+
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+namespace agy::reloc {
+
+inline constexpr uint32_t kMaxSections     = 64u;
+inline constexpr uint32_t kMaxModulesInSet = 16u;
+inline constexpr uint32_t kMaxAttachedLibs = 16u;
+inline constexpr uint32_t kMaxVeneerSlots  = 128u; // Up to 1,024 fit in one 4 KB ASID page
+inline constexpr uint32_t kMaxActiveApps   = 8u;
+inline constexpr uint32_t kObjMagic        = 0x4147594Fu; // "AGYO"
+
+enum class status : uint8_t {
+    ok = 0,
+    not_elf,
+    bad_machine,
+    bad_section,
+    out_of_memory,
+    duplicate_symbol,
+    symbol_not_found,
+    unsupported_reloc,
+    flash_error,
+    io_error,
+    too_many_libs,
+    too_many_veneers,
+    bad_header,
+};
+
+const char* status_name(status s) noexcept;
+
+/// Compact 12-byte export record stored in Flash inside FK_SHLIB & FK_APP extents.
+struct flash_export_rec {
+    uint32_t hash;      ///< FNV-1a 32-bit hash of symbol name
+    uint32_t addr;      ///< Resolved final run address (Thumb bit 0 preserved)
+    uint32_t name_off;  ///< Offset from start of export blob to NUL-terminated name
+};
+static_assert(sizeof(flash_export_rec) == 12, "flash_export_rec must be 12 bytes");
+
+/// Compact 12-byte late-bound external-import record stored inside FK_SHLIB extents.
+struct flash_import_rec {
+    uint32_t hash;        ///< FNV-1a 32-bit hash of unresolved App symbol name
+    uint32_t veneer_slot; ///< Assigned stable SRAM veneer slot index k
+    uint32_t name_off;    ///< Offset from start of import blob to NUL-terminated name
+};
+static_assert(sizeof(flash_import_rec) == 12, "flash_import_rec must be 12 bytes");
+
+/// Sector 0 metadata header for every FK_SHLIB or FK_APP extent in Flash.
+struct flash_obj_header {
+    uint32_t magic;         ///< kObjMagic ("AGYO")
+    uint32_t kind;          ///< flash_kind::shlib or flash_kind::app
+    uint16_t machine;       ///< kMachineArm (40) or kMachineRiscv (243)
+    uint16_t dep_count;     ///< Number of attached FK_SHLIB dependencies
+    uint32_t code_off;      ///< Byte offset of code from extent start (always 4096)
+    uint32_t code_bytes;    ///< Packed .text/.rodata + sorted .ARM.exidx bytes
+    uint32_t code_run;      ///< Permanent Flash XIP run address of code
+    uint32_t exidx_off;     ///< Offset of sorted .ARM.exidx from code_run (or 0)
+    uint32_t exidx_count;   ///< Number of 8-byte .ARM.exidx entries
+    uint32_t export_off;    ///< Byte offset of export blob from extent start
+    uint32_t export_count;  ///< Number of flash_export_rec entries
+    uint32_t export_bytes;  ///< Total byte length of export blob
+    uint32_t import_off;    ///< Byte offset of late-bound import blob (FK_SHLIB only)
+    uint32_t import_count;  ///< Number of flash_import_rec entries
+    uint32_t import_bytes;  ///< Total byte length of import blob
+    uint32_t template_off;  ///< Byte offset of initial writable-data template
+    uint32_t data_bytes;    ///< Raw .data + .bss size
+    uint32_t data_run;      ///< Fixed VA (FK_SHLIB: 0x61B01000+) or SRAM base (FK_APP)
+    uint32_t share_bytes;   ///< Page-aligned CoW size (FK_SHLIB only)
+    uint32_t entry_off;     ///< Offset of app_entry from code_run (FK_APP only)
+    uint32_t init_base;     ///< .init_array run address
+    uint32_t init_count;    ///< Number of 4-byte constructor pointers
+    uint32_t fini_base;     ///< .fini_array run address
+    uint32_t fini_count;    ///< Number of 4-byte destructor pointers
+    char     dep_names[kMaxAttachedLibs][24];
+};
+
+/// Single-copy shared library handle tracked in RAM while resident/cached.
+struct shlib_handle {
+    char             name[24];
+    uint16_t         machine;
+    uint16_t         refcount;       ///< Number of active running apps using this single copy
+    uint32_t         extent_off;     ///< Flash store offset
+    uint32_t         generation;     ///< Flash store generation
+    flash_obj_header hdr;
+    bool             in_use;
+};
+
+/// Active running app instance (owns dynamic SRAM globals/heap/stack & ASID space).
+struct app_instance {
+    char          name[24];
+    uint16_t      machine;
+    uint16_t      asid_slot;         ///< 0..kMaxActiveApps-1
+    uint32_t      extent_off;
+    flash_obj_header hdr;
+    void*         sram_globals;      ///< Dynamic SRAM block (freed on unload!)
+    void*         sram_heap;         ///< Dynamic SRAM/PSRAM heap
+    void*         sram_stack;        ///< Dynamic SRAM stack
+    shlib_handle* libs[kMaxAttachedLibs];
+    uint32_t      nlibs;
+    void*         tlb_space;         ///< Opaque tlb_space_t* managed by platform hooks
+    bool          active;
+    bool          cache_hit;         ///< True when launched directly from Flash cache
+};
+
+/// External runtime symbol resolver (firmware exports: printf, new/delete, tlb_vmalloc, ...).
+struct runtime_resolver {
+    bool (*find)(void* ctx, std::string_view name, uint32_t& out_addr) noexcept = nullptr;
+    void* ctx{nullptr};
+};
+
+/// Abstract SD/FAT32 file catalog provider for symbol-driven library discovery.
+struct file_catalog {
+    /// List filenames ending with `suffix` (e.g. "-arm.lib"), calling `cb` for each.
+    bool (*list_suffix)(void* ctx, const char* suffix,
+                        void (*cb)(const char* name, uint32_t size, void* u),
+                        void* u) noexcept = nullptr;
+    /// Open `name` into a caller-supplied loader::byte_source handle (and return file CRC32).
+    bool (*open)(void* ctx, const char* name, loader::byte_source*& out_src,
+                 uint32_t& out_size, uint32_t& out_crc, void*& out_token) noexcept = nullptr;
+    void (*close)(void* ctx, void* token) noexcept = nullptr;
+    void* ctx{nullptr};
+};
+
+/// Platform hooks for per-app tlb-smmu address space, CoW mapping, and veneer ASID page.
+struct tlb_loader_hooks {
+    void* (*space_create)(void* ctx, const char* app_name) noexcept = nullptr;
+    void  (*space_destroy)(void* ctx, void* space) noexcept = nullptr;
+    /// Map a single-copy FK_SHLIB CoW data template at fixed `share_va` in `space`.
+    bool  (*map_shlib_cow)(void* ctx, void* space, uint32_t share_va, uint32_t share_bytes,
+                           const uint8_t* flash_template) noexcept = nullptr;
+    /// Map the 4 KB per-ASID veneer table page at `asid_va_base` and write slot `k = addr`.
+    bool  (*write_asid_slot)(void* ctx, void* space, uint32_t asid_va_base,
+                             uint32_t slot_k, uint32_t target_addr) noexcept = nullptr;
+    /// Optional unwind registration for ARM .ARM.exidx.
+    void  (*register_exidx)(void* ctx, uint32_t code_base, uint32_t code_bytes,
+                            uint32_t exidx_base, uint32_t exidx_count) noexcept = nullptr;
+    void  (*unregister_exidx)(void* ctx, uint32_t code_base) noexcept = nullptr;
+    void* ctx{nullptr};
+};
+
+struct loader_stats {
+    uint32_t sym_lookups;
+    uint32_t sym_probes;
+    uint32_t weak_overrides;
+    uint32_t shlib_links;       ///< Cold Flash links of FK_SHLIB
+    uint32_t shlib_cache_hits;  ///< Warm reuse of existing single-copy FK_SHLIB
+    uint32_t app_links;         ///< Cold Flash links of FK_APP
+    uint32_t app_cache_hits;    ///< Warm reuse of cached FK_APP
+    uint32_t veneers_allocated; ///< Stable SRAM veneer slots in use
+    uint32_t veneers_mode_a;    ///< Currently in ~12 ns direct fast path
+    uint32_t veneers_mode_b;    ///< Currently in concurrent per-ASID mode
+};
+
+/// Inspectable state of one SRAM veneer slot (for diagnostics & unit tests).
+struct veneer_info {
+    char        name[64];
+    uint16_t    machine;
+    veneer_mode mode;
+    uint32_t    exec_addr;      ///< Address patched into FK_SHLIB Flash code/vtables
+    uint32_t    direct_target;  ///< Bound target when in Mode A
+    uint32_t    asid_va;        ///< 0x61B00000 + slot * 4
+    uint8_t     code[kVeneerStride];
+};
+
+/// Configuration for the Agy-ShLib loader instance.
+struct loader_config {
+    uint16_t         machine{kMachineArm};
+    uint32_t         share_va_base{0x61B01000u}; ///< Fixed VA window for FK_SHLIB globals
+    uint32_t         share_va_end{0x61F00000u};
+    uint32_t         asid_veneer_va{0x61B00000u};///< 4 KB per-ASID indirect table page
+    uint32_t         unresolved_trap_addr{0u};   ///< Target for unbound subset callbacks
+    uint8_t*         veneer_sram_buf{nullptr};   ///< Optional caller buffer (else mem_mgr SRAM)
+    uint32_t         veneer_run_base{0u};        ///< Optional runtime VA override (0 = ptr addr)
+    uint32_t         app_globals_run_base{0u};   ///< Optional fixed app globals VA (0 = dynamic ptr)
+    flash_store*     flash{nullptr};
+    file_catalog     catalog{};
+    runtime_resolver runtime{};
+    tlb_loader_hooks tlb{};
+};
+
+/**
+ * @brief Unified FNV-1a open-addressed symbol index with ELF strong/weak ODR rules.
+ */
+class sym_index {
+public:
+    enum class bind_t : uint8_t { global = 1, weak = 2, veneer = 3 };
+
+    sym_index() = default;
+    ~sym_index();
+
+    sym_index(const sym_index&) = delete;
+    sym_index& operator=(const sym_index&) = delete;
+
+    bool   init(uint32_t capacity_pow2) noexcept;
+    void   destroy() noexcept;
+
+    status insert(std::string_view name, uint32_t addr, bind_t bind,
+                  bool allow_override = false) noexcept;
+    bool   find(std::string_view name, uint32_t& out_addr, bind_t* out_bind = nullptr) const noexcept;
+
+    uint32_t count() const noexcept          { return count_; }
+    uint32_t lookups() const noexcept        { return lookups_; }
+    uint32_t probes() const noexcept         { return probes_; }
+    uint32_t weak_overrides() const noexcept { return weak_overrides_; }
+
+private:
+    struct slot_t {
+        uint32_t hash;
+        uint32_t addr;
+        uint32_t name_off;
+        uint16_t name_len;
+        uint8_t  bind;
+        uint8_t  used;
+    };
+
+    slot_t*  slots_{nullptr};
+    char*    names_{nullptr};
+    uint32_t cap_{0};
+    uint32_t name_cap_{0};
+    uint32_t name_used_{0};
+    uint32_t count_{0};
+    mutable uint32_t lookups_{0};
+    mutable uint32_t probes_{0};
+    uint32_t weak_overrides_{0};
+};
+
+/**
+ * @brief Main Agy-ShLib single-copy loader & multi-app lifecycle manager.
+ */
+class loader_engine {
+public:
+    bool init(const loader_config& cfg) noexcept;
+    void shutdown() noexcept;
+
+    /// Load (or reuse cached) single-copy shared library into Flash XIP ONCE.
+    status ensure_shlib(const char* lib_name, shlib_handle*& out) noexcept;
+
+    /// Load (or reuse cached) main app, attach single-copy libs, bind SRAM veneers.
+    status load_app(const char* app_name, app_instance*& out,
+                    uint32_t heap_bytes = 8192u, uint32_t stack_bytes = 8192u) noexcept;
+
+    /// Unload an active app: frees dynamic SRAM & ASID space, updates veneers,
+    /// keeps all FK_SHLIB copies intact in Flash for future apps!
+    void unload_app(app_instance* app) noexcept;
+
+    /// Look up any symbol exported by a Flash object (FK_SHLIB or FK_APP) in O(N_small)/hash.
+    bool find_obj_export(const flash_obj_header& hdr, uint32_t extent_off,
+                         std::string_view name, uint32_t& out_addr) const noexcept;
+
+    /// Inspect veneer slot `k` (0 .. stats().veneers_allocated - 1).
+    bool get_veneer_info(uint32_t k, veneer_info& out) const noexcept;
+
+    /// Read current single-copy shared-library handle by name (if loaded).
+    shlib_handle* find_shlib(const char* lib_name) noexcept;
+
+    loader_stats stats() const noexcept;
+
+private:
+    struct veneer_slot_t {
+        char        name[64];
+        uint32_t    hash;
+        uint16_t    machine;
+        veneer_mode mode;
+        uint32_t    direct_target;
+        uint32_t    app_targets[kMaxActiveApps];
+        bool        app_bound[kMaxActiveApps];
+        bool        in_use;
+    };
+
+    bool     get_or_alloc_veneer(std::string_view name, uint32_t& out_slot,
+                                 uint32_t& out_exec_addr) noexcept;
+    void     recompute_veneer(uint32_t k) noexcept;
+    bool     bind_app_veneers(app_instance& app) noexcept;
+    void     unbind_app_veneers(app_instance& app) noexcept;
+
+    status   link_single_object(const char* name, flash_kind kind,
+                                loader::byte_source& src, uint32_t file_size,
+                                uint32_t key_crc, shlib_handle* const* deps,
+                                uint32_t ndep, uint32_t data_run_override,
+                                uint8_t* data_stage_buf, uint32_t data_stage_cap,
+                                uint32_t& out_extent_off,
+                                flash_obj_header& out_hdr) noexcept;
+
+    loader_config cfg_{};
+    uint8_t*      veneer_mem_{nullptr};
+    bool          owns_veneer_mem_{false};
+    uint32_t      veneer_run_base_{0};
+    veneer_slot_t veneers_[kMaxVeneerSlots]{};
+    uint32_t      veneer_count_{0};
+
+    shlib_handle  shlibs_[32]{};
+    app_instance  apps_[kMaxActiveApps]{};
+
+    uint32_t      sym_lookups_{0};
+    uint32_t      sym_probes_{0};
+    uint32_t      weak_overrides_{0};
+    uint32_t      shlib_links_{0};
+    uint32_t      shlib_cache_hits_{0};
+    uint32_t      app_links_{0};
+    uint32_t      app_cache_hits_{0};
+};
+
+} // namespace agy::reloc

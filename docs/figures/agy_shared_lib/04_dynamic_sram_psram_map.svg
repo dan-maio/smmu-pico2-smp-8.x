@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 445" width="960" height="445">
+<rect width="960" height="445" fill="#FFFFFF"/>
+<defs>
+<marker id="arr_B45309" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#B45309"/></marker>
+<marker id="arr_2F6690" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2F6690"/></marker>
+<marker id="arr_6A4C93" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#6A4C93"/></marker>
+<marker id="arr_B03A3A" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#B03A3A"/></marker>
+<marker id="arr_7B8A99" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7B8A99"/></marker>
+<marker id="arr_12263A" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#12263A"/></marker>
+<marker id="arr_0E7C86" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0E7C86"/></marker>
+<marker id="arr_2E7D32" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2E7D32"/></marker>
+</defs>
+<text x="480.0" y="26.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14.0" text-anchor="middle" font-weight="bold" fill="#12263A">Unified Dynamic Memory Manager: Pico 2 SRAM Only vs. RP2350B + 8 MB PSRAM</text>
+<text x="480.0" y="44.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">One allocator API (mem_mgr) eliminates static SRAM partitions; runtime QMI probe automatically unlocks Tier 1 PSRAM</text>
+<rect x="20.0" y="64.0" width="445.0" height="360.0" rx="6" fill="#F6F9FB" stroke="#2F6690" stroke-width="1.5"/>
+<path d="M 26.0,64.0 H 459.0 Q 465.0,64.0 465.0,70.0 V 90.0 H 20.0 V 70.0 Q 20.0,64.0 26.0,64.0 Z" fill="#2F6690"/>
+<text x="242.5" y="80.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Base Board: Pico 2 (520 KB SRAM, No PSRAM)</text>
+<rect x="38.0" y="100.0" width="409.0" height="36.0" rx="5" fill="#F2F4F7" stroke="#7B8A99" stroke-width="1.4"/>
+<text x="242.0" y="121.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#12263A">Kernel .data/.bss + Boot Stack (~44 KB)</text>
+<rect x="38.0" y="144.0" width="409.0" height="46.0" rx="5" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
+<text x="242.0" y="170.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#12263A">Soft-TLB Tables: 48 × 2 KB L2 (96 KB) + Swap Bitmap (32 KB) → 32 MB VRAM</text>
+<rect x="38.0" y="198.0" width="409.0" height="132.0" rx="5" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="242.0" y="214.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#0E7C86">UNIFIED DYNAMIC SRAM ARENA (~340 KB, 4 KB page-granular)</text>
+<rect x="50.0" y="224.0" width="188.0" height="94.0" rx="4" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="144.0" y="252.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="bold" fill="#12263A">Bottom-Up: Dynamic App Pool</text>
+<text x="144.0" y="263.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• App heaps, stacks, C++ objects</text>
+<text x="144.0" y="273.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Adaptive SRAM Veneers</text>
+<text x="144.0" y="284.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Temp Linker Hash / FAT Cache</text>
+<text x="144.0" y="294.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">(grows on demand, 0 idle waste)</text>
+<rect x="250.0" y="224.0" width="185.0" height="94.0" rx="4" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="342.0" y="252.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="bold" fill="#12263A">Top-Down: Elastic TLB Frames</text>
+<text x="342.0" y="263.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Floor: 16 frames (64 KB)</text>
+<text x="342.0" y="273.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Idle max: up to ~80 frames!</text>
+<text x="342.0" y="284.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• tlb_frames_lend / return</text>
+<text x="342.0" y="294.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Cold spill → SD Raw Swap</text>
+<line x1="238.0" y1="263.0" x2="250.0" y2="263.0" stroke="#6A4C93" stroke-width="1.5" marker-end="url(#arr_6A4C93)"/>
+<line x1="250.0" y1="281.0" x2="238.0" y2="281.0" stroke="#0E7C86" stroke-width="1.5" marker-end="url(#arr_0E7C86)"/>
+<rect x="38.0" y="338.0" width="409.0" height="36.0" rx="5" fill="#F2F4F7" stroke="#7B8A99" stroke-width="1.4"/>
+<text x="242.0" y="359.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#12263A">Top Reserve (8 KB unused / optional Core-1 stack)</text>
+<rect x="38.0" y="384.0" width="409.0" height="28.0" rx="4" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
+<text x="242.0" y="401.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#B45309">Swap Tier: SPI0 microSD Partition 2 (~1.2 ms read / ~2.0 ms write per 4 KB)</text>
+<rect x="495.0" y="64.0" width="445.0" height="360.0" rx="6" fill="#F6F9FB" stroke="#2E7D32" stroke-width="1.5"/>
+<path d="M 501.0,64.0 H 934.0 Q 940.0,64.0 940.0,70.0 V 90.0 H 495.0 V 70.0 Q 495.0,64.0 501.0,64.0 Z" fill="#2E7D32"/>
+<text x="717.5" y="80.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Extended Board: RP2350B (520 KB SRAM + 8 MB QMI PSRAM)</text>
+<rect x="513.0" y="100.0" width="409.0" height="34.0" rx="5" fill="#F2F4F7" stroke="#7B8A99" stroke-width="1.4"/>
+<text x="717.0" y="120.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="bold" fill="#12263A">Tier 0 SRAM — Kernel .data/.bss + Stack (~44 KB)</text>
+<rect x="513.0" y="142.0" width="409.0" height="86.0" rx="5" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="717.0" y="171.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">Tier 0 SRAM — HUGE Unified Dynamic Arena (~468 KB!)</text>
+<text x="717.0" y="182.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">+128 KB reclaimed because L2 tables &amp; Swap Bitmap moved to PSRAM!</text>
+<text x="717.0" y="193.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Hot C++ objects, stacks, SRAM Veneers, Linker Hash Cache</text>
+<text x="717.0" y="204.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Elastic TLB Frames: up to ~100 hot 4 KB SRAM frames!</text>
+<rect x="513.0" y="238.0" width="409.0" height="174.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.5"/>
+<path d="M 519.0,238.0 H 916.0 Q 922.0,238.0 922.0,244.0 V 260.0 H 513.0 V 244.0 Q 513.0,238.0 519.0,238.0 Z" fill="#2E7D32"/>
+<text x="717.5" y="252.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.7" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Tier 1 External QMI PSRAM (8 MB @ 0x11000000 Cached / 0x15000000 DMA)</text>
+<rect x="525.0" y="266.0" width="385.0" height="30.0" rx="4" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.1"/>
+<text x="534.0" y="284.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="start" font-weight="bold" fill="#2F6690">0x11000000  512 KB</text>
+<text x="650.0" y="284.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="start" font-weight="normal" fill="#12263A">256 × 2 KB L2 Page Tables → 256 MB VRAM Window!</text>
+<rect x="525.0" y="301.0" width="385.0" height="30.0" rx="4" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.1"/>
+<text x="534.0" y="319.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="start" font-weight="bold" fill="#6A4C93">0x11080000  512 KB</text>
+<text x="650.0" y="319.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="start" font-weight="normal" fill="#12263A">Dynamic Spill Heap + Large Linker Workspace + 32 KB Bitmap</text>
+<rect x="525.0" y="336.0" width="385.0" height="30.0" rx="4" fill="#FDF3E3" stroke="#B45309" stroke-width="1.1"/>
+<text x="534.0" y="354.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="start" font-weight="bold" fill="#B45309">0x11100000  512 KB</text>
+<text x="650.0" y="354.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="start" font-weight="normal" fill="#12263A">Optional Direct-PSRAM Lib Data Windows (0-trap hot libs!)</text>
+<rect x="525.0" y="371.0" width="385.0" height="30.0" rx="4" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.1"/>
+<text x="534.0" y="389.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="start" font-weight="bold" fill="#0E7C86">0x11180000 ~6.5 MB</text>
+<text x="650.0" y="389.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="start" font-weight="normal" fill="#12263A">Tier-1 Fast Swap (~130 µs DMA) → spills to 1 GB SD Tier-2</text>
+</svg>

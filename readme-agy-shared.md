@@ -161,8 +161,8 @@ It writes the example modules and the test modules to the main folder of the car
 
 | Board | ISA | First start | After a restart | Main stack never used (of 12,288 B) |
 |---|---|---|---|---:|
-| Pico 2 | ARM | 52 passed, 0 failed | 53 passed, 0 failed | 5,644 B |
-| Pico 2 | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,056 B |
+| Pico 2 | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
+| Pico 2 | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,040 B |
 | WeAct RP2350B | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
 | WeAct RP2350B | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 4,960 B |
 

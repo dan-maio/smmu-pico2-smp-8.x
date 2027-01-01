@@ -26,7 +26,7 @@
 extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp, uint32_t lim);
 extern void arm_user_ret (void);
 extern void arm_user_drop (void);
-extern char arm_user_go[];
+extern char arm_user_isb[], arm_user_go[];
 extern char __arm_urt_start[], __arm_urt_limit[]; /* arm_sup.ld */
 int         arm_rt_gate (uint32_t pc);           /* arm_rt.c */
 uint32_t    arm_rt_rgn (uint32_t va, uint32_t* rlar); /* arm_rt.c */
@@ -605,7 +605,10 @@ arm_fault_handler (arm_exc_t* x)
       const uint32_t  pc  = frame[6] | 1u;
       const uint32_t* api = (const uint32_t*)&g_arm_api;
       unsigned        i   = 0u;
-      if (pc == ((uint32_t)(uintptr_t)arm_user_go | 1u)) /* its branch into the app */
+      /* Its branch into the app, or the isb before it (an interrupt came
+       * between the two: the return from it fetches without privilege). */
+      if (pc == ((uint32_t)(uintptr_t)arm_user_go | 1u)
+          || pc == ((uint32_t)(uintptr_t)arm_user_isb | 1u))
         {
           REG32 (SCB_CFSR) = 1u;
           frame[6]         = frame[4] & ~1u;

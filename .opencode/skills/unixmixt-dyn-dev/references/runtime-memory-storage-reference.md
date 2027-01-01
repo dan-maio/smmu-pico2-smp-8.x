@@ -35,7 +35,7 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`,
   - ARM roots: `rv_sup.bin` 6,140 B in 8 KB slot at `0x2007C000` (entry
     `0x2007C200`), `rv_sup_xip.bin` 38,320 B at `0x102F0000` (64 KB slot),
     mailbox 1 KB `0x2007F000`, stack top `0x20080000`.
-  - RISC-V roots: `arm_sup.bin` ~20 KB (20,212 B pico2 / 20,216 B WeAct) in
+  - RISC-V roots: `arm_sup.bin` ~20 KB (20,224 B pico2 / 20,228 B WeAct) in
     20 KB slot `0x2007A000`; mailbox `0x2007F000`; stack top `0x20080000`.
 - `pico2` ARM: µOS++ heap 32 KB + boot stack 8 KB in linker script;
   `__StackTop` `0x20078008`, spare 16,376 B to `0x2007C000`.

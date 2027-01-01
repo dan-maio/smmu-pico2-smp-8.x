@@ -105,7 +105,7 @@ sections; use their *as implemented* / *Implemented* notes.
   in JSON are validation-only and unused (`PICO2_NO_PSRAM=1`).
 - **Guest supervisors/mailbox:** `rv_sup.bin` 6,140 B at `0x2007C000` +
   `rv_sup_xip.bin` 38,320 B at `0x102F0000` (ARM roots); `arm_sup.bin`
-  ~20 KB (20,212 B `pico2` / 20,216 B WeAct) at `0x2007A000` (20 KB slot);
+  ~20 KB (20,224 B `pico2` / 20,228 B WeAct) at `0x2007A000` (20 KB slot);
   mailbox `0x2007F000` (1 KB), stack top `0x20080000`, ARM RAM ends
   `0x2007C000`, RISC-V RAM ends `0x2007A000`.
 - **Code only in flash:** no RAM loader, no code paging, no overlays; big

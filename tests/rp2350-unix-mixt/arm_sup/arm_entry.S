@@ -176,7 +176,9 @@ arm_task_trampoline:
  * supervisor faults the same way and is run privileged (the gate); it
  * returns through arm_user_drop, which drops the privilege again. Without
  * privilege the supervisor's own next instruction faults too: arm_user_go's
- * branch, which arm_fault_handler then makes (pc = r12). */
+ * branch, which arm_fault_handler then makes (pc = r12). An interrupt taken
+ * right after the msr returns to the isb without privilege: that one faults
+ * then, and is handled the same way. */
 .align 2
 .globl arm_user_enter
 .thumb_func
@@ -203,6 +205,8 @@ arm_user_nopriv:
     mrs  r3, control
     orr  r3, r3, #1         /* nPRIV */
     msr  control, r3
+.globl arm_user_isb
+arm_user_isb:
     isb
 .globl arm_user_go
 arm_user_go:

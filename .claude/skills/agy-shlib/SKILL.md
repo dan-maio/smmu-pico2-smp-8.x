@@ -132,8 +132,8 @@ already holds the same modules in its flash gives the restart number on the firs
 - The loader is the same in `cortex-m33-pico2-smp-8.x`: make each change in both
   projects, and test both.
 - A fault gets a PC test that fails before the fix and passes after it.
-- Ask before commit and before push. Push goes to `origin` (local); GitHub only
-  when the user names it.
+- Ask before commit and before push. "Push" means both `origin` (local) and
+  `github`, in the same step: never leave GitHub behind.
 - After a change, correct the four documents from the code and from the measured
   results, then rebuild only the PDFs whose `.md` or diagram changed:
 

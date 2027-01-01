@@ -260,10 +260,8 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 | RP2350-PiZero (8 MB PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,520 B |
 | Pico 2 (no PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
 | Pico 2 (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,456 B |
-| WeAct RP2350B (no PSRAM) | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,140 B |
-| WeAct RP2350B (no PSRAM) | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,408 B |
-
-The WeAct results are from before the four checks with `libcxx` were added.
+| WeAct RP2350B (no PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
+| WeAct RP2350B (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,520 B |
 
 The main stack is 12,288 bytes.
 

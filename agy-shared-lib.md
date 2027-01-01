@@ -543,7 +543,7 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 | **Pico 2 RISC-V (`agy-riscv`)** | **223.8 KB** Flash (`__flash_image_end = 0x10037F10`), **220 KB** SRAM arena (55 frames) |
 | **PC test suite (`make -C agy-shlib/tests test`)** | **409 passed, 0 failed** |
 | **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **30 passed, 0 failed** (SRAM only), **32 passed, 0 failed** (8 MB PSRAM) |
-| **Pico 2 and WeAct RP2350B board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | Pico 2: each **27 passed, 0 failed** on the first start and **28 passed, 0 failed** after a restart; main stack (12,288 B) never used: 7,892 B on ARM, at least 5,456 B on RISC-V. WeAct, before the four checks with `libcxx`: 23 and 24 passed, 0 failed |
+| **Pico 2 and WeAct RP2350B board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | Each **27 passed, 0 failed** on the first start and **28 passed, 0 failed** after a restart; main stack (12,288 B) never used: 7,892 B on ARM, at least 5,456 B on RISC-V |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

@@ -68,8 +68,7 @@ Sizes on 1 January 2027: Arm 189,876 B text, 248 KB arena (62 frames); RISC-V 22
 ## Board test
 
 The RISC-V test firmware is larger than 512 KB, so in that build the flash store
-starts at `0x100C0000`. The WeAct counts are older than the four `libcxx`
-checks: expect 27 / 0, then 28 / 0.
+starts at `0x100C0000`.
 
 
 `-DAGY_BOARD_TEST=ON` puts the modules in the firmware. At boot it writes them to
@@ -85,7 +84,7 @@ Run the first line, then the second, for each ISA. About half a minute each.
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
 | Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 27 / 0, then 28 / 0 | 27 / 0, then 28 / 0 |
-| WeAct | `weact` | `2e8a:000c` (the same probe) | 23 / 0, then 24 / 0 | 23 / 0, then 24 / 0 |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | 27 / 0, then 28 / 0 | 27 / 0, then 28 / 0 |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
 already holds the same modules in its flash gives the restart number on the first start too.)

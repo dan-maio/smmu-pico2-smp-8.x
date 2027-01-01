@@ -20,8 +20,7 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | PC (`g++`) | returns 0 |
 | QEMU, Arm, without PSRAM | 30 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 32 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm and RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
-| WeAct, Arm and RISC-V | before the four checks with `libcxx` were added: 23 and 24 passed, 0 failed |
+| RP2350-PiZero, Pico 2 and WeAct, Arm and RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 

@@ -89,6 +89,14 @@ Pico 2, the flashing (1 to 3 minutes) and the last 150 s included. Build both
 ISAs before the first flash. Arm and then RISC-V, in that order, needed no power
 cycle on either board: the image in the flash sets the mode.
 
+**After the agy tests on the PiZero** the first run of this OS can fail one check,
+`flash: the store is consistent`: both firmwares use the same part of the flash.
+The run writes the store again, and the next one passes (2027-01-01). Any other
+failed check is a real one: read `g_first_fail` and `g_last_fail`.
+
+**Host tests of the two projects: one after the other.** At the same time two
+`shm_cpp` tests failed in one of them, and alone they passed (2027-01-01).
+
 Test only the tree the user means (the one just worked on): no other repo in the same queue without asking. The two probes can run at once. Never open the serial ports unless the user
 says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
 

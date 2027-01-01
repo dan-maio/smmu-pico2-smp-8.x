@@ -18,7 +18,7 @@ build (Section 2).
 |---|---|---|
 | `micro-os-plus-iii` | `smp-development-8.1`, `3bb1a342` | 0001–0009 |
 | `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `734dcbe3` | 0001–0002 |
-| `micro-os-plus-iii-riscv` | `smp-development-8.1`, `a94c1336` | 0001–0002 |
+| `micro-os-plus-iii-riscv` | `smp-development-8.1`, `b3df38b3` | 0001–0002 |
 | `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301b` (no 8.1 branch) | none |
 
 The patches and their commits in µOS++:
@@ -39,12 +39,23 @@ The patches and their commits in µOS++:
 | RISC-V port 0001 (apps in U-mode) | `d8ee086` |
 | RISC-V port 0002 (frames off an M-mode thread's stack) | `a94c133` |
 
+The RISC-V port's `b3df38b` came after them, and was never a patch here:
+`hrclock` reads the platform timer. Before it, `hrclock.now ()` on core 1 could
+go back by almost one tick, in RISC-V mode.
+
 The sources of before (the older pins with the last six patches applied) and
-those of now differ only in documents of the kernel. The six images (PiZero,
+those of the commits in the table above, without `b3df38b`, differ only in
+documents of the kernel. The six images (PiZero,
 Pico 2 and WeAct, ARM and RISC-V), built with fresh clones, are byte for byte
 those of before, so the board results hold for them. On 1 January 2027, with the
 same images: PiZero ARM 471/0/1, RISC-V 469/0/4; Pico 2 ARM 219/0, RISC-V
 219/0.
+
+With `b3df38b`, 1 January 2027: the three RISC-V images build, host tests 44/0,
+PiZero RISC-V 469/0/4, Pico 2 RISC-V 219/0. These runs also have a fix in
+`arm_sup` (a guest in user mode that an interrupt could end as it started;
+`docs/TLB-SMMU-MIXT.md`). Not run again: the WeAct, and the ARM images, which
+use neither the RISC-V port nor `arm_sup`.
 
 µOS++'s own tests passed with the last six changes: 580 under QEMU, and ten
 boards (section 13.9 of the suite's `HOWTO.md`).

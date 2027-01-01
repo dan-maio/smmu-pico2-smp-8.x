@@ -3,7 +3,9 @@
  *                 single-copy shared libraries (.lib) on ARM & RISC-V.
  *
  * Dissolves C++ COMDAT groups (--force-group-allocation) and merges sections
- * into <= 12 sections for agy::reloc.
+ * cleanly for agy::reloc, preserving both ARM EHABI (.ARM.extab / .ARM.exidx)
+ * and RISC-V DWARF (.eh_frame / .gcc_except_table) unwind tables for full C++
+ * exceptions & RTTI across single-copy shared libraries.
  */
 SECTIONS {
     .text : {
@@ -13,12 +15,16 @@ SECTIONS {
     .rodata : {
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
+        *(.gcc_except_table .gcc_except_table.*)
     }
     .ARM.extab : {
         *(.ARM.extab .ARM.extab.*)
     }
     .ARM.exidx : {
         *(.ARM.exidx .ARM.exidx.*)
+    }
+    .eh_frame : {
+        KEEP(*(.eh_frame))
     }
     .init_array : {
         KEEP(*(SORT(.init_array.*)))
@@ -38,7 +44,6 @@ SECTIONS {
         *(COMMON)
     }
     /DISCARD/ : {
-        *(.eh_frame)
         *(.comment)
     }
 }

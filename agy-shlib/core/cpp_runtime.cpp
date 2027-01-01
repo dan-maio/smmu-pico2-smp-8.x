@@ -7,16 +7,240 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 #if defined(AGY_HW_BUILD)
+#include <cmsis-plus/rtos/os.h>
 #include <tlb_smmu/posix.h>
+#include <tlb_smmu/tlb_smmu.h>
+#include <tlb_smmu/uos_smp.h>
+#include <unwind.h>
 #endif
+
+// ============================================================================
+// Hardware C++ Exception Unwinding (Per-Thread EH Globals + Dynamic Allocator)
+// ============================================================================
+#if defined(AGY_HW_BUILD)
+
+namespace {
+
+#if defined(__arm__)
+struct agy_cxa_header_t {
+    int                   reference_count;
+    void*                 type;
+    void*                 destructor;
+    void*                 unexpected_handler;
+    void*                 terminate_handler;
+    void*                 next_exception;
+    int                   handler_count;
+    void*                 next_propagating;
+    int                   propagation_count;
+    _Unwind_Control_Block unwind_header;
+};
+static_assert(sizeof(agy_cxa_header_t) == 128u, "ARM EHABI __cxa_refcounted_exception size mismatch");
+#else
+struct agy_cxa_header_t {
+    alignas(16) unsigned char raw[96];
+};
+static_assert(sizeof(agy_cxa_header_t) == 96u, "RV32 Itanium __cxa_refcounted_exception size mismatch");
+#endif
+
+// Per-µOS++-thread __cxa_eh_globals table so Core 0 & Core 1 threads can throw concurrently!
+constexpr uint32_t kMaxEhThreads = 24u;
+struct eh_thread_slot {
+    void*    th;
+    uint32_t globals[4]; // { caughtExceptions, uncaughtExceptions }
+};
+eh_thread_slot     s_eh_slots[kMaxEhThreads]{};
+uint32_t           s_eh_fallback[4]{};
+os::rtos::mutex    s_eh_slot_mtx{"eh-slots"};
+
+void eh_release_thread_slot(void* th) noexcept {
+    if (!th) return;
+    s_eh_slot_mtx.lock();
+    for (auto& sl : s_eh_slots) {
+        if (sl.th == th) {
+            sl.th = nullptr;
+            std::memset(sl.globals, 0, sizeof(sl.globals));
+            break;
+        }
+    }
+    s_eh_slot_mtx.unlock();
+}
+
+void* eh_get_thread_globals() noexcept {
+    void* cur = &os::rtos::this_thread::thread();
+    for (auto& sl : s_eh_slots) {
+        if (sl.th == cur) return sl.globals;
+    }
+    s_eh_slot_mtx.lock();
+    for (auto& sl : s_eh_slots) {
+        if (sl.th == cur) {
+            s_eh_slot_mtx.unlock();
+            return sl.globals;
+        }
+    }
+    for (auto& sl : s_eh_slots) {
+        if (!sl.th) {
+            sl.th = cur;
+            std::memset(sl.globals, 0, sizeof(sl.globals));
+            s_eh_slot_mtx.unlock();
+            return sl.globals;
+        }
+    }
+    s_eh_slot_mtx.unlock();
+    return s_eh_fallback;
+}
+
+[[noreturn]] void agy_terminate_handler() {
+    std::printf("[agy-rt] FATAL: uncaught C++ exception (std::terminate)\n");
+    for (;;) {}
+}
+
+} // namespace
+
+namespace __cxxabiv1 {
+void (*__terminate_handler)() = agy_terminate_handler;
+}
+
+extern "C" void* __cxa_get_globals(void) {
+    return eh_get_thread_globals();
+}
+
+extern "C" void* __cxa_get_globals_fast(void) {
+    return eh_get_thread_globals();
+}
+
+extern "C" void* __cxa_allocate_exception(size_t thrown_size) {
+    void* p = agy::global_mem().alloc(sizeof(agy_cxa_header_t) + thrown_size, 16u, agy::mem_tier::any);
+    if (!p) agy_terminate_handler();
+    std::memset(p, 0, sizeof(agy_cxa_header_t));
+    return static_cast<uint8_t*>(p) + sizeof(agy_cxa_header_t);
+}
+
+extern "C" void __cxa_free_exception(void* obj) {
+    if (!obj) return;
+    agy::global_mem().free(static_cast<uint8_t*>(obj) - sizeof(agy_cxa_header_t));
+}
+
+#if defined(__riscv)
+extern "C" {
+extern const char __eh_frame_start[];
+void  __register_frame_info(const void* begin, void* ob);
+void* __deregister_frame_info(const void* begin);
+struct dwarf_eh_bases;
+const void* __real__Unwind_Find_FDE(void* pc, dwarf_eh_bases* bases);
+}
+
+namespace {
+constexpr uint32_t       kMaxEhFrames = 32u;
+os::rtos::mutex_recursive s_fde_mtx{"eh-fde"};
+struct eh_frame_slot {
+    const void* begin;
+    uint32_t    ob[8]; // libgcc struct object (24 B)
+    bool        used;
+};
+eh_frame_slot s_eh_frames[kMaxEhFrames]{};
+uint32_t      s_fw_eh_ob[8]{};
+} // namespace
+
+extern "C" const void* __wrap__Unwind_Find_FDE(void* pc, dwarf_eh_bases* bases) {
+    s_fde_mtx.lock();
+    const void* f = __real__Unwind_Find_FDE(pc, bases);
+    s_fde_mtx.unlock();
+    return f;
+}
+
+extern "C" void agy_rt_register_frame_info(const void* begin, void* ob) {
+    s_fde_mtx.lock();
+    __register_frame_info(begin, ob);
+    s_fde_mtx.unlock();
+}
+
+extern "C" void* agy_rt_deregister_frame_info(const void* begin) {
+    s_fde_mtx.lock();
+    void* r = __deregister_frame_info(begin);
+    s_fde_mtx.unlock();
+    return r;
+}
+#endif // __riscv
+
+#if defined(__arm__)
+extern "C" {
+void __aeabi_memcpy(void*, const void*, size_t);
+void __aeabi_memcpy4(void*, const void*, size_t);
+void __aeabi_memcpy8(void*, const void*, size_t);
+void __aeabi_memmove(void*, const void*, size_t);
+void __aeabi_memmove4(void*, const void*, size_t);
+void __aeabi_memmove8(void*, const void*, size_t);
+void __aeabi_memset(void*, size_t, int);
+void __aeabi_memset4(void*, size_t, int);
+void __aeabi_memset8(void*, size_t, int);
+void __aeabi_memclr(void*, size_t);
+void __aeabi_memclr4(void*, size_t);
+void __aeabi_memclr8(void*, size_t);
+}
+#endif
+
+// Pull full C++ exception & RTTI symbols from libsupc++ / libgcc once into firmware!
+#if defined(__arm__)
+#define AGY_CXX_ISA_THROW(X) X(__cxa_end_cleanup)
+#define AGY_CXX_ISA_PR(X)    X(__aeabi_unwind_cpp_pr0) X(__aeabi_unwind_cpp_pr1) X(__aeabi_unwind_cpp_pr2)
+#define AGY_CXX_ISA_RTTI(X)  X(_ZNKSt9type_infoeqERKS_)
+#define AGY_LIBGCC_ISA_SYMS(X)                                                 \
+    X(__aeabi_d2f) X(__aeabi_f2d)                                              \
+    X(__aeabi_dadd) X(__aeabi_dsub) X(__aeabi_dmul) X(__aeabi_ddiv)            \
+    X(__aeabi_i2d) X(__aeabi_ui2d) X(__aeabi_i2f) X(__aeabi_ui2f)              \
+    X(__aeabi_fadd) X(__aeabi_fsub) X(__aeabi_fmul) X(__aeabi_fdiv)            \
+    X(__aeabi_dcmplt) X(__aeabi_dcmpgt) X(__aeabi_dcmple) X(__aeabi_dcmpge)    \
+    X(__aeabi_fcmplt) X(__aeabi_fcmpgt) X(__aeabi_fcmple) X(__aeabi_fcmpge)
+#else
+#define AGY_CXX_ISA_THROW(X)
+#define AGY_CXX_ISA_PR(X)
+#define AGY_CXX_ISA_RTTI(X)
+#define AGY_LIBGCC_ISA_SYMS(X)                                                 \
+    X(__extendsfdf2) X(__truncdfsf2)                                           \
+    X(__adddf3) X(__subdf3) X(__muldf3) X(__divdf3)                            \
+    X(__addsf3) X(__subsf3) X(__mulsf3) X(__divsf3)                            \
+    X(__floatsidf) X(__floatunsidf) X(__floatsisf) X(__floatunsisf)            \
+    X(__gtsf2) X(__ltsf2) X(__gesf2) X(__lesf2)                                \
+    X(__gtdf2) X(__ltdf2) X(__gedf2) X(__ledf2)
+#endif
+
+#define AGY_CXX_ABI_SYMS(X)                                                    \
+    X(__cxa_allocate_exception) X(__cxa_free_exception) X(__cxa_throw)         \
+    X(__cxa_rethrow) X(__cxa_begin_catch) X(__cxa_end_catch)                   \
+    AGY_CXX_ISA_THROW(X) X(__cxa_get_exception_ptr)                            \
+    X(__cxa_current_exception_type) X(__cxa_call_unexpected)                   \
+    X(__cxa_bad_cast) X(__cxa_bad_typeid) X(_ZSt9terminatev)                   \
+    X(__cxa_get_globals) X(__cxa_get_globals_fast)                             \
+    X(__gxx_personality_v0) AGY_CXX_ISA_PR(X) X(_Unwind_Resume)                \
+    X(__dynamic_cast) AGY_CXX_ISA_RTTI(X)                                      \
+    X(_ZTVN10__cxxabiv117__class_type_infoE)                                   \
+    X(_ZTVN10__cxxabiv120__si_class_type_infoE)                                \
+    X(_ZTVN10__cxxabiv121__vmi_class_type_infoE)                               \
+    X(_ZTVN10__cxxabiv119__pointer_type_infoE)                                 \
+    X(_ZTIa) X(_ZTIb) X(_ZTIc) X(_ZTIh) X(_ZTIs) X(_ZTIt) X(_ZTIi)             \
+    X(_ZTIj) X(_ZTIl) X(_ZTIm) X(_ZTIx) X(_ZTIy) X(_ZTIf) X(_ZTId)             \
+    X(_ZTIPKc) X(_ZTIPc) X(_ZTIPKv) X(_ZTIPv)                                  \
+    X(_ZTISt9exception) X(_ZTVSt9exception) X(_ZNKSt9exception4whatEv)         \
+    X(_ZNSt9exceptionD0Ev) X(_ZNSt9exceptionD1Ev) X(_ZNSt9exceptionD2Ev)       \
+    X(_ZTISt9bad_alloc) X(_ZTVSt9bad_alloc) X(_ZNKSt9bad_alloc4whatEv)         \
+    X(_ZNSt9bad_allocD0Ev) X(_ZNSt9bad_allocD1Ev) X(_ZNSt9bad_allocD2Ev)       \
+    X(_ZTISt8bad_cast) X(_ZTISt10bad_typeid)
+
+#define AGY_CXX_DECL(s) extern "C" const char agy_abi_##s __asm__(#s);
+AGY_CXX_ABI_SYMS(AGY_CXX_DECL)
+AGY_LIBGCC_ISA_SYMS(AGY_CXX_DECL)
+#undef AGY_CXX_DECL
+
+#endif // AGY_HW_BUILD
 
 namespace agy {
 
 namespace {
 
-// ---- Exported wrappers resolved directly by ET_REL apps & single-copy libs ----
+// ---- Exported C/C++ memory & standard helpers ------------------------------
 extern "C" void* agy_rt_malloc(size_t n) {
     return global_mem().alloc(n ? n : 8u, 8u, mem_tier::any);
 }
@@ -33,7 +257,6 @@ extern "C" void* agy_rt_calloc(size_t cnt, size_t sz) {
 }
 
 extern "C" void* agy_rt_new(size_t n) {
-    // Large allocations (>= 8 KB) can route to VRAM when HW build is active.
 #if defined(AGY_HW_BUILD)
     if (n >= 8192u) {
         if (void* vp = tlb_vmalloc(n)) return vp;
@@ -68,23 +291,39 @@ extern "C" void agy_rt_unresolved_trap() {
     for (;;) {}
 }
 
-extern "C" int agy_rt_cxa_atexit(void (*)(void*), void*, void*) {
-    return 0;
-}
+extern "C" int agy_rt_cxa_atexit(void (*)(void*), void*, void*) { return 0; }
+extern "C" int agy_rt_aeabi_atexit(void*, void (*)(void*), void*) { return 0; }
 
-extern "C" int agy_rt_aeabi_atexit(void*, void (*)(void*), void*) {
-    return 0;
-}
+#if defined(AGY_HW_BUILD)
+os::rtos::mutex s_guard_mtx{"cxa-guard"};
+#endif
 
 extern "C" int agy_rt_guard_acquire(uint64_t* g) {
+#if defined(AGY_HW_BUILD)
+    if (*reinterpret_cast<volatile uint8_t*>(g) != 0u) return 0;
+    s_guard_mtx.lock();
+    if (*reinterpret_cast<volatile uint8_t*>(g) != 0u) {
+        s_guard_mtx.unlock();
+        return 0;
+    }
+    return 1;
+#else
     return (*reinterpret_cast<volatile uint8_t*>(g) == 0u) ? 1 : 0;
+#endif
 }
 
 extern "C" void agy_rt_guard_release(uint64_t* g) {
     *reinterpret_cast<volatile uint8_t*>(g) = 1u;
+#if defined(AGY_HW_BUILD)
+    s_guard_mtx.unlock();
+#endif
 }
 
-extern "C" void agy_rt_guard_abort(uint64_t*) {}
+extern "C" void agy_rt_guard_abort(uint64_t*) {
+#if defined(AGY_HW_BUILD)
+    s_guard_mtx.unlock();
+#endif
+}
 
 extern "C" int agy_rt_printf(const char* fmt, ...) {
     va_list ap;
@@ -94,9 +333,7 @@ extern "C" int agy_rt_printf(const char* fmt, ...) {
     return r;
 }
 
-extern "C" int agy_rt_puts(const char* s) {
-    return std::puts(s);
-}
+extern "C" int agy_rt_puts(const char* s) { return std::puts(s); }
 
 extern "C" int agy_rt_snprintf(char* buf, size_t cap, const char* fmt, ...) {
     va_list ap;
@@ -111,16 +348,155 @@ extern "C" float agy_rt_cosf(float x)  { return std::cos(x); }
 extern "C" float agy_rt_sqrtf(float x) { return std::sqrt(x); }
 extern "C" float agy_rt_logf(float x)  { return std::log(x); }
 
-extern "C" void* agy_rt_memcpy(void* d, const void* s, size_t n)  { return std::memcpy(d, s, n); }
-extern "C" void* agy_rt_memmove(void* d, const void* s, size_t n) { return std::memmove(d, s, n); }
-extern "C" void* agy_rt_memset(void* d, int c, size_t n)          { return std::memset(d, c, n); }
-extern "C" int   agy_rt_memcmp(const void* a, const void* b, size_t n) { return std::memcmp(a, b, n); }
-extern "C" size_t agy_rt_strlen(const char* s)                    { return std::strlen(s); }
-extern "C" int   agy_rt_strcmp(const char* a, const char* b)      { return std::strcmp(a, b); }
+extern "C" void* agy_rt_memcpy(void* d, const void* s, size_t n)      { return std::memcpy(d, s, n); }
+extern "C" void* agy_rt_memmove(void* d, const void* s, size_t n)     { return std::memmove(d, s, n); }
+extern "C" void* agy_rt_memset(void* d, int c, size_t n)              { return std::memset(d, c, n); }
+extern "C" int   agy_rt_memcmp(const void* a, const void* b, size_t n){ return std::memcmp(a, b, n); }
+extern "C" size_t agy_rt_strlen(const char* s)                        { return std::strlen(s); }
+extern "C" int   agy_rt_strcmp(const char* a, const char* b)          { return std::strcmp(a, b); }
 
-#if !defined(AGY_HW_BUILD)
-extern "C" void* agy_host_vmalloc(size_t n) { return std::calloc(1, n ? n : 1); }
-extern "C" void  agy_host_vfree(void* p)    { std::free(p); }
+// ---- Exported µOS++ IIIe SMP Threading & Sync C ABI ------------------------
+#if defined(AGY_HW_BUILD)
+
+struct agy_thread_box {
+    alignas(8) uint8_t thread_storage[sizeof(os::rtos::thread)];
+    void*              stack_buf;
+    void* (*fn)(void*);
+    void*              arg;
+    tlb_space_t*       space;
+    os::rtos::thread*  th;
+};
+
+static void* agy_thread_trampoline(void* raw) {
+    auto* box = static_cast<agy_thread_box*>(raw);
+    auto* self = &os::rtos::this_thread::thread();
+    if (box->space) {
+        tlb_uos_bind_thread(self, box->space);
+        tlb_activate(box->space);
+    }
+    void* res = box->fn(box->arg);
+    if (box->space) {
+        tlb_activate(tlb_global_space());
+        tlb_uos_unbind_thread(self);
+    }
+    eh_release_thread_slot(self);
+    return res;
+}
+
+extern "C" void* agy_mutex_create(const char* name) {
+    void* mem = global_mem().alloc(sizeof(os::rtos::mutex), alignof(os::rtos::mutex), mem_tier::sram_only);
+    if (!mem) return nullptr;
+    return new (mem) os::rtos::mutex(name ? name : "agy-mtx");
+}
+extern "C" void agy_mutex_destroy(void* p) {
+    if (!p) return;
+    static_cast<os::rtos::mutex*>(p)->~mutex();
+    global_mem().free(p);
+}
+extern "C" int agy_mutex_lock(void* p) {
+    return p ? static_cast<int>(static_cast<os::rtos::mutex*>(p)->lock()) : -1;
+}
+extern "C" int agy_mutex_try_lock(void* p) {
+    return p ? static_cast<int>(static_cast<os::rtos::mutex*>(p)->try_lock()) : -1;
+}
+extern "C" int agy_mutex_unlock(void* p) {
+    return p ? static_cast<int>(static_cast<os::rtos::mutex*>(p)->unlock()) : -1;
+}
+
+extern "C" void* agy_cond_create(const char* name) {
+    void* mem = global_mem().alloc(sizeof(os::rtos::condition_variable),
+                                   alignof(os::rtos::condition_variable), mem_tier::sram_only);
+    if (!mem) return nullptr;
+    return new (mem) os::rtos::condition_variable(name ? name : "agy-cv");
+}
+extern "C" void agy_cond_destroy(void* p) {
+    if (!p) return;
+    static_cast<os::rtos::condition_variable*>(p)->~condition_variable();
+    global_mem().free(p);
+}
+extern "C" int agy_cond_wait(void* cv, void* mtx) {
+    if (!cv || !mtx) return -1;
+    return static_cast<int>(
+        static_cast<os::rtos::condition_variable*>(cv)->wait(*static_cast<os::rtos::mutex*>(mtx)));
+}
+extern "C" int agy_cond_signal(void* cv) {
+    return cv ? static_cast<int>(static_cast<os::rtos::condition_variable*>(cv)->signal()) : -1;
+}
+extern "C" int agy_cond_broadcast(void* cv) {
+    return cv ? static_cast<int>(static_cast<os::rtos::condition_variable*>(cv)->broadcast()) : -1;
+}
+
+extern "C" void* agy_sem_create(const char* name, int32_t init_v, int32_t max_v) {
+    void* mem = global_mem().alloc(sizeof(os::rtos::semaphore_counting),
+                                   alignof(os::rtos::semaphore_counting), mem_tier::sram_only);
+    if (!mem) return nullptr;
+    return new (mem) os::rtos::semaphore_counting(
+        name ? name : "agy-sem",
+        static_cast<os::rtos::semaphore::count_t>(max_v > 0 ? max_v : 1),
+        static_cast<os::rtos::semaphore::count_t>(init_v >= 0 ? init_v : 0));
+}
+extern "C" void agy_sem_destroy(void* p) {
+    if (!p) return;
+    static_cast<os::rtos::semaphore_counting*>(p)->~semaphore_counting();
+    global_mem().free(p);
+}
+extern "C" int agy_sem_post(void* p) {
+    return p ? static_cast<int>(static_cast<os::rtos::semaphore_counting*>(p)->post()) : -1;
+}
+extern "C" int agy_sem_wait(void* p) {
+    return p ? static_cast<int>(static_cast<os::rtos::semaphore_counting*>(p)->wait()) : -1;
+}
+extern "C" int agy_sem_try_wait(void* p) {
+    return p ? static_cast<int>(static_cast<os::rtos::semaphore_counting*>(p)->try_wait()) : -1;
+}
+
+extern "C" void* agy_thread_create(const char* name, void* (*fn)(void*), void* arg,
+                                   uint32_t stack_bytes) {
+    if (!fn) return nullptr;
+    if (stack_bytes < 4096u) stack_bytes = 4096u;
+    auto* box = static_cast<agy_thread_box*>(
+        global_mem().alloc(sizeof(agy_thread_box), alignof(agy_thread_box), mem_tier::sram_only));
+    if (!box) return nullptr;
+    void* stk = global_mem().alloc(stack_bytes, 8u, mem_tier::sram_only);
+    if (!stk) {
+        global_mem().free(box);
+        return nullptr;
+    }
+    box->stack_buf = stk;
+    box->fn        = fn;
+    box->arg       = arg;
+    box->space     = tlb_current_space();
+
+    os::rtos::thread::attributes attr{};
+    attr.th_stack_address    = stk;
+    attr.th_stack_size_bytes = stack_bytes;
+    box->th = new (box->thread_storage) os::rtos::thread(
+        name ? name : "agy-thr", agy_thread_trampoline, box, attr);
+    return box;
+}
+
+extern "C" int agy_thread_join(void* handle, void** out_ret) {
+    if (!handle) return -1;
+    auto* box = static_cast<agy_thread_box*>(handle);
+    void* ret = nullptr;
+    const int rc = static_cast<int>(box->th->join(&ret));
+    if (out_ret) *out_ret = ret;
+    box->th->~thread();
+    global_mem().free(box->stack_buf);
+    global_mem().free(box);
+    return rc;
+}
+
+extern "C" void     agy_thread_yield()       { os::rtos::this_thread::yield(); }
+extern "C" void     agy_sleep_ms(uint32_t ms){ os::rtos::sysclock.sleep_for(ms); }
+extern "C" uint32_t agy_ticks_ms()           { return static_cast<uint32_t>(os::rtos::sysclock.now()); }
+extern "C" uint32_t agy_core_id()            { return *reinterpret_cast<const volatile uint32_t*>(0xD0000000u); }
+
+#else
+// Host-build placeholders for test_agy_loader (resolves ARM & RISC-V ET_REL imports).
+extern "C" void*    agy_host_vmalloc(size_t n) { return std::calloc(1, n ? n : 1); }
+extern "C" void     agy_host_vfree(void* p)    { std::free(p); }
+extern "C" void     agy_host_stub()            {}
 #endif
 
 struct export_ent {
@@ -161,16 +537,138 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("sqrtf",                agy_rt_sqrtf),
     AGY_EXP("logf",                 agy_rt_logf),
 #if defined(AGY_HW_BUILD)
+    // tlb-smmu extended VRAM
     AGY_EXP("tlb_vmalloc",          tlb_vmalloc),
     AGY_EXP("tlb_vmalloc_global",   tlb_vmalloc_global),
     AGY_EXP("tlb_vfree",            tlb_vfree),
     AGY_EXP("tlb_mmap",             tlb_mmap),
     AGY_EXP("tlb_munmap",           tlb_munmap),
     AGY_EXP("tlb_madvise",          tlb_madvise),
+    // µOS++ IIIe SMP RTOS C ABI
+    AGY_EXP("agy_mutex_create",     agy_mutex_create),
+    AGY_EXP("agy_mutex_destroy",    agy_mutex_destroy),
+    AGY_EXP("agy_mutex_lock",       agy_mutex_lock),
+    AGY_EXP("agy_mutex_try_lock",   agy_mutex_try_lock),
+    AGY_EXP("agy_mutex_unlock",     agy_mutex_unlock),
+    AGY_EXP("agy_cond_create",      agy_cond_create),
+    AGY_EXP("agy_cond_destroy",     agy_cond_destroy),
+    AGY_EXP("agy_cond_wait",        agy_cond_wait),
+    AGY_EXP("agy_cond_signal",      agy_cond_signal),
+    AGY_EXP("agy_cond_broadcast",   agy_cond_broadcast),
+    AGY_EXP("agy_sem_create",       agy_sem_create),
+    AGY_EXP("agy_sem_destroy",      agy_sem_destroy),
+    AGY_EXP("agy_sem_post",         agy_sem_post),
+    AGY_EXP("agy_sem_wait",         agy_sem_wait),
+    AGY_EXP("agy_sem_try_wait",     agy_sem_try_wait),
+    AGY_EXP("agy_thread_create",    agy_thread_create),
+    AGY_EXP("agy_thread_join",      agy_thread_join),
+    AGY_EXP("agy_thread_yield",     agy_thread_yield),
+    AGY_EXP("agy_sleep_ms",         agy_sleep_ms),
+    AGY_EXP("agy_ticks_ms",         agy_ticks_ms),
+    AGY_EXP("agy_core_id",          agy_core_id),
+    // Full C++ Exceptions, RTTI, and libgcc float/double helpers
+#define AGY_CXX_EXP(s) { #s, reinterpret_cast<uintptr_t>(&agy_abi_##s) },
+    AGY_CXX_ABI_SYMS(AGY_CXX_EXP)
+    AGY_LIBGCC_ISA_SYMS(AGY_CXX_EXP)
+#undef AGY_CXX_EXP
+#if defined(__arm__)
+    AGY_EXP("__aeabi_memcpy",       __aeabi_memcpy),
+    AGY_EXP("__aeabi_memcpy4",      __aeabi_memcpy4),
+    AGY_EXP("__aeabi_memcpy8",      __aeabi_memcpy8),
+    AGY_EXP("__aeabi_memmove",      __aeabi_memmove),
+    AGY_EXP("__aeabi_memmove4",     __aeabi_memmove4),
+    AGY_EXP("__aeabi_memmove8",     __aeabi_memmove8),
+    AGY_EXP("__aeabi_memset",       __aeabi_memset),
+    AGY_EXP("__aeabi_memset4",      __aeabi_memset4),
+    AGY_EXP("__aeabi_memset8",      __aeabi_memset8),
+    AGY_EXP("__aeabi_memclr",       __aeabi_memclr),
+    AGY_EXP("__aeabi_memclr4",      __aeabi_memclr4),
+    AGY_EXP("__aeabi_memclr8",      __aeabi_memclr8),
+#endif
+#if defined(__riscv)
+    AGY_EXP("__register_frame_info",   agy_rt_register_frame_info),
+    AGY_EXP("__deregister_frame_info", agy_rt_deregister_frame_info),
+#endif
 #else
     AGY_EXP("tlb_vmalloc",          agy_host_vmalloc),
     AGY_EXP("tlb_vmalloc_global",   agy_host_vmalloc),
     AGY_EXP("tlb_vfree",            agy_host_vfree),
+    AGY_EXP("agy_mutex_create",     agy_host_stub),
+    AGY_EXP("agy_mutex_destroy",    agy_host_stub),
+    AGY_EXP("agy_mutex_lock",       agy_host_stub),
+    AGY_EXP("agy_mutex_try_lock",   agy_host_stub),
+    AGY_EXP("agy_mutex_unlock",     agy_host_stub),
+    AGY_EXP("agy_cond_create",      agy_host_stub),
+    AGY_EXP("agy_cond_destroy",     agy_host_stub),
+    AGY_EXP("agy_cond_wait",        agy_host_stub),
+    AGY_EXP("agy_cond_signal",      agy_host_stub),
+    AGY_EXP("agy_cond_broadcast",   agy_host_stub),
+    AGY_EXP("agy_sem_create",       agy_host_stub),
+    AGY_EXP("agy_sem_destroy",      agy_host_stub),
+    AGY_EXP("agy_sem_post",         agy_host_stub),
+    AGY_EXP("agy_sem_wait",         agy_host_stub),
+    AGY_EXP("agy_sem_try_wait",     agy_host_stub),
+    AGY_EXP("agy_thread_create",    agy_host_stub),
+    AGY_EXP("agy_thread_join",      agy_host_stub),
+    AGY_EXP("agy_thread_yield",     agy_host_stub),
+    AGY_EXP("agy_sleep_ms",         agy_host_stub),
+    AGY_EXP("agy_ticks_ms",         agy_host_stub),
+    AGY_EXP("agy_core_id",          agy_host_stub),
+    // C++ exception & RTTI host test stubs
+    AGY_EXP("__cxa_allocate_exception", agy_host_stub),
+    AGY_EXP("__cxa_free_exception",     agy_host_stub),
+    AGY_EXP("__cxa_throw",              agy_host_stub),
+    AGY_EXP("__cxa_rethrow",            agy_host_stub),
+    AGY_EXP("__cxa_begin_catch",        agy_host_stub),
+    AGY_EXP("__cxa_end_catch",          agy_host_stub),
+    AGY_EXP("__cxa_end_cleanup",        agy_host_stub),
+    AGY_EXP("__cxa_get_exception_ptr",  agy_host_stub),
+    AGY_EXP("__cxa_current_exception_type", agy_host_stub),
+    AGY_EXP("__cxa_call_unexpected",    agy_host_stub),
+    AGY_EXP("__cxa_bad_cast",           agy_host_stub),
+    AGY_EXP("__cxa_bad_typeid",         agy_host_stub),
+    AGY_EXP("_ZSt9terminatev",          agy_host_stub),
+    AGY_EXP("__cxa_get_globals",        agy_host_stub),
+    AGY_EXP("__cxa_get_globals_fast",   agy_host_stub),
+    AGY_EXP("__gxx_personality_v0",     agy_host_stub),
+    AGY_EXP("__aeabi_unwind_cpp_pr0",   agy_host_stub),
+    AGY_EXP("__aeabi_unwind_cpp_pr1",   agy_host_stub),
+    AGY_EXP("__aeabi_unwind_cpp_pr2",   agy_host_stub),
+    AGY_EXP("_Unwind_Resume",           agy_host_stub),
+    AGY_EXP("__dynamic_cast",           agy_host_stub),
+    AGY_EXP("_ZNKSt9type_infoeqERKS_",  agy_host_stub),
+    AGY_EXP("_ZTVN10__cxxabiv117__class_type_infoE",   agy_host_stub),
+    AGY_EXP("_ZTVN10__cxxabiv120__si_class_type_infoE",agy_host_stub),
+    AGY_EXP("_ZTVN10__cxxabiv121__vmi_class_type_infoE",agy_host_stub),
+    AGY_EXP("_ZTVN10__cxxabiv119__pointer_type_infoE", agy_host_stub),
+    AGY_EXP("_ZTISt9exception",         agy_host_stub),
+    AGY_EXP("_ZTVSt9exception",         agy_host_stub),
+    AGY_EXP("_ZNKSt9exception4whatEv",  agy_host_stub),
+    AGY_EXP("_ZNSt9exceptionD0Ev",      agy_host_stub),
+    AGY_EXP("_ZNSt9exceptionD1Ev",      agy_host_stub),
+    AGY_EXP("_ZNSt9exceptionD2Ev",      agy_host_stub),
+    AGY_EXP("_ZTISt9bad_alloc",         agy_host_stub),
+    AGY_EXP("_ZTVSt9bad_alloc",         agy_host_stub),
+    AGY_EXP("_ZNKSt9bad_alloc4whatEv",  agy_host_stub),
+    AGY_EXP("_ZNSt9bad_allocD0Ev",      agy_host_stub),
+    AGY_EXP("_ZNSt9bad_allocD1Ev",      agy_host_stub),
+    AGY_EXP("_ZNSt9bad_allocD2Ev",      agy_host_stub),
+    AGY_EXP("_ZTISt8bad_cast",          agy_host_stub),
+    AGY_EXP("_ZTISt10bad_typeid",       agy_host_stub),
+    AGY_EXP("__aeabi_memcpy",           agy_host_stub),
+    AGY_EXP("__aeabi_memcpy4",          agy_host_stub),
+    AGY_EXP("__aeabi_memcpy8",          agy_host_stub),
+    AGY_EXP("__aeabi_memmove",          agy_host_stub),
+    AGY_EXP("__aeabi_memmove4",         agy_host_stub),
+    AGY_EXP("__aeabi_memmove8",         agy_host_stub),
+    AGY_EXP("__aeabi_memset",           agy_host_stub),
+    AGY_EXP("__aeabi_memset4",          agy_host_stub),
+    AGY_EXP("__aeabi_memset8",          agy_host_stub),
+    AGY_EXP("__aeabi_memclr",           agy_host_stub),
+    AGY_EXP("__aeabi_memclr4",          agy_host_stub),
+    AGY_EXP("__aeabi_memclr8",          agy_host_stub),
+    AGY_EXP("__register_frame_info",    agy_host_stub),
+    AGY_EXP("__deregister_frame_info",  agy_host_stub),
 #endif
 };
 
@@ -192,6 +690,56 @@ void run_array(uint32_t base, uint32_t count, bool reverse) noexcept {
 
 } // namespace
 
+void init_cpp_runtime() noexcept {
+#if defined(AGY_HW_BUILD) && defined(__riscv)
+    __register_frame_info(__eh_frame_start, s_fw_eh_ob);
+    (void)_Unwind_Backtrace([](_Unwind_Context*, void*) { return _URC_END_OF_STACK; }, nullptr);
+#endif
+}
+
+void register_eh_frame(void*, const void* eh_begin) noexcept {
+#if defined(AGY_HW_BUILD) && defined(__riscv)
+    if (!eh_begin) return;
+    s_fde_mtx.lock();
+    for (auto& sl : s_eh_frames) {
+        if (sl.used && sl.begin == eh_begin) {
+            s_fde_mtx.unlock();
+            return;
+        }
+    }
+    for (auto& sl : s_eh_frames) {
+        if (!sl.used) {
+            sl.used  = true;
+            sl.begin = eh_begin;
+            std::memset(sl.ob, 0, sizeof(sl.ob));
+            __register_frame_info(eh_begin, sl.ob);
+            break;
+        }
+    }
+    s_fde_mtx.unlock();
+#else
+    (void)eh_begin;
+#endif
+}
+
+void unregister_eh_frame(void*, const void* eh_begin) noexcept {
+#if defined(AGY_HW_BUILD) && defined(__riscv)
+    if (!eh_begin) return;
+    s_fde_mtx.lock();
+    for (auto& sl : s_eh_frames) {
+        if (sl.used && sl.begin == eh_begin) {
+            (void)__deregister_frame_info(eh_begin);
+            sl.used  = false;
+            sl.begin = nullptr;
+            break;
+        }
+    }
+    s_fde_mtx.unlock();
+#else
+    (void)eh_begin;
+#endif
+}
+
 bool runtime_symbol_find(void*, std::string_view name, uint32_t& out_addr) noexcept {
     for (const auto& e : kRuntimeExports) {
         if (name == e.name) {
@@ -207,7 +755,7 @@ uint32_t unresolved_trap_addr() noexcept {
 }
 
 int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexcept {
-    // 1. Run attached shared libraries' .init_array first (dependency order).
+    // 1. Run attached shared libraries' .init_array first (topological dependency order).
     for (uint32_t i = 0u; i < app.nlibs; ++i) {
         if (app.libs[i]) {
             run_array(app.libs[i]->hdr.init_base, app.libs[i]->hdr.init_count, false);

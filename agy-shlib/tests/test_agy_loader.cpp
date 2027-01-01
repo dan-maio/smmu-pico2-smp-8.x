@@ -186,8 +186,10 @@ struct sim_tlb_space {
 };
 
 struct sim_tlb_env {
-    uint16_t next_asid{1};
-    uint32_t spaces_alive{0};
+    uint16_t                        next_asid{1};
+    uint32_t                        spaces_alive{0};
+    std::map<uint32_t, uint32_t>    exidx_regs;    // code_base -> exidx_count
+    std::map<const void*, uint32_t> eh_frame_regs; // eh_begin -> count
 
     agy::reloc::tlb_loader_hooks hooks() noexcept {
         return agy::reloc::tlb_loader_hooks{
@@ -215,8 +217,22 @@ struct sim_tlb_env {
                 sp->asid_slots[k] = tgt;
                 return true;
             },
-            nullptr,
-            nullptr,
+            [](void* c, uint32_t code_base, uint32_t, uint32_t, uint32_t cnt) noexcept {
+                auto* e = static_cast<sim_tlb_env*>(c);
+                e->exidx_regs[code_base] = cnt;
+            },
+            [](void* c, uint32_t code_base) noexcept {
+                auto* e = static_cast<sim_tlb_env*>(c);
+                e->exidx_regs.erase(code_base);
+            },
+            [](void* c, const void* eh_begin) noexcept {
+                auto* e = static_cast<sim_tlb_env*>(c);
+                e->eh_frame_regs[eh_begin] += 1u;
+            },
+            [](void* c, const void* eh_begin) noexcept {
+                auto* e = static_cast<sim_tlb_env*>(c);
+                e->eh_frame_regs.erase(eh_begin);
+            },
             this,
         };
     }
@@ -609,6 +625,190 @@ void test_real_et_rel(const char* label, uint16_t machine, const std::string& di
                 sd.total_cache_hits, sd.total_cache_hits + sd.total_cache_misses);
 }
 
+// ============================================================================
+// Test 7: Complex C++20 Multi-Lib (libcompute -> libbroker) + Templates +
+//         Exceptions + RTTI + uOS++ SMP Threads/Mutex/CondVar/Sem ET_REL!
+// ============================================================================
+void test_complex_cpp_multilib(const char* label, uint16_t machine,
+                               const std::string& dir, const char* suf) {
+    std::printf("[Test 7 - %s] Real ET_REL C++20 Multi-Lib (libcompute -> libbroker) + "
+                "Templates + Exceptions + RTTI + uOS++ RTOS\n", label);
+
+    sim_nor_flash nor(1024 * 1024);
+    agy::flash_store fstore;
+    CHECK(fstore.init(nor.ops(), 1024 * 1024, 0xA6700002u), "complex test flash init");
+
+    sim_sd_catalog sd;
+    const std::string brk_name  = std::string("libbroker-") + suf + ".lib";
+    const std::string cmp_name  = std::string("libcompute-") + suf + ".lib";
+    const std::string app1_name = std::string("app_mt_cpp-") + suf + ".elf";
+    const std::string app2_name = std::string("app_mt_cpp2-") + suf + ".elf";
+
+    CHECK(sd.add_disk_file(brk_name,  dir + "/" + brk_name),  "load libbroker ET_REL");
+    CHECK(sd.add_disk_file(cmp_name,  dir + "/" + cmp_name),  "load libcompute ET_REL");
+    CHECK(sd.add_disk_file(app1_name, dir + "/" + app1_name), "load app_mt_cpp ET_REL");
+    CHECK(sd.add_disk_file(app2_name, dir + "/" + app2_name), "load app_mt_cpp2 ET_REL");
+
+    sim_tlb_env tlb_env;
+    alignas(16) uint8_t veneer_sram[agy::reloc::kMaxVeneerSlots * agy::reloc::kVeneerStride]{};
+    constexpr uint32_t kVeneerRunBase = 0x20008000u;
+    constexpr uint32_t kTrapAddr      = 0x10001234u;
+    const uint32_t     trap_exec      = (machine == agy::reloc::kMachineArm) ? (kTrapAddr | 1u) : kTrapAddr;
+
+    auto rt_find = [](void* c, std::string_view nm, uint32_t& out) noexcept -> bool {
+        const uint16_t m = *static_cast<const uint16_t*>(c);
+        static const char* kSyms[] = {
+            "printf", "puts", "snprintf", "tlb_vmalloc", "tlb_vfree",
+            "malloc", "free", "calloc", "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp",
+            "_Znwj", "_Znaj", "_ZdlPv", "_ZdaPv", "_ZdlPvj", "_ZdaPvj",
+            "__cxa_pure_virtual", "__cxa_deleted_virtual", "__cxa_atexit", "__aeabi_atexit",
+            "__cxa_guard_acquire", "__cxa_guard_release", "__cxa_guard_abort",
+            // C++ exceptions & RTTI (libsupc++ / libgcc)
+            "__cxa_allocate_exception", "__cxa_free_exception", "__cxa_throw", "__cxa_rethrow",
+            "__cxa_begin_catch", "__cxa_end_catch", "__cxa_end_cleanup",
+            "__cxa_get_exception_ptr", "__cxa_current_exception_type", "__cxa_call_unexpected",
+            "__cxa_bad_cast", "__cxa_bad_typeid", "_ZSt9terminatev",
+            "__cxa_get_globals", "__cxa_get_globals_fast",
+            "__gxx_personality_v0", "__aeabi_unwind_cpp_pr0", "__aeabi_unwind_cpp_pr1",
+            "__aeabi_unwind_cpp_pr2", "_Unwind_Resume", "__dynamic_cast",
+            "_ZNKSt9type_infoeqERKS_",
+            "_ZTVN10__cxxabiv117__class_type_infoE", "_ZTVN10__cxxabiv120__si_class_type_infoE",
+            "_ZTVN10__cxxabiv121__vmi_class_type_infoE", "_ZTVN10__cxxabiv119__pointer_type_infoE",
+            "_ZTISt9exception", "_ZTVSt9exception", "_ZNKSt9exception4whatEv",
+            "_ZNSt9exceptionD0Ev", "_ZNSt9exceptionD1Ev", "_ZNSt9exceptionD2Ev",
+            "_ZTISt9bad_alloc", "_ZTVSt9bad_alloc", "_ZTISt8bad_cast", "_ZTISt10bad_typeid",
+            // uOS++ IIIe SMP RTOS C ABI
+            "agy_mutex_create", "agy_mutex_destroy", "agy_mutex_lock", "agy_mutex_try_lock", "agy_mutex_unlock",
+            "agy_cond_create", "agy_cond_destroy", "agy_cond_wait", "agy_cond_signal", "agy_cond_broadcast",
+            "agy_sem_create", "agy_sem_destroy", "agy_sem_post", "agy_sem_wait", "agy_sem_try_wait",
+            "agy_thread_create", "agy_thread_join", "agy_thread_yield",
+            "agy_sleep_ms", "agy_ticks_ms", "agy_core_id",
+            // Compiler float/double/EABI helpers
+            "__aeabi_f2d", "__aeabi_d2f", "__aeabi_dadd", "__aeabi_dsub", "__aeabi_dmul", "__aeabi_ddiv",
+            "__aeabi_ui2d", "__aeabi_i2d", "__aeabi_i2f", "__aeabi_ui2f", "__aeabi_fadd", "__aeabi_fmul",
+            "__aeabi_fsub", "__aeabi_fdiv", "__aeabi_fcmplt", "__aeabi_fcmpgt", "__aeabi_fcmple", "__aeabi_fcmpge",
+            "__aeabi_dcmplt", "__aeabi_dcmpgt", "__aeabi_dcmple", "__aeabi_dcmpge",
+            "__aeabi_memcpy", "__aeabi_memcpy4", "__aeabi_memcpy8",
+            "__aeabi_memmove", "__aeabi_memmove4", "__aeabi_memmove8",
+            "__aeabi_memset", "__aeabi_memset4", "__aeabi_memset8",
+            "__aeabi_memclr", "__aeabi_memclr4", "__aeabi_memclr8",
+            "__extendsfdf2", "__truncdfsf2", "__adddf3", "__subdf3", "__muldf3", "__divdf3",
+            "__floatunsidf", "__floatsidf", "__floatsisf", "__floatunsisf",
+            "__addsf3", "__subsf3", "__mulsf3", "__divsf3",
+            "__gtsf2", "__ltsf2", "__gesf2", "__lesf2", "__gtdf2", "__ltdf2", "__gedf2", "__ledf2",
+        };
+        for (uint32_t i = 0; i < sizeof(kSyms) / sizeof(kSyms[0]); ++i) {
+            if (nm == kSyms[i]) {
+                const uint32_t base = 0x10002000u + i * 0x20u;
+                const bool is_data = (nm.rfind("_ZTV", 0) == 0 || nm.rfind("_ZTI", 0) == 0);
+                out = (m == agy::reloc::kMachineArm && !is_data) ? (base | 1u) : base;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    agy::reloc::loader_config cfg{};
+    cfg.machine              = machine;
+    cfg.share_va_base        = 0x61B01000u;
+    cfg.share_va_end         = 0x61F00000u;
+    cfg.asid_veneer_va       = 0x61B00000u;
+    cfg.unresolved_trap_addr = trap_exec;
+    cfg.veneer_sram_buf      = veneer_sram;
+    cfg.veneer_run_base      = kVeneerRunBase;
+    cfg.app_globals_run_base = 0x20010000u;
+    cfg.flash                = &fstore;
+    cfg.catalog              = sd.ops();
+    cfg.runtime              = agy::reloc::runtime_resolver{rt_find, &machine};
+    cfg.tlb                  = tlb_env.hooks();
+
+    agy::reloc::loader_engine eng;
+    CHECK(eng.init(cfg), "complex loader init");
+
+    // 1. Load app_mt_cpp -> transitively discovers libcompute AND libbroker (topological order!)
+    agy::reloc::app_instance* a1 = nullptr;
+    const auto st1 = eng.load_app(app1_name.c_str(), a1, 8192u, 8192u);
+    CHECK(st1 == agy::reloc::status::ok && a1 != nullptr, "app_mt_cpp loads cleanly");
+    CHECK(a1->nlibs == 2u, "app_mt_cpp attached BOTH single-copy libs (libbroker + libcompute)");
+    CHECK(std::string(a1->libs[0]->name) == brk_name && std::string(a1->libs[1]->name) == cmp_name,
+          "topological dependency order: libbroker BEFORE libcompute!");
+    CHECK(eng.stats().shlib_links == 2u && fstore.stats().shlib_count == 2u,
+          "each shared library linked exactly ONCE in Flash XIP");
+
+    bool saw_validate_veneer = false;
+    bool saw_broker_internal_veneer = false;
+    for (uint32_t k = 0u; k < eng.stats().veneers_allocated; ++k) {
+        agy::reloc::veneer_info vi{};
+        eng.get_veneer_info(k, vi);
+        std::string s(vi.name);
+        if (s.find("app_validate_job") != std::string::npos) saw_validate_veneer = true;
+        if (s.find("RangeError") != std::string::npos || s.find("BoundedQueue") != std::string::npos) {
+            saw_broker_internal_veneer = true;
+        }
+    }
+    CHECK(saw_validate_veneer, "libbroker -> app_validate_job bound through Adaptive SRAM Veneer");
+    CHECK(!saw_broker_internal_veneer,
+          "libcompute -> libbroker templates & RTTI bound directly in Flash XIP (0 veneers!)");
+
+    // Verify C++ exception unwind tables registered for BOTH libs AND app!
+    if (machine == agy::reloc::kMachineArm) {
+        CHECK(a1->libs[0]->hdr.exidx_count > 0u && a1->libs[1]->hdr.exidx_count > 0u &&
+              a1->hdr.exidx_count > 0u,
+              "ARM .ARM.exidx tables present in libbroker, libcompute, and app_mt_cpp");
+        CHECK(tlb_env.exidx_regs.size() == 3u,
+              "all 3 ARM .ARM.exidx tables registered with __gnu_Unwind_Find_exidx");
+    } else {
+        CHECK(a1->libs[0]->hdr.eh_frame_bytes > 4u && a1->libs[1]->hdr.eh_frame_bytes > 4u &&
+              a1->hdr.eh_frame_bytes > 4u,
+              "RISC-V DWARF .eh_frame tables preserved in libbroker, libcompute, and app_mt_cpp");
+        CHECK(tlb_env.eh_frame_regs.size() == 3u,
+              "all 3 RISC-V .eh_frame tables registered with __register_frame_info");
+        const auto& h = a1->libs[0]->hdr;
+        const uint8_t* ep = fstore.xip_ptr(a1->libs[0]->extent_off + h.code_off + h.eh_frame_off);
+        const uint32_t term = agy::reloc::rd32_le(ep + h.eh_frame_bytes - 4u);
+        CHECK(term == 0u, "RISC-V .eh_frame ends with exact 0x00000000 DWARF terminator in Flash!");
+    }
+
+    // 2. Concurrently load app_mt_cpp2 -> shares EXACT SAME Flash copies of libbroker & libcompute!
+    agy::reloc::app_instance* a2 = nullptr;
+    const auto st2 = eng.load_app(app2_name.c_str(), a2, 8192u, 8192u);
+    CHECK(st2 == agy::reloc::status::ok && a2 != nullptr, "app_mt_cpp2 loads concurrently");
+    CHECK(a2->libs[0] == a1->libs[0] && a2->libs[1] == a1->libs[1],
+          "app_mt_cpp2 shares EXACT SAME single Flash copies of libbroker & libcompute!");
+    CHECK(a2->libs[0]->refcount == 2u && a2->libs[1]->refcount == 2u, "both libs refcount == 2");
+    CHECK(eng.stats().shlib_links == 2u, "0 duplicate shared-lib Flash links!");
+    CHECK(eng.stats().veneers_mode_b >= 1u,
+          "app_validate_job veneer auto-upgraded to Mode B (per-ASID) for concurrent apps!");
+
+    // 3. Unload app_mt_cpp while app_mt_cpp2 stays running -> libs stay registered!
+    eng.unload_app(a1);
+    if (machine == agy::reloc::kMachineArm) {
+        CHECK(tlb_env.exidx_regs.size() == 3u,
+              "shared libs' .ARM.exidx stay registered while app_mt_cpp2 is still active!");
+    } else {
+        CHECK(tlb_env.eh_frame_regs.size() == 3u,
+              "shared libs' .eh_frame stay registered while app_mt_cpp2 is still active!");
+    }
+    CHECK(eng.stats().veneers_mode_b == 0u,
+          "veneers auto-collapsed back to Mode A (~12 ns) for remaining app_mt_cpp2");
+
+    // 4. Unload app_mt_cpp2 -> all unwind registrations & TLB spaces cleaned up!
+    eng.unload_app(a2);
+    CHECK(tlb_env.spaces_alive == 0u, "all TLB spaces freed");
+    CHECK(tlb_env.exidx_regs.empty() && tlb_env.eh_frame_regs.empty(),
+          "all ARM .ARM.exidx & RISC-V .eh_frame registrations cleanly unregistered at refcount 0");
+
+    eng.shutdown();
+    std::printf("  -> %s complex C++20 stats: shlib_links=%u app_links=%u veneers=%u (modeA=%u) "
+                "sym_lookups=%u avg_probes=%.2f\n",
+                label, eng.stats().shlib_links, eng.stats().app_links,
+                eng.stats().veneers_allocated, eng.stats().veneers_mode_a,
+                eng.stats().sym_lookups,
+                eng.stats().sym_lookups
+                    ? (double(eng.stats().sym_probes) / double(eng.stats().sym_lookups))
+                    : 0.0);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -625,6 +825,8 @@ int main(int argc, char** argv) {
     const std::string mod_dir = (argc > 1) ? argv[1] : "build_mods";
     test_real_et_rel("ARM Cortex-M33",  agy::reloc::kMachineArm,   mod_dir, "arm");
     test_real_et_rel("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
+    test_complex_cpp_multilib("ARM Cortex-M33",  agy::reloc::kMachineArm,   mod_dir, "arm");
+    test_complex_cpp_multilib("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
 
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);

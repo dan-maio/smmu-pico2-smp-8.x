@@ -77,6 +77,8 @@ struct flash_obj_header {
     uint32_t code_run;      ///< Permanent Flash XIP run address of code
     uint32_t exidx_off;     ///< Offset of sorted .ARM.exidx from code_run (or 0)
     uint32_t exidx_count;   ///< Number of 8-byte .ARM.exidx entries
+    uint32_t eh_frame_off;  ///< Offset of zero-terminated .eh_frame from code_run (RISC-V)
+    uint32_t eh_frame_bytes;///< Byte length of .eh_frame including 4-byte terminator
     uint32_t export_off;    ///< Byte offset of export blob from extent start
     uint32_t export_count;  ///< Number of flash_export_rec entries
     uint32_t export_bytes;  ///< Total byte length of export blob
@@ -156,6 +158,9 @@ struct tlb_loader_hooks {
     void  (*register_exidx)(void* ctx, uint32_t code_base, uint32_t code_bytes,
                             uint32_t exidx_base, uint32_t exidx_count) noexcept = nullptr;
     void  (*unregister_exidx)(void* ctx, uint32_t code_base) noexcept = nullptr;
+    /// Optional DWARF .eh_frame registration for RISC-V C++ exceptions.
+    void  (*register_eh_frame)(void* ctx, const void* eh_begin) noexcept = nullptr;
+    void  (*unregister_eh_frame)(void* ctx, const void* eh_begin) noexcept = nullptr;
     void* ctx{nullptr};
 };
 
@@ -174,7 +179,7 @@ struct loader_stats {
 
 /// Inspectable state of one SRAM veneer slot (for diagnostics & unit tests).
 struct veneer_info {
-    char        name[64];
+    char        name[128];
     uint16_t    machine;
     veneer_mode mode;
     uint32_t    exec_addr;      ///< Address patched into FK_SHLIB Flash code/vtables
@@ -278,7 +283,7 @@ public:
 
 private:
     struct veneer_slot_t {
-        char        name[64];
+        char        name[128];
         uint32_t    hash;
         uint16_t    machine;
         veneer_mode mode;
@@ -293,6 +298,10 @@ private:
     void     recompute_veneer(uint32_t k) noexcept;
     bool     bind_app_veneers(app_instance& app) noexcept;
     void     unbind_app_veneers(app_instance& app) noexcept;
+    status   ensure_shlib_impl(const char* lib_name, shlib_handle*& out,
+                               const char* const* loading, uint32_t depth) noexcept;
+    status   attach_shlib_with_deps(shlib_handle* sh, shlib_handle** attached,
+                                    uint32_t& nattached, uint32_t depth) noexcept;
 
     status   link_single_object(const char* name, flash_kind kind,
                                 loader::byte_source& src, uint32_t file_size,

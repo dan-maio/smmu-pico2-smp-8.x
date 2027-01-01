@@ -143,6 +143,9 @@ add_executable (${FW_NAME}
   "${PROJECT_SOURCE_DIR}/loader/agy_reloc.cpp"
   "${REPO_ROOT}/tests/rp2350-unix-lite/fat32.cpp"
 )
+if (NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  target_sources (${FW_NAME} PRIVATE "${SCL_DIR}/src/port/unwind-find-exidx.c")
+endif ()
 
 set_target_properties (${FW_NAME} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${FW_LD}")
 
@@ -185,6 +188,25 @@ target_link_options (${FW_NAME} PRIVATE
 
 target_link_libraries (${FW_NAME} PRIVATE tlb-smmu::tlb-smmu agy-board m)
 
+# Link full libsupc++.a (newlib-nano's stub lacks unwind tables) for C++ exceptions & RTTI in ET_REL!
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  execute_process (
+    COMMAND "${CMAKE_CXX_COMPILER}" -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+            -print-file-name=libsupc++.a
+    OUTPUT_VARIABLE AGY_LIBSUPCXX OUTPUT_STRIP_TRAILING_WHITESPACE)
+  target_link_libraries (${FW_NAME} PRIVATE "${AGY_LIBSUPCXX}")
+  target_link_options   (${FW_NAME} PRIVATE "LINKER:--wrap=_Unwind_Find_FDE")
+else ()
+  execute_process (
+    COMMAND "${CMAKE_CXX_COMPILER}" -mcpu=cortex-m33 -mthumb -mfloat-abi=hard
+            -mfpu=fpv5-sp-d16 -print-file-name=libsupc++.a
+    OUTPUT_VARIABLE AGY_LIBSUPCXX OUTPUT_STRIP_TRAILING_WHITESPACE)
+  target_link_libraries (${FW_NAME} PRIVATE "${AGY_LIBSUPCXX}")
+endif ()
+if (NOT EXISTS "${AGY_LIBSUPCXX}")
+  message (FATAL_ERROR "Full libsupc++.a not found (${AGY_LIBSUPCXX})")
+endif ()
+
 add_custom_command (TARGET ${FW_NAME} POST_BUILD
   COMMAND "${CMAKE_SIZE}" "$<TARGET_FILE:${FW_NAME}>"
   VERBATIM)
@@ -198,10 +220,13 @@ if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   set (MOD_ARCH -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
                 -mcmodel=medany -mno-relax -msmall-data-limit=0
                 -fno-asynchronous-unwind-tables -fno-unwind-tables)
+  set (MOD_ARCH_EH -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+                   -mcmodel=medany -mno-relax -msmall-data-limit=0)
   set (MOD_STRIP_ATTR -R .riscv.attributes)
 else ()
   set (MOD_SUF "arm")
   set (MOD_ARCH -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls)
+  set (MOD_ARCH_EH ${MOD_ARCH})
   set (MOD_STRIP_ATTR -R .ARM.attributes)
 endif ()
 
@@ -209,6 +234,11 @@ set (MOD_COMMON ${MOD_ARCH} -Os -ffreestanding -nostdlib -fno-pic
                 -Wall -Wextra -r -Wl,--force-group-allocation
                 -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
 set (MOD_CXX_FLAGS -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics)
+
+set (MOD_COMMON_EH ${MOD_ARCH_EH} -Os -ffreestanding -nostdlib -fno-pic
+                   -Wall -Wextra -r -Wl,--force-group-allocation
+                   -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
+set (MOD_CXX_EH_FLAGS -std=gnu++20 -fexceptions -frtti)
 
 set (LIBDSP_OUT "${SD_OUT}/libdsp-${MOD_SUF}.lib")
 add_custom_command (
@@ -244,6 +274,49 @@ foreach (_app IN ITEMS app_alpha app_beta app_gamma)
     COMMENT "Building ET_REL main app ${_app}-${MOD_SUF}.elf"
     VERBATIM)
   list (APPEND SD_MODULES "${_out}")
+endforeach ()
+
+# ---- Complex C++20 Multi-Library Modules (-fexceptions -frtti + µOS++ SMP) --
+foreach (_lib IN ITEMS libbroker libcompute)
+  set (_lout "${SD_OUT}/${_lib}-${MOD_SUF}.lib")
+  add_custom_command (
+    OUTPUT "${_lout}"
+    COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS}
+            "${PROJECT_SOURCE_DIR}/examples/${_lib}.cpp" -o "${_lout}.full"
+    COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR}
+            "${_lout}.full" "${_lout}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${_lout}.full"
+    DEPENDS "${PROJECT_SOURCE_DIR}/examples/${_lib}.cpp"
+            "${PROJECT_SOURCE_DIR}/examples/broker_iface.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/compute_iface.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/agy_rtos.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
+            "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+    COMMENT "Building C++20 exception/template shared library ${_lib}-${MOD_SUF}.lib"
+    VERBATIM)
+  list (APPEND SD_MODULES "${_lout}")
+endforeach ()
+
+foreach (_app IN ITEMS app_mt_cpp app_mt_cpp2)
+  set (_aout "${SD_OUT}/${_app}-${MOD_SUF}.elf")
+  add_custom_command (
+    OUTPUT "${_aout}"
+    COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS}
+            -x c++ "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
+            "${PROJECT_SOURCE_DIR}/examples/${_app}.cpp" -o "${_aout}.full"
+    COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR}
+            "${_aout}.full" "${_aout}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${_aout}.full"
+    DEPENDS "${PROJECT_SOURCE_DIR}/examples/${_app}.cpp"
+            "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
+            "${PROJECT_SOURCE_DIR}/examples/broker_iface.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/compute_iface.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/agy_rtos.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
+            "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+    COMMENT "Building C++20 multithreaded exception app ${_app}-${MOD_SUF}.elf"
+    VERBATIM)
+  list (APPEND SD_MODULES "${_aout}")
 endforeach ()
 
 add_custom_target (agy-sd-modules ALL DEPENDS ${SD_MODULES})

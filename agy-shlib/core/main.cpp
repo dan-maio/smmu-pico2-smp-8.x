@@ -16,6 +16,9 @@
 #include <tlb_smmu/posix.h>
 #include <tlb_smmu/uos_smp.h>
 #include "fat32.h"
+#if defined(__arm__)
+#include "scl/unwind-exidx.h"
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -239,6 +242,16 @@ bool tlb_write_asid_slot_cb(void*, void* vsp, uint32_t asid_va_base,
     return tlb_write(sp, asid_va_base + slot_k * 4u, &target_addr, 4u) == TLB_OK;
 }
 
+#if defined(__arm__)
+void arm_register_exidx_cb(void*, uint32_t code_base, uint32_t code_bytes,
+                           uint32_t exidx_base, uint32_t exidx_count) noexcept {
+    dl_exidx_register(code_base, code_bytes, exidx_base, static_cast<int>(exidx_count));
+}
+void arm_unregister_exidx_cb(void*, uint32_t code_base) noexcept {
+    dl_exidx_unregister(code_base);
+}
+#endif
+
 // ---- Run one app from SD card in its own tlb-smmu ASID ---------------------
 int launch_app_by_name(const char* app_name) noexcept {
     agy::reloc::app_instance* app = nullptr;
@@ -358,7 +371,8 @@ int os_main(int, char**) {
         std::printf("[agy] warning: no FAT32 card detected\n");
     }
 
-    // 4. Initialize persistent single-copy Flash XIP store.
+    // 4. Initialize C++ exception unwinder & persistent single-copy Flash XIP store.
+    agy::init_cpp_runtime();
     agy::flash_ops fops{rp_xip_ptr, rp_xip_run_addr, rp_erase_sector, rp_program_page, rp_flush_xip, &s_fctx};
     s_flash.init(fops, AGY_STORE_BYTES, kBuildId);
 
@@ -374,23 +388,34 @@ int os_main(int, char**) {
     lcfg.runtime              = agy::reloc::runtime_resolver{agy::runtime_symbol_find, nullptr};
     lcfg.tlb                  = agy::reloc::tlb_loader_hooks{
         tlb_space_create_cb, tlb_space_destroy_cb, tlb_map_shlib_cow_cb,
-        tlb_write_asid_slot_cb, nullptr, nullptr, nullptr};
+        tlb_write_asid_slot_cb,
+#if defined(__arm__)
+        arm_register_exidx_cb, arm_unregister_exidx_cb, nullptr, nullptr,
+#else
+        nullptr, nullptr, agy::register_eh_frame, agy::unregister_eh_frame,
+#endif
+        nullptr};
     s_loader.init(lcfg);
 
     print_status();
 
-    // 6. Auto-run reciprocal C++ virtual demo apps if present on microSD!
+    // 6. Auto-run reciprocal C++ virtual + multithreaded template/exception demos if on microSD!
     if (s_fs.mounted) {
         const char* suf = (kHostMachine == agy::reloc::kMachineArm) ? "arm" : "riscv";
-        char a1[32], a2[32], a3[32];
+        char a1[32], a2[32], a3[32], a4[32], a5[32];
         std::snprintf(a1, sizeof(a1), "app_alpha-%s.elf", suf);
         std::snprintf(a2, sizeof(a2), "app_beta-%s.elf", suf);
         std::snprintf(a3, sizeof(a3), "app_gamma-%s.elf", suf);
+        std::snprintf(a4, sizeof(a4), "app_mt_cpp-%s.elf", suf);
+        std::snprintf(a5, sizeof(a5), "app_mt_cpp2-%s.elf", suf);
         (void)launch_app_by_name(a1);
         (void)launch_app_by_name(a2);
         (void)launch_app_by_name(a3);
         // Second run of app_alpha proves warm Flash cache hit (0 relinks, 0 Flash writes!)
         (void)launch_app_by_name(a1);
+        // Complex C++20 multi-library (libbroker + libcompute) + templates + exceptions + µOS++ threads!
+        (void)launch_app_by_name(a4);
+        (void)launch_app_by_name(a5);
         print_status();
     }
 

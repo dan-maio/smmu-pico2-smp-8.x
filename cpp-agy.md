@@ -386,21 +386,49 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | App variables / RTTI imported by libraries | 32 total (16 per app), 128 pages of 4 KB for all together |
 | Sections in one file | 128 |
 | RISC-V: apps and libraries with exceptions, loaded at the same time | 32 |
+| Libraries loaded at the same time, for all apps together | 32 |
+| A library that needs a library that needs a library ... | 8 deep |
+| Threads that use `thread_local` or throw exceptions, at the same time | 24 |
 
 **The same app may run more than once at the same time.** Each running copy has its own variables in the SRAM, and its code in the Flash holds their addresses, so the Flash keeps one linked copy for each. Up to two of them stay there when they do not run, and the next start links nothing.
 
 ## 5.9 In Short
 
-| Limit | Real reason | Can it change? |
+**These limits are gone** (all tested on the PiZero and the Pico 2, Arm and RISC-V, 1 January 2027):
+
+| Before | Now |
+|---|---|
+| No standard C++ library | `libcxx`, one copy for all apps (section 5.5) |
+| A library could not use an app's variables or type information | It can, also variables larger than 4 KB (5.1, 5.2) |
+| `std::shared_ptr` was not safe between threads | It is, on both cores |
+| No `std::thread`, `std::mutex`, `std::condition_variable` | They work |
+| No semaphores, `std::atomic::wait`, latch, barrier, `std::jthread` | They work |
+| No `std::async`, `std::future`, `thread_local` | They work, and exceptions go from one thread to another |
+| `std::atomic` was not safe between the cores | It is in the SRAM (5.6) |
+| The same app could not run twice at the same time | It can (5.8) |
+| A large C++ app did not load on a board without PSRAM | It does |
+
+**These can still change:**
+
+| Limit | Reason | What it would take |
 |---|---|---|
-| App variables / RTTI imported by a library: 512 KB for all together, app built with `-fdata-sections` + `agy_app_rel.ld` | Each imported object gets its own per-ASID `tlb-smmu` pages (no GOT) | Yes: the number of pages is a constant |
-| Destructor in the `.cpp` | How C++ compilers work | No |
-| Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Yes: add a name to `symbols.txt` |
-| No `iostream`, `std::regex`, `std::format` | Size | Use `printf` |
-| No date | The board has no such clock | Yes, if something tells it the time |
-| `std::atomic`: slow in a library, not in the PSRAM, 8 bytes not in interrupts | How the chip works | No |
-| Stack size | Little SRAM | Yes, but it costs SRAM |
-| Names, number of libraries | Fixed tables | Yes, easily |
+| Two libraries that need each other: functions only, no variables or type information | They are linked one after the other, not together | Work in the loader. Until then, put the shared variable or class in a third library |
+| Names, number of apps, libraries, functions and threads (5.8) | Fixed tables | Larger tables; they cost SRAM |
+| App variables and type information for libraries: 32, and 512 KB together; the app needs `-fdata-sections` and `agy_app_rel.ld` | Each one has its own pages of virtual memory | The numbers are constants |
+| Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Add the name to `symbols.txt` |
+| Stacks of 8 KB and 6 KB | Little SRAM | More SRAM for each thread |
+| No date | The board has no such clock | Something must tell it the time |
+
+**These stay:**
+
+| Limit | Reason |
+|---|---|
+| `std::atomic` is not safe in the PSRAM | The chip has no protection there between the cores |
+| `std::atomic` of 8 bytes or more: not in an interrupt | It uses a mutex |
+| `std::atomic` is slow in a library | The variable is in virtual memory |
+| No `<iostream>`, `<sstream>`, `<filesystem>`, `std::regex`, `std::format` | Too large; use `printf` |
+| The destructor of a shared class goes in the `.cpp` | How C++ compilers work |
+| RISC-V: no `--gc-sections` for modules with exceptions | The GNU linker damages the table that exceptions need |
 
 # 6. Try It on the PC First
 

@@ -147,7 +147,8 @@ already holds the same modules in its flash gives the restart number on the firs
   libraries (`dep_extent`, `dep_gen`) are the same. After a change of
   `flash_obj_header`, change `kObjMagic`.
 - **Lib → App variables and RTTI (`extern int app_var`, `_ZTI*`)** work via per-ASID `tlb-smmu` data pages (`kImportIsData`, up to 32 slots total / 16 per app, 128 pages of 4 KB together) when `.elf` apps are built with `-fdata-sections -T agy_app_rel.ld`. Unsplit objects are still refused cleanly with `data_import`.
-- Limits: 8 apps, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI slots, 128 sections per file, 64 `.lib` files per ISA, names up to 23 characters.
+- The list of limits (gone, can change, stays) is `cpp-agy.md` 5.9: keep it up to date.
+- Limits: 8 apps, 16 libraries per app (8 deep, 32 loaded at once), 24 threads with `thread_local` or exceptions, 128 function veneers, 32 Lib→App data/RTTI slots, 128 sections per file, 64 `.lib` files per ISA, names up to 23 characters.
 - Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
 - Never add the RISC-V A extension to the flags of the modules.
 - An app's code holds the addresses of its globals in the SRAM: `flash_store` keeps one

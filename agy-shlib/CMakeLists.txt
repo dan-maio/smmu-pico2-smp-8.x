@@ -43,10 +43,18 @@ else ()
   set (AGY_STORE_BYTES 3670016)  # 3.5 MB persistent XIP store!
 endif ()
 
-# ---- Reuse µOS++ IIIe SMP & SCL headers from repo build/xpacks --------------
+# ---- Reuse µOS++ IIIe SMP & SCL headers from repo build/xpacks (patch-free smp-8.1) ----
 set (UOS_XPACKS_DIR "${REPO_ROOT}/build/xpacks" CACHE PATH "xpacks clone directory")
 set (UOS_KERNEL_DIR "${UOS_XPACKS_DIR}/@micro-os-plus/micro-os-plus-iii")
 set (SCL_DIR        "${UOS_XPACKS_DIR}/@dan-maio/SCL-shared-new")
+
+get_filename_component (_uos_build_dir "${UOS_XPACKS_DIR}" DIRECTORY)
+execute_process (
+  COMMAND "${REPO_ROOT}/scripts/clone-deps.sh" "${_uos_build_dir}"
+  RESULT_VARIABLE _uos_deps_rc)
+if (NOT _uos_deps_rc EQUAL 0)
+  message (FATAL_ERROR "scripts/clone-deps.sh failed (no network, or a trial patch in patches/ that does not apply?)")
+endif ()
 
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   set (_uos_packages micro-os-plus-iii micro-os-plus-iii-riscv)

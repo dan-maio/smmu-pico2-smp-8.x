@@ -25,7 +25,9 @@ for the project facts). Work from the repository root.
    If `xpacks/.bin` is missing, stop and report it.
 2. The four images (`cmake --preset` also clones the pinned µOS++; no patch is
    applied, `patches/` is history; report the warning "not built on the pinned
-   commit": then `build/xpacks` is an old clone, and the build is not valid):
+   commit": then `build/xpacks` is an old clone, and the build is not valid; a
+   line "applying … patch(es)" means a trial patch in `patches/<package>/`, or a
+   branch older than 1 January 2027: report it too):
    ```sh
    for p in arm riscv weact-arm weact-riscv; do
      cmake --preset $p && cmake --build --preset $p; done
@@ -56,4 +58,4 @@ Then errors and warnings verbatim. End with: board tests are the user's
 (`./shell.sh --root arm --all`, `./shell.sh --root riscv --all`, `--test`;
 `--board weact-rp2350` for the WeAct). A complete boot self-test on the Pico 2 with `--all` and the test apps (`brd.sh pico2`) is 219 / 0 (ARM
 root) / 219 / 0 (RISC-V root), then the shell; on the WeAct too (µOS++ 8.1, 31 December
-2026).
+2026; the Pico 2 again on 1 January 2027).

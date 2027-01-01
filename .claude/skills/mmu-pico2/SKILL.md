@@ -65,7 +65,13 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
 ## µOS++ 8.1: pins and rules
 
 - `scripts/clone-deps.sh` pins the commits (kernel `3bb1a342`, Cortex-M port
-  `734dcbe3`, RISC-V port `a94c1336`), those of the suite.
+  `734dcbe3`, RISC-V port `a94c1336`), those of the suite. On 2027-01-01
+  the six images of both projects were byte for byte the same without patches as
+  with them, and the board runs passed: Pico 2 Arm 219 / 0, RISC-V 219 / 0; the
+  WeAct was not run.
+- **The branch `agy-tlb-smmu-shared-8.x`** was made before that change, so its
+  build still applies six patches until `smp-8.1` is merged into it; then delete
+  `build/xpacks` once. Do not switch, edit or merge it without asking.
 - **A patch that µOS++ takes in** moves to `patches/<package>/merged/`, in the
   same commit as the pin that holds it: applied twice, or not at all, the build
   is wrong. Do not delete it. To check: the pinned commit's `include/`, `src/` and
@@ -98,7 +104,7 @@ exceptions run in the app's thread; `__cxa_get_globals` (state in
 (`EH_GATED`). Guests too, also with libraries and a growing heap. On the Pico 2 (28 December 2026, with these,
 `uosapi`, `cppeh` and `eh-cppeh-ehx` with its libraries in the image via
 EXTRA_APPS, `brd.sh pico2`): ARM 219 / 0, RISC-V 219 / 0; WeAct ARM 219 / 0, RISC-V 219 / 0.
-The same on µOS++ 8.1 with the race fix (31 December 2026), both boards, both roots.
+The same on µOS++ 8.1 with the race fix (31 December 2026), both boards, both roots; the Pico 2 again without patches (1 January 2027).
 
 Hardware facts proven on the board (2026-12-28; datasheet says otherwise):
 - Hazard3 `pmpaddr` reads back with bits 1:0 = 0: compare with `| 3u`.

@@ -57,8 +57,8 @@ description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP
 | PiZero (PSRAM) | ~/Downloads/cortex-m33/cortex-m33-pico2 | 0416:5951 | XV-Link, ttyACM0 or 1 | ARM 471/0/1, RISC-V 469/0/4 |
 | Pico 2 (4 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
 | WeAct (16 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
-| PiZero, µOS++ 8.1 | ~/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x (`REPO=`) | 0416:5951 | as above | ARM 471/0/1, RISC-V 469/0/4 (2026-12-31) |
-| Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-31) |
+| PiZero, µOS++ 8.1 | ~/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x (`REPO=`) | 0416:5951 | as above | ARM 471/0/1, RISC-V 469/0/4 (2027-01-01, no patches) |
+| Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2027-01-01, no patches) |
 | WeAct, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-31) |
 
 `brd.sh` uses the project it is started from: `REPO=<folder>` if given, else the
@@ -76,6 +76,18 @@ The ttyACM numbers follow the USB plug order: `ls -l /dev/serial/by-id/`
 read UART0 over SWD (`rvwords.sh "<VIDPID>" 0x40070018 7`: FR, ILPR, IBRD,
 FBRD, LCR_H, CR; GPIO0/1 CTRL at 0x40028004/0C = 2; pads 0x40038004):
 right values = the link or the terminal, not the firmware.
+
+**When the user's folder is on another branch** (on 2027-01-01 both were on
+`agy-tlb-smmu-shared-8.x`, with other work in progress), do not switch it: clone
+the branch to test from the local `origin` into the scratchpad, `xpm install`, and
+run `REPO=<copy> brd.sh ...`. To commit there, push to that `origin`, then update
+the folder's branch with `git fetch origin smp-8.1:smp-8.1`, which leaves the
+checked-out files alone.
+
+**Times** (2027-01-01): a run takes about 12 minutes on the PiZero and 8 on the
+Pico 2, the flashing (1 to 3 minutes) and the last 150 s included. Build both
+ISAs before the first flash. Arm and then RISC-V, in that order, needed no power
+cycle on either board: the image in the flash sets the mode.
 
 Test only the tree the user means (the one just worked on): no other repo in the same queue without asking. The two probes can run at once. Never open the serial ports unless the user
 says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
@@ -155,8 +167,10 @@ a change to them without touching the repos:
    (`make -C tests/rp2350-unix-mixt/host test`, 44/44), then
    `REPO=<copy> brd.sh` on the boards that are on;
 4. after the push and the new pins, compare the real images with the
-   tested ones: `objcopy -O binary` + md5 (riscv-none-elf-objcopy for the
-   RISC-V ELFs; the ELFs themselves differ in debug paths).
+   tested ones: `objcopy -O binary` + md5 (arm-none-eabi-objcopy for the Arm
+   ELFs, riscv-none-elf-objcopy for the RISC-V ones: each refuses the other's, and
+   then nothing was compared; the ELFs themselves differ in debug paths). Build
+   the old and the new tree at the same path, with fresh clones.
 A submodule pointer must name a commit that exists on GitHub.
 
 ## After the code changes: the docs

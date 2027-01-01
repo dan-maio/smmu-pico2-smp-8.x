@@ -1,0 +1,114 @@
+---
+name: agy-shlib
+description: Facts, build, tests and rules for Agy-ShLib (agy-shlib/), the small shared-library runtime on branch agy-tlb-smmu-shared-8.x of mmu-pico2-smp-8.x. Load before building, testing, changing code or docs of agy-shlib, or when the user says "agy tests".
+---
+
+# Agy-ShLib (Pico 2, 4 MB flash, and WeAct RP2350B, 16 MB, without PSRAM)
+
+One copy of each `.lib` in the flash, used by many apps; libraries and apps call
+each other in both directions; data in the software MMU (`libtlb_smmu`). Plain
+relocatable files (`-fno-pic -r`), no GOT or PLT.
+
+**Read first:** `readme-agy-shared.md` (build, flash, rules for modules),
+`agy-shared-lib.md` (design), `aby-summary.md` (plain words), `agy-shlib/README.md`.
+
+**"agy tests" are the tests on this page.** They are not the tests of `smp-8.1`
+(the OS in `tests/rp2350-unix-*`, `shell.sh --all`, `brd.sh`).
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `agy-shlib/core/main.cpp` | boot, board hooks, starting apps |
+| `agy-shlib/core/mem_mgr.*` | SRAM arena shared with the TLB frames, PSRAM pool |
+| `agy-shlib/core/flash_store.*` | linked copies in the flash, two directories |
+| `agy-shlib/core/sd_fat_cache.*` | sector cache for the card |
+| `agy-shlib/core/cpp_runtime.*` | functions exported to modules, `runtime_abi_id()` |
+| `agy-shlib/core/agy_shell.*` | shell on UART0 |
+| `agy-shlib/loader/` | `agy_reloc.*` (linking, caches), `veneer_emit.hpp` |
+| `agy-shlib/examples/` | `libdsp`, `libbroker`, `libcompute`, five apps |
+| `agy-shlib/tests/` | PC tests, `qemu/`, `board/`, `modules/` |
+
+Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, 32 MB of VRAM.
+
+## Build and test
+
+```sh
+make -C agy-shlib/tests test        # PC tests: 371 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 24 / 0 (SRAM), 26 / 0 (PSRAM)
+cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
+```
+
+Presets: `agy-arm`, `agy-riscv` (Pico 2), `agy-weact-arm`, `agy-psram-arm`; WeAct on
+RISC-V has no preset: `--preset agy-riscv -DBOARD_PROFILE=weact-rp2350` with its
+own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold the pinned
+commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
+pinned commit" the build is not valid. Move the old folder away and build again.
+
+Sizes on 1 January 2027: Arm 188,236 B text, 248 KB arena (62 frames); RISC-V 227,512 B, 220 KB (55).
+
+## Board test
+
+`-DAGY_BOARD_TEST=ON` puts the modules in the firmware. At boot it writes them to
+the card, runs them and counts in `agy_bt_pass`, `agy_bt_fail`, `agy_bt_done`.
+
+```sh
+.claude/skills/agy-shlib/agy-brd.sh pico2 arm          # build, flash, read
+.claude/skills/agy-shlib/agy-brd.sh pico2 arm reset    # restart only: one check more
+```
+
+Run the first line, then the second, for each ISA. About half a minute each.
+
+| Board | Name | Probe | Arm | RISC-V |
+|---|---|---|---|---|
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 22 / 0, then 23 / 0 | 22 / 0, then 23 / 0 |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | 22 / 0, then 23 / 0 | 22 / 0, then 23 / 0 |
+
+(Passed / failed on 1 January 2027: first start, then after a restart. A board that
+already holds the same modules in its flash gives 23 on the first start too.)
+
+- **It replaces what is in the flash** and files with the same names on the card.
+  Tell the user, and run it only when they say that the board is on.
+- Never open a serial port: the terminal is the user's. The script reads over SWD.
+- One run per probe; the Pico 2 and the WeAct share one probe, so one of them at a time. The
+  script checks the flash size and stops if the other board is connected.
+- Both ISAs run one after the other without a power cycle.
+- A silent UART is not proof of a cable fault: check the firmware first. The first
+  Arm version threw its text away (`_write`), and the user's wires were right.
+- Stop after two failed runs, and say what is proven.
+
+## Rules of the code
+
+- **Flash and PSRAM cannot be read while the flash is programmed.** The sector
+  buffer, the veneers and the app stacks stay in SRAM (`mem_tier::sram_only`).
+- **Start `tlb_init` before `mem_mgr`:** it brings up the PSRAM.
+- **A linked copy holds absolute addresses.** It is used again only if the file
+  (size, CRC-32), the firmware (`runtime_abi_id()`) and the copies of its
+  libraries (`dep_extent`, `dep_gen`) are the same. After a change of
+  `flash_obj_header`, change `kObjMagic`.
+- **A library can call an app, but not use its variables or type information:**
+  the loader refuses with `data_import`. Keep it an error, not a wrong address.
+- Limits: 8 apps, 16 libraries per app, 128 veneers, 64 `.lib` files per ISA, names
+  up to 23 characters.
+- Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
+- Never add the RISC-V A extension to the flags of the modules.
+- Known and open: `demo` followed by one app can link more than needed; the same
+  app loaded twice at once overwrites the first copy (the shell does not allow it).
+
+## Working rules
+
+- Work in the user's folder, directly on `agy-tlb-smmu-shared-8.x`. Do not switch
+  the branch.
+- The loader is the same in `cortex-m33-pico2-smp-8.x`: make each change in both
+  projects, and test both.
+- A fault gets a PC test that fails before the fix and passes after it.
+- Ask before commit and before push. Push goes to `origin` (local); GitHub only
+  when the user names it.
+- After a change, correct the four documents from the code and from the measured
+  results, then rebuild only the PDFs whose `.md` or diagram changed:
+
+```sh
+for f in aby-summary agy-shared-lib readme-agy-shared; do
+  pandoc $f.md -o $f.pdf --from=markdown --pdf-engine=typst \
+    --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path=".:docs:."; done
+```

@@ -13,14 +13,14 @@ An agy test is normally **two small C++ programs that need each other**:
 
 The app returns **0 if all is well**, or another number that says which check failed.
 
-This guide builds one complete example, `libwork` and `app_work`. **These files are not in the repository:** copy them from here. The example was tried on 1 January 2027, with the files and changes of this guide in a copy of each project:
+This guide builds one complete example, `libwork` and `app_work`. **It is already in both projects,** with all the changes of sections 7 and 8, so you can read it, run it, and do the same with new names for your own test. Results on 1 January 2027:
 
 | Where | Result |
 |---|---|
 | PC (`g++`) | returns 0 |
 | QEMU, Arm, without PSRAM | 25 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 27 passed, 0 failed |
-| Board firmware, Arm and RISC-V | builds; not run on a board yet |
+| RP2350-PiZero, Pico 2 and WeAct, Arm and RISC-V | whole board test: 23 passed, 0 failed; after a restart 24 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -260,6 +260,8 @@ It must print `0`. Here the library and the app are one ordinary PC program, so 
 
 # 7. Add It to QEMU
 
+For `app_work` this is done; for your own test, use its names instead.
+
 **In `agy-shlib/tests/Makefile`**, three changes:
 
 1. In the rule that starts with `$(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib:`, add `$(OUT)/libwork-arm.lib` before the first colon.
@@ -284,9 +286,11 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-Expect one check more than before: 25 and 27, 0 failed. QEMU tests Arm only.
+With `app_work`: 25 and 27 passed, 0 failed. Each new check adds one. QEMU tests Arm only.
 
 # 8. Add It to the Board Test
+
+This too is done for `app_work`.
 
 **In `agy-shlib/CMakeLists.txt`**, in the `AGY_BOARD_TEST` part:
 
@@ -311,7 +315,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-Expect one check more than before: **23 passed on a first start, 24 after a restart**, 0 failed. A board that already holds the same linked modules gives 24 at once.
+With `app_work`: **23 passed on a first start, 24 after a restart**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives 24 at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 

@@ -47,4 +47,4 @@ Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-
 cmake --preset agy-arm -DAGY_BOARD_TEST=ON && cmake --build --preset agy-arm
 ```
 
-The modules are inside this firmware: it writes them to the card, runs them and prints the result on UART0. Pico 2 and WeAct RP2350B, 1 January 2027, ARM and RISC-V: 22 passed, 0 failed; after a restart 23 passed, 0 failed. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.
+The modules are inside this firmware: it writes them to the card, runs them and prints the result on UART0. Pico 2 and WeAct RP2350B, 1 January 2027, ARM and RISC-V: 23 passed, 0 failed; after a restart 24 passed, 0 failed. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.

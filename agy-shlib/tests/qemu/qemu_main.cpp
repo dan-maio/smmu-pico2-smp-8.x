@@ -1067,6 +1067,8 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "demo app_mt_cpp app_mt_cpp2") == 0,
            "LIVE Cortex-M33 CONCURRENT: demo app_mt_cpp + app_mt_cpp2 (concurrent threads + exceptions + Mode B!)");
 
+    QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
+
     // 6. Live shell libs, mem, real FAT32 rm (<name>, *.elf, *), and flash-clear!
     QCHECK(agy::shell_exec_line(sh, "libs") == 0, "shell: libs");
     QCHECK(agy::shell_exec_line(sh, "mem")  == 0, "shell: mem");

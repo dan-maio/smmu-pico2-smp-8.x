@@ -133,14 +133,16 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run("app_static") == 0, "static objects inside one another, and in three threads");
     check(run("app_vram") == 0, "1 MB of virtual memory");
 
+    check(run("app_work") == 0, "app_work: virtual calls, exception, threads, 1 MB");
+
     // Fault 1.
     agy_bt_stack_left = static_cast<uint32_t>(stk.available());
     check(stk.check_bottom_magic() && agy_bt_stack_left >= 1024u, "main stack: 1 KB or more never used");
     check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
 
     // The test's own modules leave the card; the examples stay.
-    for (const char* b : {"app_var", "app_rtti", "app_static", "app_vram"}) (void)fat32_remove_file(vol, app(b, nm));
-    for (const char* b : {"libvar", "librtti"}) (void)fat32_remove_file(vol, lib(b, nm));
+    for (const char* b : {"app_var", "app_rtti", "app_static", "app_vram", "app_work"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"libvar", "librtti", "libwork"}) (void)fat32_remove_file(vol, lib(b, nm));
     std::printf("=== Agy-ShLib board test: %lu passed, %lu failed, %lu bytes of main stack never used ===\n",
                 static_cast<unsigned long>(agy_bt_pass), static_cast<unsigned long>(agy_bt_fail),
                 static_cast<unsigned long>(agy_bt_stack_left));

@@ -256,12 +256,12 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 22 passed, 0 failed | 23 passed, 0 failed | 8,300 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 22 passed, 0 failed | 23 passed, 0 failed | 5,520 B |
-| Pico 2 (no PSRAM) | ARM | 22 passed, 0 failed | 23 passed, 0 failed | 8,140 B |
-| Pico 2 (no PSRAM) | RISC-V | 22 passed, 0 failed | 23 passed, 0 failed | 5,392 B |
-| WeAct RP2350B (no PSRAM) | ARM | 22 passed, 0 failed | 23 passed, 0 failed | 8,140 B |
-| WeAct RP2350B (no PSRAM) | RISC-V | 22 passed, 0 failed | 23 passed, 0 failed | 5,472 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,300 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,376 B |
+| Pico 2 (no PSRAM) | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,140 B |
+| Pico 2 (no PSRAM) | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,376 B |
+| WeAct RP2350B (no PSRAM) | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,140 B |
+| WeAct RP2350B (no PSRAM) | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,408 B |
 
 The main stack is 12,288 bytes.
 

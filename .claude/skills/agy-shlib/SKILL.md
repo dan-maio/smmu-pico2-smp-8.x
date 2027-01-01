@@ -10,7 +10,8 @@ each other in both directions; data in the software MMU (`libtlb_smmu`). Plain
 relocatable files (`-fno-pic -r`), no GOT or PLT.
 
 **Read first:** `readme-agy-shared.md` (build, flash, rules for modules),
-`agy-shared-lib.md` (design), `aby-summary.md` (plain words), `agy-shlib/README.md`.
+`agy-shared-lib.md` (design), `aby-summary.md` (plain words), `cpp-agy.md`
+(how to write a new test, and why the limits exist), `agy-shlib/README.md`.
 
 **"agy tests" are the tests on this page.** They are not the tests of `smp-8.1`
 (the OS in `tests/rp2350-unix-*`, `shell.sh --all`, `brd.sh`).
@@ -35,7 +36,7 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, 32 MB
 
 ```sh
 make -C agy-shlib/tests test        # PC tests: 371 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 24 / 0 (SRAM), 26 / 0 (PSRAM)
+make -C agy-shlib/tests qemu-test   # QEMU: 25 / 0 (SRAM), 27 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -61,11 +62,11 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 22 / 0, then 23 / 0 | 22 / 0, then 23 / 0 |
-| WeAct | `weact` | `2e8a:000c` (the same probe) | 22 / 0, then 23 / 0 | 22 / 0, then 23 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 23 / 0, then 24 / 0 | 23 / 0, then 24 / 0 |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | 23 / 0, then 24 / 0 | 23 / 0, then 24 / 0 |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
-already holds the same modules in its flash gives 23 on the first start too.)
+already holds the same modules in its flash gives the restart number on the first start too.)
 
 - **It replaces what is in the flash** and files with the same names on the card.
   Tell the user, and run it only when they say that the board is on.

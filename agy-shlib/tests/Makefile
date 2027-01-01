@@ -123,12 +123,12 @@ $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf: $(OUT)/%-riscv.elf: ..
 	rm -f $@.full
 
 # ---- Modules of Test 10: what a shared library must not do
-$(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib: $(OUT)/%-arm.lib: modules/%.cpp modules/rtti_iface.hpp $(ET_LD) | $(OUT)
+$(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/libwork-arm.lib: $(OUT)/%-arm.lib: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp $(ET_LD) | $(OUT)
 	$(ARM_CXX) $(ARM_ET_EH_FLAGS) $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/rtti_iface.hpp ../examples/crt0_agy.c $(ET_LD) | $(OUT)
+$(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(ET_LD) | $(OUT)
 	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
@@ -180,7 +180,8 @@ QEMU_CXX_SRCS := qemu/qemu_main.cpp \
                  ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
-                 $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf
+                 $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf \
+                 $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf
 QEMU_LDFLAGS  := -nostartfiles --specs=nano.specs -u _printf_float -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
                  -T qemu/mps2_an505.ld
 

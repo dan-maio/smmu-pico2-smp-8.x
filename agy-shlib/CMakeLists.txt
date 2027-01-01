@@ -328,7 +328,7 @@ option (AGY_BOARD_TEST "Run the board test at start, then the shell" OFF)
 if (AGY_BOARD_TEST)
   set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
   set (BT_MODULES ${SD_MODULES})
-  foreach (_m IN ITEMS libvar librtti app_var app_rtti app_static app_vram)
+  foreach (_m IN ITEMS libvar librtti app_var app_rtti app_static app_vram libwork app_work)
     if (_m MATCHES "^lib")
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
       set (_crt)
@@ -342,7 +342,7 @@ if (AGY_BOARD_TEST)
       COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS}
               -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
-      DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" ${_crt}
+      DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp" ${_crt}
               "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
       VERBATIM)
     list (APPEND BT_MODULES "${_o}")

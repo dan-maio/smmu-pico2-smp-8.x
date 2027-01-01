@@ -18,9 +18,10 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | Where | Result |
 |---|---|
 | PC (`g++`) | returns 0 |
-| QEMU, Arm, without PSRAM | 25 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 27 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, Arm and RISC-V | whole board test: 23 passed, 0 failed; after a restart 24 passed, 0 failed |
+| QEMU, Arm, without PSRAM | 30 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 32 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm and RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
+| WeAct, Arm and RISC-V | before the four checks with `libcxx` were added: 23 and 24 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -164,10 +165,12 @@ The reasons are in section 5.
 
 - **The library may call functions of the app, but never use its variables.** Otherwise the loader refuses the app with `data_import` and prints the symbol's name.
 - **Classes used by both sides belong to the library.** Define their destructor in the library's `.cpp`, not in the header. Otherwise exceptions and `dynamic_cast` across the two files may not work.
-- **Use only functions that the firmware gives.** They are the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
-- **`std::vector` and `std::string` cannot be used.** The modules are built with `-ffreestanding`, and the compiler refuses these headers. Use arrays, `new` or your own templates, as `BoundedQueue` in `agy-shlib/examples/broker_iface.hpp` does.
+- **Use only functions that somebody gives:** the firmware (the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`), the C++ library `libcxx` (the list `agy-shlib/libcxx/symbols.txt`), or your own libraries. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
+- **`std::vector`, `std::string`, `std::map` and many others work,** if the file `libcxx-arm.lib` or `libcxx-riscv.lib` is on the card. Build the module without `-ffreestanding`, as the tests do. Section 5.5 says what is there and what is not.
+- **Protect a `std::shared_ptr` that two threads use** with an `agy::rtos::Mutex`, also when they only copy it. Its counter is not safe between threads here.
+- **For threads and locks use `agy::rtos`,** not `std::thread` or `std::mutex`, which this compiler does not have.
 - **Put big data in `agy_vmalloc()`,** not on the stack. An app has 8 KB of stack, a thread 6 KB unless you ask for more.
-- **Free everything.** The board test also checks that no SRAM is lost.
+- **Free everything.** What an app forgets comes back when it ends, but until then the memory is missing. The board test checks that no SRAM is lost.
 - **File names have up to 23 characters,** with the ending (`-arm.lib`, `-riscv.elf`).
 
 # 5. Why These Limits Exist
@@ -204,19 +207,41 @@ The compiler must put the function table and the type record of each class somew
 
 If everything is in the header, the library and the app **each get their own copy**: two records for one class, and it is not clear which module owns them. With the destructor in the library's `.cpp`, there is exactly one.
 
-## 5.4 Only the Functions of the Firmware
+## 5.4 Only the Functions That Somebody Gives
 
-On a PC, a program brings the C++ library with it or finds it on the system. An agy module is built without it (`-nostdlib`), to stay small: `app_work-arm.elf` has 3.4 KB. It can use only what the firmware offers, like a menu.
+On a PC, a program brings the C++ library with it or finds it on the system. An agy module is built without it (`-nostdlib`), to stay small: `app_work-arm.elf` has 3.4 KB. It can use only what the firmware and the libraries on the card offer, like a menu.
 
 **Why a missing function in a library is noticed late:** the loader cannot know whether it was forgotten or whether an app should supply it. An app may leave out functions that it never uses. So the loader accepts it, and the program stops only if the function is really called.
 
-## 5.5 No `std::vector`, `std::string`, `std::map`
+## 5.5 The Standard C++ Library: `libcxx`
 
-The modules are built in "freestanding" mode, which tells the compiler that there is no full C++ library. It then refuses these headers. They need support functions, for example for "out of memory" errors, which are not on the menu.
+`std::vector`, `std::string` and `std::map` are mostly code in headers, which goes into your module. The rest, such as the errors they report and the balancing of a map, must come from somewhere. That is `libcxx-arm.lib` and `libcxx-riscv.lib`: a shared library like any other, made from the compiler's own C++ library.
 
-Other headers do compile, among them `<array>`, `<span>`, `<optional>`, `<atomic>`, `<tuple>`, `<string_view>` and `<algorithm>`.
+- **One copy for everybody.** It is linked into the Flash once. All apps and all libraries use that copy, also at the same time.
+- **Each app has its own data and its own heap.** What one app stores, another never sees. An app's heap starts with 8 KB of SRAM and grows by itself. When the app ends, all of it comes back, also what the app forgot to free.
+- **Nothing to do in your program.** Write `#include <vector>` and use it. The loader finds `libcxx` by itself. An app that does not need it does not load it.
 
-**This is a choice, not a law of nature.** The functions could be added to the firmware and the build flags changed. This has not been tried, and the modules would be larger.
+| | Arm | RISC-V |
+|---|---:|---:|
+| Code in the Flash, one time | 37 KB | 57 KB |
+| Variables, for each app | 96 bytes | 100 bytes |
+
+**What works** (the tests use each of these): `vector`, `string`, `map`, `set`, `list`, `unordered_map`, `function`, `unique_ptr`, `shared_ptr`, `sort`, `to_string`, `stoi`, the standard error classes such as `std::out_of_range`, and the usual functions of `<cmath>`, `<cstring>` and `<cstdlib>`.
+
+**What does not:**
+
+| Not there | Why | Use instead |
+|---|---|---|
+| `std::thread`, `std::mutex` | The compiler has no threads for bare metal | `agy::rtos::Thread`, `agy::rtos::Mutex` |
+| `std::cout`, `<iostream>`, `<fstream>`, `std::regex` | Very large | `printf` |
+| `std::stod`, `std::stof`, `strtod` | They keep memory that never comes back, and two threads could damage it | Your own small function |
+| C++17 (`-std=gnu++17`) with `std::string` | There, more of `std::string` must come from the library | `-std=gnu++20`, as the tests |
+
+**If the loader says `symbol_not_found <name>`:** add that name to `agy-shlib/libcxx/symbols.txt`, build, and copy the new `libcxx` to the card. If the compiler's library has the function, this is all.
+
+> **Be careful with `std::shared_ptr` and threads.** It counts its users, and this compiler counts without protection, because it believes that there is only one thread. If two threads copy or drop the same `shared_ptr` at the same moment, the count can be wrong, and the object is freed too early or never. Put an `agy::rtos::Mutex` around it. `std::unique_ptr` has no counter and no such problem.
+
+**Static objects** (`static std::map<...> words;`) work in apps and in libraries. Each app has its own, and their destructors run when the app ends, the last one first.
 
 ## 5.6 Small Stacks
 
@@ -239,8 +264,9 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 |---|---|---|
 | Variables and type information of the app | One shared copy in the Flash | Only with another design |
 | Destructor in the `.cpp` | How C++ compilers work | No |
-| Only the firmware's functions | Modules stay small | Yes: add functions |
-| No `vector`, `string`, `map` | Build mode and missing functions | Probably, with work |
+| Only the functions that somebody gives | Modules stay small | Yes: add a name to `symbols.txt` |
+| No `iostream`, `std::thread` | Size; the compiler has no threads | Use `printf` and `agy::rtos` |
+| `shared_ptr` needs a lock | The compiler's library counts for one thread only | Only with another compiler library |
 | Stack size | Little SRAM | Yes, but it costs SRAM |
 | Names, number of libraries | Fixed tables | Yes, easily |
 
@@ -286,7 +312,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work`: 25 and 27 passed, 0 failed. Each new check adds one. QEMU tests Arm only.
+With `app_work` and the C++ library: 30 and 32 passed, 0 failed. Each new check adds one. QEMU tests Arm only, so a fault that is only in RISC-V shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -315,7 +341,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`: **23 passed on a first start, 24 after a restart**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives 24 at once.
+With `app_work` and the four checks of the C++ library: **27 passed on a first start, 28 after a restart**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives 28 at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -329,14 +355,15 @@ A test that never fails proves nothing. Break something on purpose: in `app_work
 |---|---|
 | The app returns 1 to 6 | The check with this number: see section 2 |
 | `data_import <symbol>` | The library uses a variable or the type information of the app |
-| `symbol_not_found` | The library is not on the card, or the app uses a function that is not in the `AGY_EXP` list |
+| `symbol_not_found` | The library is not on the card, or the app uses a function that nobody gives: the loader prints its name, see section 5.5 |
 | `called unbound external app symbol veneer` | The library called a function that neither the app nor the firmware has |
-| `This header is not available in freestanding mode` | A header such as `<vector>` or `<string>`: see section 4 |
+| `This header is not available in freestanding mode` | The module is built with `-ffreestanding`: leave that flag out |
 | "no SRAM lost" fails | Something was not freed |
 | It works on the PC but not in QEMU | Look first at the class rule and the function list in section 4 |
 
 # 11. Make It Harder
 
+- Use the C++ library: `app_cxx1`, `app_cxx2` and `libwords` in `agy-shlib/tests/modules/` are a complete example. Two apps and a library share one `libcxx`, each with its own data.
 - Add a second library that uses the first one.
 - Add a second app, `app_work2`, with another `app_limit()`, and run both at the same time with `demo app_work app_work2` in the shell. Each app must get its own limit and its own counter.
 - Change the library on the card between two runs: the loader must link it again.

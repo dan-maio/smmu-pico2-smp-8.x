@@ -1,4 +1,5 @@
 #include "agy_reloc.hpp"
+#include "../core/app_heap.hpp"
 #include "../core/mem_mgr.hpp"
 #include "../core/sd_fat_cache.hpp"
 
@@ -101,6 +102,26 @@ constexpr uint32_t kMaxCardLibs = 64u;
 
 /// Work areas of the library search: too big for the stack, since a library
 /// that needs another one is linked from inside the first one's search.
+// Label differences of variable length, in the exception tables of the compiler's
+// own library (libcxx.lib): SET, then SUB at the same place. The field keeps its
+// length, which the assembler chose.
+constexpr uint8_t kRvSetUleb128 = 60u;
+constexpr uint8_t kRvSubUleb128 = 61u;
+
+bool apply_rv_uleb128(bool sub, uint8_t* p, uint32_t v) noexcept {
+    uint32_t n = 1u, old = p[0] & 0x7Fu;
+    while ((p[n - 1u] & 0x80u) != 0u) {
+        if (n == 5u) return false; // Longer than 32 bits.
+        old |= static_cast<uint32_t>(p[n] & 0x7Fu) << (7u * n);
+        ++n;
+    }
+    v = sub ? old - v : v;
+    for (uint32_t i = 0u; i < n; ++i, v >>= 7u) {
+        p[i] = static_cast<uint8_t>((p[i] & 0x80u) | (v & 0x7Fu));
+    }
+    return true;
+}
+
 struct search_scratch {
     lib_cand         cands[kMaxCardLibs];
     char             nb[384];
@@ -388,10 +409,10 @@ void sym_index::destroy() noexcept {
     cap_ = name_cap_ = name_used_ = count_ = 0u;
 }
 
-bool sym_index::init(uint32_t capacity_pow2) noexcept {
+bool sym_index::init(uint32_t capacity_pow2, uint32_t name_bytes) noexcept {
     destroy();
     if (capacity_pow2 < 32u || (capacity_pow2 & (capacity_pow2 - 1u)) != 0u) return false;
-    const uint32_t ncap = capacity_pow2 * 48u;
+    const uint32_t ncap = name_bytes ? name_bytes : capacity_pow2 * 48u;
     slots_ = static_cast<slot_t*>(global_mem().alloc(capacity_pow2 * sizeof(slot_t), 8u, mem_tier::any));
     names_ = static_cast<char*>(global_mem().alloc(ncap, 4u, mem_tier::any));
     if (!slots_ || !names_) {
@@ -758,26 +779,57 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     uint32_t nimp = 0u, imp_str_bytes = 0u;
 
     // Pre-populate temporary symbol index with attached deps first to tell what is external.
+    // Count first: this module's names, and of the libraries only the names that
+    // this module has too (by a filter on the hash; a few more may pass).
+    uint32_t idx_n = 0u, idx_bytes = 0u;
+    uint32_t filter[64]{};
+    for (uint32_t si = 1u; si < nsyms; ++si) {
+        uint8_t se[kSymSize];
+        if (!src_read(src, symtab.offset + si * sym_stride, se, kSymSize)) return status::io_error;
+        if ((se[12] >> 4) == kStbLocal || rd32_le(se + 0) == 0u) continue;
+        char             nb[384];
+        std::string_view nm;
+        if (!read_strtab_name(src, strtab, rd32_le(se + 0), nb, sizeof(nb), nm)) continue;
+        const uint32_t h = fnv1a_32(nm.data(), nm.size());
+        filter[(h >> 5) & 63u] |= 1u << (h & 31u);
+        ++idx_n;
+        idx_bytes += static_cast<uint32_t>(nm.size()) + 1u;
+    }
+    auto each_lib_name = [&](auto&& fn) -> bool {
+        for (uint32_t d = 0u; d < ndep; ++d) {
+            const shlib_handle* sh = deps[d];
+            if (!sh || sh->hdr.export_count == 0u) continue;
+            const uint8_t* eblob = cfg_.flash->xip_ptr(sh->extent_off + sh->hdr.export_off);
+            if (!eblob) return false;
+            for (uint32_t i = 0u; i < sh->hdr.export_count; ++i) {
+                flash_export_rec rec{};
+                std::memcpy(&rec, eblob + i * sizeof(rec), sizeof(rec));
+                const uint32_t noff = rec.name_off & ~kExportIsData;
+                if (noff >= sh->hdr.export_bytes) continue;
+                if (!(filter[(rec.hash >> 5) & 63u] & (1u << (rec.hash & 31u)))) continue;
+                fn(std::string_view(reinterpret_cast<const char*>(eblob + noff)), rec.addr);
+            }
+        }
+        return true;
+    };
+    if (!each_lib_name([&](std::string_view sn, uint32_t) {
+            ++idx_n;
+            idx_bytes += static_cast<uint32_t>(sn.size()) + 1u;
+        })) {
+        return status::flash_error;
+    }
     uint32_t idx_cap = 128u;
-    while (idx_cap < (nsyms + 64u) * 2u && idx_cap < 4096u) idx_cap <<= 1u;
+    while (idx_cap * 3u <= (idx_n + 1u) * 4u) idx_cap <<= 1u;
     sym_index symidx;
-    if (!symidx.init(idx_cap)) return status::out_of_memory;
+    if (!symidx.init(idx_cap, idx_bytes + 1u)) return status::out_of_memory;
 
     // Insert all attached FK_SHLIB exports into sym_index in O(E).
-    for (uint32_t d = 0u; d < ndep; ++d) {
-        const shlib_handle* sh = deps[d];
-        if (!sh || sh->hdr.export_count == 0u) continue;
-        const uint8_t* eblob = cfg_.flash->xip_ptr(sh->extent_off + sh->hdr.export_off);
-        if (!eblob) return status::flash_error;
-        for (uint32_t i = 0u; i < sh->hdr.export_count; ++i) {
-            flash_export_rec rec{};
-            std::memcpy(&rec, eblob + i * sizeof(rec), sizeof(rec));
-            const uint32_t noff = rec.name_off & ~kExportIsData;
-            if (noff >= sh->hdr.export_bytes) continue;
-            const char* sn = reinterpret_cast<const char*>(eblob + noff);
-            (void)symidx.insert(sn, rec.addr, sym_index::bind_t::global, true);
-        }
-    }
+    status idx_st = status::ok;
+    (void)each_lib_name([&](std::string_view sn, uint32_t addr) {
+        const auto st = symidx.insert(sn, addr, sym_index::bind_t::global, true);
+        if (st != status::ok) idx_st = st;
+    });
+    if (idx_st != status::ok) return idx_st;
 
     // Scan this module's .symtab to count exports and (for FK_SHLIB) late-bound app imports.
     for (uint32_t si = 1u; si < nsyms; ++si) {
@@ -935,6 +987,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     // Helper: resolve symbol index `si` in O(1) via sym_index + runtime.
     auto resolve_sym = [&](uint32_t si, uint32_t& out_addr) -> status {
         if (si >= nsyms) return status::bad_section;
+        if (si == 0u) { out_addr = 0u; return status::ok; } // No symbol: an absolute value.
         uint8_t se[kSymSize];
         if (!src_read(src, symtab.offset + si * sym_stride, se, kSymSize)) return status::io_error;
         const uint8_t  bind  = se[12] >> 4;
@@ -951,6 +1004,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
                 (void)symidx.insert(nm, out_addr, sym_index::bind_t::global, true);
                 return status::ok;
             }
+            std::snprintf(last_symbol_, sizeof(last_symbol_), "%.*s", static_cast<int>(nm.size()), nm.data());
             return status::symbol_not_found;
         }
         // For weak symbols defined here, look up canonical ODR address in sym_index!
@@ -990,9 +1044,16 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
         const uint8_t type = static_cast<uint8_t>(r_info & 0xFFu);
         const uint32_t P   = tbase + r_off;
         if (rela) {
-            if (type == loader::riscv::R_ALIGN || type == loader::riscv::R_RELAX) return status::ok;
+            if (type == 0u /* R_RISCV_NONE */ || type == loader::riscv::R_ALIGN ||
+                type == loader::riscv::R_RELAX) {
+                return status::ok;
+            }
             uint32_t S = 0u;
             if (auto st = resolve_sym(r_info >> 8, S); st != status::ok) return st;
+            if (type == kRvSetUleb128 || type == kRvSubUleb128) {
+                return apply_rv_uleb128(type == kRvSubUleb128, reinterpret_cast<uint8_t*>(pp), S + r_add)
+                           ? status::ok : status::unsupported_reloc;
+            }
             loader::riscv::context ctx{S, r_add, P, 0u};
             if (type == loader::riscv::R_PCREL_HI20) {
                 hic.push(P, S + r_add - P);
@@ -1934,6 +1995,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
             unload_app(&app);
             return status::out_of_memory;
         }
+        (void)app_heap_open(app.tlb_space, hblk, heap_bytes);
     }
 
     // Map each attached single-copy FK_SHLIB's fixed-VA CoW data template in app.tlb_space!
@@ -2000,6 +2062,7 @@ void loader_engine::unload_app(app_instance* app) noexcept {
     }
 
     unbind_app_veneers(*app);
+    app_heap_close(app->tlb_space);
 
     if (cfg_.tlb.space_destroy && app->tlb_space) {
         cfg_.tlb.space_destroy(cfg_.tlb.ctx, app->tlb_space);

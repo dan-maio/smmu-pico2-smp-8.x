@@ -19,8 +19,8 @@ from the main folder of the repository, on `agy-tlb-smmu-shared-8.x`.
 
 1. `git branch --show-current`, and check that `xpacks/.bin` exists. If not, stop
    and report it (`xpm install` is the user's decision).
-2. PC tests: `make -C agy-shlib/tests test`. Expected: 371 passed, 0 failed.
-3. QEMU: `make -C agy-shlib/tests qemu-test`. Expected: 25 / 0 and 27 / 0. Without
+2. PC tests: `make -C agy-shlib/tests test`. Expected: 409 passed, 0 failed.
+3. QEMU: `make -C agy-shlib/tests qemu-test`. Expected: 30 / 0 and 32 / 0. Without
    `qemu-system-arm`: skipped.
 4. Firmware, each preset:
    ```sh

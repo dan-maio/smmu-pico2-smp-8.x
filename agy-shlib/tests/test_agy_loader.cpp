@@ -16,6 +16,7 @@
  */
 
 #include "../core/agy_shell.hpp"
+#include "../core/app_heap.hpp"
 #include "../core/cpp_runtime.hpp"
 #include "../core/flash_store.hpp"
 #include "../core/mem_mgr.hpp"
@@ -27,6 +28,8 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1152,6 +1155,161 @@ void run(const std::string& dir) {
 
 } // namespace
 
+// ============================================================================
+// Test 11: the heap of each app, and the standard C++ library for several apps
+// ============================================================================
+namespace cxx {
+
+using namespace agy::reloc;
+
+void heap() {
+    std::printf("[Test 11] a heap for each app\n");
+    alignas(4096) static uint8_t arena[512 * 1024];
+    auto& gm = agy::global_mem();
+    gm.init(arena, sizeof(arena), 16u, nullptr, 0u);
+    int   s1 = 0, s2 = 0;
+    void* first = gm.alloc(8192u);
+    CHECK(agy::app_heap_open(&s1, first, 8192u) && agy::app_heap_open(&s2, nullptr, 0u), "two apps");
+    CHECK(!agy::app_heap_open(&s1, nullptr, 0u), "an app has one heap");
+
+    // 20000 steps with blocks of both apps; each keeps its own pattern.
+    struct item { uint8_t* p; uint32_t n; uint8_t v; int* s; };
+    std::vector<item> live;
+    uint32_t          rnd = 12345u, bad = 0u, most = 0u;
+    auto next = [&rnd]() { rnd = rnd * 1103515245u + 12345u; return (rnd >> 16) & 0x7FFFu; };
+    auto drop = [&](size_t i) {
+        for (uint32_t k = 0u; k < live[i].n; ++k) bad += live[i].p[k] != live[i].v;
+        agy::app_heap_free(live[i].p);
+        live[i] = live.back();
+        live.pop_back();
+    };
+    for (uint32_t step = 0u; step < 20000u; ++step) {
+        if (live.size() < 700u && (next() % 5u) < 3u) {
+            const uint32_t n = (next() % 50u == 0u) ? 9000u : 1u + next() % 120u;
+            int*  s = (next() & 1u) ? &s1 : &s2;
+            auto* p = static_cast<uint8_t*>(agy::app_heap_alloc(s, n));
+            if (!p) { ++bad; continue; }
+            bad += (reinterpret_cast<uintptr_t>(p) & 7u) != 0u;
+            const auto v = static_cast<uint8_t>(step);
+            std::memset(p, v, n);
+            live.push_back({p, n, v, s});
+            if (live.size() > most) most = static_cast<uint32_t>(live.size());
+        } else if (!live.empty()) {
+            drop(next() % live.size());
+        }
+    }
+    CHECK(bad == 0u && most > 256u, "more small blocks than mem_mgr has, none damaged");
+    while (!live.empty()) drop(live.size() - 1u);
+    CHECK(bad == 0u && agy::app_heap_used(&s1) == 0u && agy::app_heap_used(&s2) == 0u, "all free again");
+    CHECK(gm.stats().sram_used_bytes == 8192u, "only the first block of the first app is kept");
+    void* p = agy::app_heap_alloc(&s1, 8000u);
+    CHECK(p != nullptr, "the free blocks are one again");
+    agy::app_heap_free(p);
+    agy::app_heap_free(p);
+    CHECK(agy::app_heap_used(&s1) == 0u, "freed twice: no harm");
+
+    static std::string order;
+    order.clear();
+    for (const char* n : {"a", "b", "c"}) (void)agy::app_heap_atexit(&s1, [](void* o) { order += static_cast<const char*>(o); }, const_cast<char*>(n));
+    agy::app_heap_run_atexit(&s2);
+    CHECK(order.empty(), "the other app's static objects stay");
+    agy::app_heap_run_atexit(&s1);
+    CHECK(order == "cba", "static objects: the last one is destroyed first");
+
+    for (int i = 0; i < 500; ++i) (void)agy::app_heap_alloc(&s2, 100u);
+    CHECK(gm.stats().sram_used_bytes > 50000u, "an app that frees nothing");
+    agy::app_heap_close(&s2);
+    agy::app_heap_close(&s1);
+    gm.free(first);
+    CHECK(gm.stats().sram_used_bytes == 0u, "all comes back when it is unloaded");
+}
+
+struct firmware { std::set<std::string> names; uint32_t thumb; };
+
+// The functions that the board's firmware has, from mk_libcxx.py --exports.
+bool fw_find(void* c, std::string_view nm, uint32_t& out) noexcept {
+    auto* f = static_cast<firmware*>(c);
+    auto  it = f->names.find(std::string(nm));
+    if (it == f->names.end()) return false;
+    out = (0x10002000u + static_cast<uint32_t>(std::distance(f->names.begin(), it)) * 0x20u) | f->thumb;
+    return true;
+}
+
+void libcxx(const std::string& dir, uint16_t machine, const std::string& suf) {
+    std::printf("[Test 11 - %s] libcxx: one copy for two apps and another library\n", suf.c_str());
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    firmware      fw{{}, machine == kMachineArm ? 1u : 0u};
+    std::ifstream in(dir + "/firmware-" + suf + ".txt");
+    for (std::string s; in >> s;) fw.names.insert(s);
+    CHECK(fw.names.size() > 100u, "the firmware's function list");
+
+    auto g = std::make_unique<regress::rig>();
+    for (const std::string& f : {"libcxx-" + suf + ".lib", "libwords-" + suf + ".lib", "app_cxx1-" + suf + ".elf", "app_cxx2-" + suf + ".elf"}) {
+        CHECK(g->sd.add_disk_file(f, dir + "/" + f), f.c_str());
+    }
+    g->store.init(g->nor.ops(), 1024u * 1024u, 1u);
+    loader_config c{};
+    c.machine              = machine;
+    c.share_va_base        = 0x6F001000u;
+    c.share_va_end         = 0x6FF00000u;
+    c.asid_veneer_va       = 0x6F000000u;
+    c.unresolved_trap_addr = 0x10001234u | fw.thumb;
+    c.veneer_sram_buf      = g->veneers;
+    c.veneer_run_base      = 0x20008000u;
+    c.app_globals_run_base = 0x20010000u;
+    c.flash                = &g->store;
+    c.catalog              = g->sd.ops();
+    c.runtime              = runtime_resolver{fw_find, &fw};
+    c.tlb                  = g->tlb.hooks();
+    CHECK(g->eng.init(c), "loader");
+
+    app_instance *a = nullptr, *b = nullptr;
+    const auto s1 = g->eng.load_app(("app_cxx1-" + suf + ".elf").c_str(), a);
+    const auto s2 = g->eng.load_app(("app_cxx2-" + suf + ".elf").c_str(), b);
+    CHECK(s1 == status::ok && s2 == status::ok, (std::string("two C++ apps: ") + status_name(s1) + " " + g->eng.last_symbol()).c_str());
+    if (!a || !b) return;
+    CHECK(g->eng.stats().shlib_links == 2u && a->nlibs == 2u && b->nlibs == 2u, "libcxx and libwords, linked once");
+    CHECK(a->libs[0] == b->libs[0] && a->libs[1] == b->libs[1] && std::string(a->libs[0]->name) == "libcxx-" + suf + ".lib",
+          "both apps use the same copies, libcxx first");
+    for (auto* l : {a->libs[0], a->libs[1]}) CHECK(l->hdr.import_count == 0u, "nothing is missing in the library");
+    if (machine == kMachineRiscv) {
+        // The unwind tables as an exception reads them: each entry has its head, and
+        // names a function inside the same module.
+        uint32_t entries = 0u, wrong = 0u;
+        auto walk = [&](uint32_t extent, const flash_obj_header& h) {
+            const uint8_t* code = g->nor.mem.data() + extent + h.code_off;
+            auto word = [&](uint32_t at) { uint32_t v; std::memcpy(&v, code + at, 4); return v; };
+            uint32_t at = h.eh_frame_off;
+            const uint32_t end = at + h.eh_frame_bytes;
+            while (at + 4u <= end && word(at) != 0u) {
+                if (word(at + 4u) != 0u) {
+                    ++entries;
+                    const uint32_t head = at + 4u - word(at + 4u);
+                    const uint32_t fn = h.code_run + at + 8u + word(at + 8u) - h.code_run;
+                    wrong += head < h.eh_frame_off || head >= at || word(head + 4u) != 0u ||
+                             fn >= h.code_bytes || word(at + 12u) == 0u || word(at + 12u) > h.code_bytes - fn;
+                }
+                at += 4u + word(at);
+            }
+            wrong += at + 4u != end;
+        };
+        for (auto* l : {a->libs[0], a->libs[1]}) walk(l->extent_off, l->hdr);
+        walk(a->extent_off, a->hdr);
+        CHECK(entries > 100u && wrong == 0u, "unwind tables: every entry is right");
+    }
+    void* pa = agy::app_heap_alloc(a->tlb_space, 100u);
+    void* pb = agy::app_heap_alloc(b->tlb_space, 100u);
+    CHECK(pa >= a->sram_heap && pa < static_cast<uint8_t*>(a->sram_heap) + 8192u &&
+          pb >= b->sram_heap && pb < static_cast<uint8_t*>(b->sram_heap) + 8192u, "each app has its own heap");
+    g->eng.unload_app(a);
+    g->eng.unload_app(b);
+    CHECK(g->tlb.spaces_alive == 0u && g->tlb.exidx_regs.empty() && g->tlb.eh_frame_regs.empty() &&
+          agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+}
+
+} // namespace cxx
+
 int main(int argc, char** argv) {
     // Initialize global mem_mgr with a 512 KB host SRAM arena for the test suite.
     alignas(4096) static uint8_t g_arena[512 * 1024];
@@ -1170,6 +1328,9 @@ int main(int argc, char** argv) {
     test_complex_cpp_multilib("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
     test_interactive_shell(mod_dir);
     regress::run(mod_dir);
+    cxx::heap();
+    cxx::libcxx(mod_dir, agy::reloc::kMachineArm, "arm");
+    cxx::libcxx(mod_dir, agy::reloc::kMachineRiscv, "riscv");
 
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);

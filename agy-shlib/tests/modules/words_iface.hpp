@@ -1,0 +1,13 @@
+#pragma once
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// A shared library that uses libcxx.lib too, with std:: types in its functions.
+namespace words {
+void add(const std::string& w);              // counts the word, for this app only
+int  count(const std::string& w);            // std::out_of_range if it is not there
+std::vector<std::string> sorted();           // all words, in order
+void clear();
+}

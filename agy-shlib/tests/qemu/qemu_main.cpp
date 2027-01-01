@@ -14,6 +14,7 @@
  */
 
 #include "../../core/agy_shell.hpp"
+#include "../../core/app_heap.hpp"
 #include "../../core/flash_store.hpp"
 #include "../../core/mem_mgr.hpp"
 #include "../../core/sd_fat_cache.hpp"
@@ -80,6 +81,16 @@ inline uint32_t irq_save() noexcept {
 
 inline void irq_restore(uint32_t pm) noexcept {
     __asm__ volatile("msr primask, %0" :: "r"(pm) : "memory");
+}
+
+// One lock for mem_mgr and the app heaps: no thread switch while it is held.
+uint32_t s_mem_depth = 0u, s_mem_pm = 0u;
+void mem_lock() noexcept {
+    const uint32_t pm = irq_save();
+    if (s_mem_depth++ == 0u) s_mem_pm = pm;
+}
+void mem_unlock() noexcept {
+    if (--s_mem_depth == 0u) irq_restore(s_mem_pm);
 }
 
 void uart_init() noexcept {
@@ -555,8 +566,9 @@ uint32_t agy_ticks_ms(void)            { return s_ticks_ms; }
 uint32_t agy_core_id(void)             { return 0u; }
 
 // ---- Exported C/C++ runtime wrappers ---------------------------------------
-void*  q_malloc(size_t n)              { return agy::global_mem().alloc(n ? n : 8u, 8u, agy::mem_tier::any); }
-void   q_free(void* p)                 { agy::global_mem().free(p); }
+const void* q_app()                    { return s_cur_thr >= 0 ? s_thr[s_cur_thr].space : nullptr; }
+void*  q_malloc(size_t n)              { return agy::app_heap_alloc(q_app(), n); }
+void   q_free(void* p)                 { agy::app_heap_free(p); }
 void*  q_calloc(size_t c, size_t s)    { void* p = q_malloc(c * s); if (p) std::memset(p, 0, c * s); return p; }
 void*  q_new(size_t n)                 { return (n >= 8192u) ? tlb_vmalloc(n) : q_malloc(n); }
 void   q_delete(void* p)               {
@@ -568,8 +580,8 @@ void   q_delete(void* p)               {
 void   q_delete_sz(void* p, size_t)    { q_delete(p); }
 void   q_pure_virt()                   { std::printf("[qemu] FATAL: pure virtual!\n"); qemu_exit(1); }
 void   q_unres_trap()                  { std::printf("[qemu] FATAL: unbound veneer trap!\n"); qemu_exit(1); }
-int    q_atexit(void (*)(void*), void*, void*) { return 0; }
-int    q_aeabi_atexit(void*, void (*)(void*), void*) { return 0; }
+int    q_atexit(void (*fn)(void*), void* o, void*) { return agy::app_heap_atexit(q_app(), fn, o) ? 0 : -1; }
+int    q_aeabi_atexit(void* o, void (*fn)(void*), void*) { return agy::app_heap_atexit(q_app(), fn, o) ? 0 : -1; }
 int    q_guard_acq(uint64_t* g)        { return (*reinterpret_cast<volatile uint8_t*>(g) == 0u) ? 1 : 0; }
 void   q_guard_rel(uint64_t* g)        { *reinterpret_cast<volatile uint8_t*>(g) = 1u; }
 void   q_guard_abt(uint64_t*)          {}
@@ -618,7 +630,8 @@ void (*__terminate_handler)() = qemu_terminate;
     X(_ZTVN10__cxxabiv119__pointer_type_infoE)                                 \
     X(_ZTISt9exception) X(_ZTVSt9exception) X(_ZNKSt9exception4whatEv)         \
     X(_ZNSt9exceptionD0Ev) X(_ZNSt9exceptionD1Ev) X(_ZNSt9exceptionD2Ev)       \
-    X(_ZTISt9bad_alloc) X(_ZTVSt9bad_alloc)                                    \
+    X(_ZTISt9bad_alloc) X(_ZTVSt9bad_alloc) X(_ZNKSt9bad_alloc4whatEv)         \
+    X(_ZNSt9bad_allocD0Ev) X(_ZNSt9bad_allocD1Ev) X(_ZNSt9bad_allocD2Ev)                                    \
     X(_ZTISt8bad_cast) X(_ZTISt10bad_typeid)                                   \
     X(__aeabi_d2f) X(__aeabi_f2d)                                              \
     X(__aeabi_dadd) X(__aeabi_dsub) X(__aeabi_dmul) X(__aeabi_ddiv)            \
@@ -703,6 +716,7 @@ int exec_loaded_app(const agy::reloc::app_instance& app, int argc, char** argv) 
     using entry_fn_t = int (*)(int, char**);
     const uint32_t ep = (app.hdr.code_run + app.hdr.entry_off) | 1u;
     const int rc = reinterpret_cast<entry_fn_t>(ep)(argc, argv);
+    agy::app_heap_run_atexit(app.tlb_space);
 
     run_arr(app.hdr.fini_base, app.hdr.fini_count, true);
     for (uint32_t i = app.nlibs; i > 0u; --i)
@@ -859,7 +873,7 @@ int q_run_app(void*, const char* nm, int argc, char** argv) noexcept {
     agy::reloc::app_instance* app = nullptr;
     auto st = s_loader.load_app(nm, app, 8192u, 8192u);
     if (st != agy::reloc::status::ok || !app) {
-        std::printf("[qemu] load '%s' failed: %s\n", nm, agy::reloc::status_name(st));
+        std::printf("[qemu] load '%s' failed: %s %s\n", nm, agy::reloc::status_name(st), s_loader.last_symbol());
         return -1;
     }
     auto* sp = static_cast<tlb_space_t*>(app->tlb_space);
@@ -965,6 +979,9 @@ void* qemu_test_thread(void*) {
     uint32_t psram_sz = AGY_QEMU_PSRAM ? kPsramBytes : 0u;
 
     agy::mem_tlb_hooks mh{};
+    mh.lock   = mem_lock;
+    mh.unlock = mem_unlock;
+    agy::app_heap_set_lock(mem_lock, mem_unlock);
     QCHECK(agy::global_mem().init(reinterpret_cast<void*>(alo), asz, 64u, psram_p, psram_sz, mh),
            "mem_mgr init");
 
@@ -1068,6 +1085,16 @@ void* qemu_test_thread(void*) {
            "LIVE Cortex-M33 CONCURRENT: demo app_mt_cpp + app_mt_cpp2 (concurrent threads + exceptions + Mode B!)");
 
     QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
+
+    // The standard C++ library (libcxx), one copy for two apps and for libwords.
+    const auto cxx0 = s_loader.stats();
+    const auto mem0 = agy::global_mem().stats();
+    QCHECK(agy::shell_exec_line(sh, "run app_cxx1") == 0, "app_cxx1: vector, string, map, threads, libwords");
+    QCHECK(agy::shell_exec_line(sh, "run app_cxx2") == 0, "app_cxx2: the same library");
+    QCHECK(agy::shell_exec_line(sh, "demo app_cxx1 app_cxx2") == 0, "app_cxx1 and app_cxx2 together");
+    QCHECK(s_loader.stats().shlib_links == cxx0.shlib_links + 2u, "libcxx and libwords linked once");
+    QCHECK(agy::global_mem().stats().sram_used_bytes == mem0.sram_used_bytes &&
+           agy::global_mem().stats().ext_used_bytes == mem0.ext_used_bytes, "C++ apps give all memory back");
 
     // 6. Live shell libs, mem, real FAT32 rm (<name>, *.elf, *), and flash-clear!
     QCHECK(agy::shell_exec_line(sh, "libs") == 0, "shell: libs");

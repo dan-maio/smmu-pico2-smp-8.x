@@ -164,7 +164,7 @@ What this single command builds and verifies:
 
 1. Compiles `libdsp.so`, `native_alpha`, and `native_beta` natively on Linux and runs them to confirm reciprocal C++ virtual dispatch (`[ALPHA] avg=7.50`, `[BETA] avg=-1.00`).
 2. Cross-compiles the **real** ARM Cortex-M33 and RISC-V Hazard3 `ET_REL` binaries (`libdsp-{arm,riscv}.lib` and `app_{alpha,beta,gamma}-{arm,riscv}.elf`) with `-fno-pic -r`.
-3. Runs `test_agy_loader` (**372 checks in `cortex-m33-pico2-smp-8.x`**, **371 in `mmu-pico2-smp-8.x`**), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`).
+3. Runs `test_agy_loader` (**410 checks in `cortex-m33-pico2-smp-8.x`**, **409 in `mmu-pico2-smp-8.x`**), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`).
 
 ## 5.2 Build the RP2350 Firmware & SD-Card Modules
 
@@ -256,12 +256,14 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,300 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,376 B |
-| Pico 2 (no PSRAM) | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,140 B |
-| Pico 2 (no PSRAM) | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,376 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 8,052 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,520 B |
+| Pico 2 (no PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
+| Pico 2 (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,456 B |
 | WeAct RP2350B (no PSRAM) | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,140 B |
 | WeAct RP2350B (no PSRAM) | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,408 B |
+
+The WeAct results are from before the four checks with `libcxx` were added.
 
 The main stack is 12,288 bytes.
 
@@ -269,8 +271,9 @@ The main stack is 12,288 bytes.
 
 - **A library cannot use a variable or the type information (RTTI) of an app.** A call from the library to the app goes through a small jump in SRAM; a variable has no such jump. The loader refuses the app with `data_import` and prints the symbol's name. Use a function of the app that returns the value, and define the key function of a shared base class in the library.
 - **The loader looks at the first 64 `.lib` files of the ISA on the card.** Names may have up to 23 characters.
-- **A module can use only the functions that the firmware gives,** and those of other modules. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
-- **`std::vector`, `std::string` and `std::map` cannot be used:** the modules are built without the full C++ library. Arrays, `new` and your own templates work.
+- **A module can use only the functions that the firmware gives,** and those of other modules, among them `libcxx.lib`. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
+- **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map` and many others, one copy for all apps. Not there: `<iostream>`, `std::thread`, `std::mutex`, `std::stod`.
+- **A `std::shared_ptr` used by two threads needs a lock** (`agy::rtos::Mutex`): its counter is not atomic.
 - **Stacks are small:** 8 KB for an app, 6 KB for a thread unless it asks for more. Big data goes in virtual memory (`agy_vmalloc`).
 - **Two libraries that need each other** are not linked as one unit: one of them reaches the other through an SRAM veneer, so this works for functions, not for variables or type information.
 - **A changed file is noticed at the next start of an app.** A library that is in use stays as it is until the last app that uses it ends. A changed library also relinks the libraries that use it, and a changed firmware relinks everything.

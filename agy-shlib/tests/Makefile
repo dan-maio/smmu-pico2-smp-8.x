@@ -23,7 +23,7 @@ ARM_ET_FLAGS    := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -
                    -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fno-exceptions -fno-rtti \
                    -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(ET_LD)
 ARM_ET_EH_FLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
-                   -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
+                   -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
                    -r -Wl,--force-group-allocation -T $(ET_LD)
 
 RV_ET_FLAGS     := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
@@ -32,7 +32,7 @@ RV_ET_FLAGS     := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmode
                    -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(ET_LD)
 RV_ET_EH_FLAGS  := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
                    -mno-relax -msmall-data-limit=0 \
-                   -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
+                   -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
                    -r -Wl,--force-group-allocation -T $(ET_LD)
 
 HOST_CXX   := g++
@@ -45,6 +45,7 @@ ET_MODS := \
     $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf
 
 TEST_MODS := $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf
+CXX_MODS  := $(foreach i,arm riscv,$(OUT)/libcxx-$(i).lib $(OUT)/libwords-$(i).lib $(OUT)/app_cxx1-$(i).elf $(OUT)/app_cxx2-$(i).elf)
 
 NATIVE_BINS := \
     $(OUT)/libdsp.so $(OUT)/native_alpha $(OUT)/native_beta \
@@ -52,7 +53,7 @@ NATIVE_BINS := \
 
 .PHONY: all test qemu-test clean
 
-all: $(OUT)/test_agy_loader $(ET_MODS) $(TEST_MODS) $(NATIVE_BINS)
+all: $(OUT)/test_agy_loader $(ET_MODS) $(TEST_MODS) $(CXX_MODS) $(NATIVE_BINS)
 
 $(OUT):
 	mkdir -p $(OUT)
@@ -133,8 +134,37 @@ $(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf: $(OUT)/%
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
+# ---- The standard C++ library, and two apps and a library that use it
+LIBCXX_SRC := ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../core/cpp_runtime.cpp $(ET_LD)
+$(OUT)/libcxx-arm.lib: $(LIBCXX_SRC) | $(OUT)
+	python3 ../libcxx/mk_libcxx.py --cxx $(ARM_CXX) --isa arm --out $@ --exports $(OUT)/firmware-arm.txt -- $(filter -m%,$(ARM_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti
+
+$(OUT)/libcxx-riscv.lib: $(LIBCXX_SRC) | $(OUT)
+	python3 ../libcxx/mk_libcxx.py --cxx $(RV_CXX) --isa riscv --out $@ --exports $(OUT)/firmware-riscv.txt -- $(filter -m%,$(RV_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti
+
+CXX_DEPS := modules/words_iface.hpp modules/cxx_checks.hpp ../examples/agy_rt.h ../examples/agy_rtos.hpp $(ET_LD)
+$(OUT)/libwords-arm.lib: modules/libwords.cpp $(CXX_DEPS) | $(OUT)
+	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -Wall -Wextra $< -o $@.full
+	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
+	rm -f $@.full
+
+$(OUT)/libwords-riscv.lib: modules/libwords.cpp $(CXX_DEPS) | $(OUT)
+	$(RV_CXX) $(RV_ET_EH_FLAGS) -Wall -Wextra $< -o $@.full
+	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
+	rm -f $@.full
+
+$(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) | $(OUT)
+	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
+	rm -f $@.full
+
+$(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) | $(OUT)
+	$(RV_CXX) $(RV_ET_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
+	rm -f $@.full
+
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
-$(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp \
+$(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
                         ../core/sd_fat_cache.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                         ../core/cpp_runtime.cpp | $(OUT)
 	$(HOST_CXX) $(HOST_FLAGS) $^ -o $@
@@ -176,12 +206,13 @@ QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
                $(REPO_ROOT)/tlb_smmu/src/backends/backend_tiered.c
 QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
 QEMU_CXX_SRCS := qemu/qemu_main.cpp \
-                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/sd_fat_cache.cpp \
+                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/sd_fat_cache.cpp \
                  ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
                  $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf \
-                 $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf
+                 $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf \
+                 $(OUT)/libcxx-arm.lib $(OUT)/libwords-arm.lib $(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf
 QEMU_LDFLAGS  := -nostartfiles --specs=nano.specs -u _printf_float -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
                  -T qemu/mps2_an505.ld
 

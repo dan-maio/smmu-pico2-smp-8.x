@@ -110,17 +110,18 @@ make -C agy-shlib/tests test
 1. **Native Linux C++ reciprocal virtual & multithreaded C++20 demos** (verifies the exact same C++20 source code compiles and executes cleanly with host `g++`):
    - `native_alpha` / `native_beta`: single `libdsp.so` + `AlphaFilter` (`avg=7.50`) / `BetaFilter` (`avg=-1.00`).
    - `native_mt_cpp` / `native_mt_cpp2`: multi-library `libcompute.so → libbroker.so` with `BoundedQueue<T, 16>`, `StatsReducer<float/int32_t>`, cross-library `broker::RangeError` exceptions + RTTI `dynamic_cast`, and concurrent worker threads (`mean=37.00` and `mean=135.00`).
-2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 371 assertions, 0 failures:**
+2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 409 assertions, 0 failures:**
    - **Test 1–5:** `mem_mgr` dynamic SRAM + 8 MB PSRAM extension, `sd_fat_cache` LRU cache, `flash_store` CRC-32 dual-copy persistence, and `sym_index` ODR weak/strong rules.
    - **Test 6 (Real ARM & RISC-V `ET_REL` — `libdsp` + 3 apps):** Loads `libdsp` **once** (`shlib_links=1`), links `app_alpha`, `app_beta`, and `app_gamma`, verifies Mode A/B veneers, `__agy_unresolved_trap`, Flash vtables, warm cache hit (`0` relinks), and ~98.5% SD cache hit rate.
    - **Test 7 (Real ARM & RISC-V `ET_REL` — Complex C++20 Multi-Lib + Templates + Exceptions + RTTI + µOS++ RTOS):** Loads `app_mt_cpp` and `app_mt_cpp2` concurrently, verifies **transitive lib-to-lib dependency resolution** (`libbroker` before `libcompute`, **0 veneers** between libs so RTTI `_ZTI*` resolves directly in Flash XIP!), verifies ARM `.ARM.exidx` AND zero-terminated RISC-V DWARF `.eh_frame` registration/unregistration, Mode A ↔ Mode B upgrade for `broker::app_validate_job`, and zero leaks.
    - **Test 8 (Interactive Shell CLI):** Verifies `help`, `ls [glob]`, `run <short-name>`, concurrent `demo` (Mode B per-ASID active), `ps`, `libs`, `mem`, `flash-clear` (active-app guard + full format), and microSD `rm <exact>`, `rm *.elf`, and `rm *`.
    - **Test 10 (Hardware-Hardening Regressions):** Verifies automatic Flash cache invalidation across firmware rebuilds (`runtime_abi_id`), transitive relinking when an upstream `.lib` changes on microSD (with and without reboot), clean `status::data_import` rejection for Lib→App variable/RTTI imports, >20 `.lib` discovery (`kMaxCardLibs = 64`), and internal-SRAM-only NOR Flash programming buffers.
+   - **Test 11 (the C++ library and the heap of each app):** 20,000 random steps on two app heaps, the order of static destructors, and `libcxx` linked **once** for two apps and another library, on ARM and RISC-V, with every entry of the RISC-V unwind tables checked and nothing left behind.
 
 Look for the final summary line:
 
 ```text
-  Agy-ShLib Test Suite: 371 passed, 0 failed
+  Agy-ShLib Test Suite: 409 passed, 0 failed
 ```
 
 ## 4.2 Live ARM Cortex-M33 Hardware-Emulation Tests in QEMU (`qemu-test`)
@@ -134,8 +135,8 @@ make -C agy-shlib/tests qemu-test
 Expected output:
 
 ```text
-  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 25 passed, 0 failed
-  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 27 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 30 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 32 passed, 0 failed
 ```
 
 ## 4.3 Optional On-Board Self-Test Firmware (`-DAGY_BOARD_TEST=ON`)
@@ -148,16 +149,20 @@ cmake --preset agy-arm -DAGY_BOARD_TEST=ON
 cmake --build --preset agy-arm
 ```
 
-It writes the example modules and 8 test modules to the main folder of the card (**files with the same names are replaced**) and removes the 8 test modules at the end. It takes about half a minute. Flash `build/<preset>/agy-shlib-<arch>.elf` as in section 7.2; the last line on UART0 gives the result.
+It writes the example modules and 11 test modules to the main folder of the card (**files with the same names are replaced**) and removes the 11 test modules at the end. It takes about half a minute. Flash `build/<preset>/agy-shlib-<arch>.elf` as in section 7.2; the last line on UART0 gives the result.
 
 **Measured on 1 January 2027:**
 
 | Board | ISA | First start | After a restart | Main stack never used (of 12,288 B) |
 |---|---|---|---|---:|
-| Pico 2 | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,140 B |
-| Pico 2 | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,376 B |
+| Pico 2 | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
+| Pico 2 | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,456 B |
 | WeAct RP2350B | ARM | 23 passed, 0 failed | 24 passed, 0 failed | 8,140 B |
 | WeAct RP2350B | RISC-V | 23 passed, 0 failed | 24 passed, 0 failed | 5,408 B |
+
+The WeAct results are from before the four checks with `libcxx` were added.
+
+The RISC-V image of this test is larger than 512 KB, so in this build only, the Flash store starts at `0x100C0000` instead of `0x10080000`.
 
 After a restart there is one more check: `app_alpha` must start from the Flash with nothing linked again.
 
@@ -212,9 +217,9 @@ Each build produces **both** the bootable RP2350 firmware `.elf` **and** the SD-
 
 | Preset | Firmware ELF | SD-Card Folder (`*.lib`, `*.elf`) | `.text` Size | Dynamic SRAM Arena |
 |---|---|---|---:|---:|
-| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 188,236 B | **248 KB** (62 frames) |
-| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 227,512 B | **220 KB** (55 frames) |
-| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 188,236 B | **248 KB** (62 frames) |
+| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 189,876 B | **248 KB** (62 frames) |
+| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 229,088 B | **220 KB** (55 frames) |
+| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 189,876 B | **248 KB** (62 frames) |
 | `agy-psram-arm` | `build/agy-psram-arm/agy-shlib-arm.elf` | `build/agy-psram-arm/sdcard/` | 189,308 B | **340 KB** (85 frames) + 8 MB PSRAM |
 
 Each `sdcard/` directory contains **eight** pure-relocation (`ET_REL`) files (where `<arch>` is `arm` or `riscv`):
@@ -363,20 +368,22 @@ You can build your own shared libraries and applications without modifying the f
 
 ## 8.1 C++ Rules to Keep in Mind
 
-1. **Minimal vs. Full C++20 flags:** Use `-fno-pic -r -ffreestanding -nostdlib -std=gnu++20`. For minimal footprint add `-fno-exceptions -fno-rtti -fno-threadsafe-statics`; for **C++ exceptions, RTTI (`dynamic_cast`), and templates** across `.lib` ↔ `.elf` boundaries use **`-fexceptions -frtti`** (and on RISC-V omit `-fno-unwind-tables` so GCC emits `.eh_frame`, which `agy::reloc` zero-terminates and registers automatically).
+1. **Minimal vs. Full C++20 flags:** Use `-fno-pic -r -nostdlib -std=gnu++20`, and `-ffreestanding` for small modules that do not use the standard C++ library (rule 9). For minimal footprint add `-fno-exceptions -fno-rtti -fno-threadsafe-statics`; for **C++ exceptions, RTTI (`dynamic_cast`), and templates** across `.lib` ↔ `.elf` boundaries use **`-fexceptions -frtti`** (and on RISC-V omit `-fno-unwind-tables` so GCC emits `.eh_frame`, which `agy::reloc` zero-terminates and registers automatically).
 2. **µOS++ IIIe SMP threads & sync:** Include `agy-shlib/examples/agy_rtos.hpp` (`agy::rtos::Thread`, `Mutex`, `LockGuard<M>`, `CondVar`, `Semaphore`) — worker threads spawned by an app automatically inherit its `tlb-smmu` address space (CoW globals + VRAM) and get their own per-thread `__cxa_get_globals` exception slot.
 3. **Give every virtual class (including custom `std::exception` subclasses) an out-of-line key function** (e.g., define its virtual destructor in its `.cpp` file) so GCC emits one strong vtable and `_ZTI*` RTTI record in `.rodata`.
 4. **Apps link with `agy-shlib/examples/crt0_agy.c`** (runs `.init_array`, `main(argc, argv)`, `.fini_array`). Libraries omit `crt0_agy.c`; `agy::reloc` invokes their `.init_array` in topological dependency order (`libbroker` before `libcompute`).
 5. **Extended virtual memory:** Any app or library can call `agy_vmalloc(size)` / `agy_vfree(ptr)` (declared in `agy-shlib/examples/agy_rt.h`) to allocate megabytes of virtual data in the `libtlb_smmu` window (32 MB on Pico 2, 256 MB with PSRAM).
 6. **A library never uses a variable or the type information of an app.** Only calls can go through an SRAM veneer. The loader refuses such an app (`data_import`, with the symbol's name). Let the app give the value through a function, and define the key function of a base class that the library derives from or casts to in the library (`-fno-rtti` modules need no type information).
 7. **File names:** up to 23 characters, ending in `-arm.lib` / `-riscv.lib` for libraries. The loader looks at up to 64 libraries of its ISA on the card.
-8. **Only the functions of the firmware:** a module can use what is in the `AGY_EXP` list of `agy-shlib/core/cpp_runtime.cpp`, and what other modules export. If an app needs another function, the loader refuses it (`symbol_not_found`). If a library does, the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
-9. **No `std::vector`, `std::string` or `std::map`:** the modules are built with `-ffreestanding`, and the compiler refuses these headers. Headers such as `<array>`, `<span>`, `<optional>`, `<atomic>`, `<tuple>` and `<algorithm>` do compile.
+8. **Only the functions that somebody gives:** a module can use what is in the `AGY_EXP` list of `agy-shlib/core/cpp_runtime.cpp`, in `agy-shlib/libcxx/symbols.txt`, and what other modules export. If an app needs another function, the loader refuses it (`symbol_not_found`, with the name). If a library does, the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
+9. **The standard C++ library** (`std::vector`, `std::string`, `std::map`, `std::function`, ...) works with `libcxx-arm.lib` / `libcxx-riscv.lib` on the card. The build makes it in `sdcard/`. Compile with `-fexceptions -frtti -fno-builtin-printf` and without `-ffreestanding`. There is one copy for all apps, and each app has its own heap. Not there: `<iostream>`, `std::thread`, `std::mutex`, `std::stod`. **A `std::shared_ptr` used by two threads needs an `agy::rtos::Mutex`:** its counter is not atomic. On RISC-V do not add `-Wl,--gc-sections` to a module with exceptions: with `-r` the GNU linker damages the unwind table, and the first exception ends in a trap.
 10. **Small stacks:** 8 KB for an app, 6 KB for an `agy::rtos::Thread` unless it asks for more. Put big data in `agy_vmalloc()`.
 
 The reasons for these limits are in `cpp-agy.md`, section 5.
 
 ## 8.2 Exact Standalone Compile Commands
+
+These are for small modules without the standard C++ library. For a module that uses it (rule 9), replace `-ffreestanding` with `-fno-builtin-printf`, and replace `-fno-exceptions -fno-rtti -fno-threadsafe-statics` with `-fexceptions -frtti`. On RISC-V also leave out `-fno-asynchronous-unwind-tables -fno-unwind-tables`.
 
 ### ARM Cortex-M33 (`.lib` and `.elf`)
 
@@ -465,6 +472,6 @@ pandoc readme-agy-shared.md -o readme-agy-shared.pdf --from=markdown \
 - **`warning: no FAT32 card detected` on UART0:** Verify SPI0 wiring (`GP16`–`GP19`), 3.3 V power, and that Partition 1 was formatted with `scripts/format-sdcard.sh`.
 - **OpenOCD cannot attach to a stuck board:** Always run Step 1 (`set RESCUE 1`) before Step 2 (`program ... verify`).
 - **`load '...' failed: data_import <symbol>`:** a library uses a variable or the type information of the app: see rule 6 in section 8.1.
-- **`load '...' failed: symbol_not_found`:** the `.lib` that has the symbol is not on the card, its name is longer than 23 characters, there are more than 64 libraries of this ISA on the card, or the app uses a function that the firmware does not have (rule 8 in section 8.1).
+- **`load '...' failed: symbol_not_found`:** the `.lib` that has the symbol is not on the card, its name is longer than 23 characters, there are more than 64 libraries of this ISA on the card, or the app uses a function that nobody gives (rule 8 in section 8.1). The loader prints the name. If it is a function of the standard library, add it to `agy-shlib/libcxx/symbols.txt`.
 - **`called unbound external app symbol veneer`:** a library called a function that neither the app nor the firmware has.
-- **`This header is not available in freestanding mode`:** a header such as `<vector>` or `<string>`: see rule 9 in section 8.1.
+- **`This header is not available in freestanding mode`:** leave `-ffreestanding` out, and put `libcxx` on the card: see rule 9 in section 8.1.

@@ -43,6 +43,14 @@ else ()
   set (AGY_STORE_BYTES 3670016)  # 3.5 MB persistent XIP store!
 endif ()
 
+# The board test has all modules in its image; for RISC-V they need more than 512 KB,
+# so there (and only there) the store starts 256 KB later.
+option (AGY_BOARD_TEST "Run the board test at start, then the shell" OFF)
+if (AGY_BOARD_TEST AND CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (AGY_STORE_BASE 0x100C0000)
+  math (EXPR AGY_STORE_BYTES "${AGY_STORE_BYTES} - 262144")
+endif ()
+
 # ---- Reuse µOS++ IIIe SMP & SCL headers from repo build/xpacks (patch-free smp-8.1) ----
 set (UOS_XPACKS_DIR "${REPO_ROOT}/build/xpacks" CACHE PATH "xpacks clone directory")
 set (UOS_KERNEL_DIR "${UOS_XPACKS_DIR}/@micro-os-plus/micro-os-plus-iii")
@@ -138,6 +146,7 @@ add_executable (${FW_NAME}
   "${PROJECT_SOURCE_DIR}/core/main.cpp"
   "${PROJECT_SOURCE_DIR}/core/agy_shell.cpp"
   "${PROJECT_SOURCE_DIR}/core/mem_mgr.cpp"
+  "${PROJECT_SOURCE_DIR}/core/app_heap.cpp"
   "${PROJECT_SOURCE_DIR}/core/sd_fat_cache.cpp"
   "${PROJECT_SOURCE_DIR}/core/flash_store.cpp"
   "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
@@ -236,7 +245,8 @@ set (MOD_COMMON ${MOD_ARCH} -Os -ffreestanding -nostdlib -fno-pic
                 -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
 set (MOD_CXX_FLAGS -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics)
 
-set (MOD_COMMON_EH ${MOD_ARCH_EH} -Os -ffreestanding -nostdlib -fno-pic
+# Full C++: the standard headers too (libcxx.lib on the card has their functions).
+set (MOD_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -nostdlib -fno-pic
                    -Wall -Wextra -r -Wl,--force-group-allocation
                    -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
 set (MOD_CXX_EH_FLAGS -std=gnu++20 -fexceptions -frtti)
@@ -276,6 +286,23 @@ foreach (_app IN ITEMS app_alpha app_beta app_gamma)
     VERBATIM)
   list (APPEND SD_MODULES "${_out}")
 endforeach ()
+
+# ---- The standard C++ library, one copy for all apps and libraries ------------
+find_package (Python3 REQUIRED COMPONENTS Interpreter)
+set (LIBCXX_OUT "${SD_OUT}/libcxx-${MOD_SUF}.lib")
+add_custom_command (
+  OUTPUT "${LIBCXX_OUT}"
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/libcxx/mk_libcxx.py"
+          --cxx "${CMAKE_CXX_COMPILER}" --isa ${MOD_SUF} --out "${LIBCXX_OUT}"
+          -- ${MOD_ARCH_EH} -Os ${MOD_CXX_EH_FLAGS}
+  DEPENDS "${PROJECT_SOURCE_DIR}/libcxx/mk_libcxx.py"
+          "${PROJECT_SOURCE_DIR}/libcxx/symbols.txt"
+          "${PROJECT_SOURCE_DIR}/libcxx/glue.cpp"
+          "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
+          "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+  COMMENT "Building the shared C++ library libcxx-${MOD_SUF}.lib"
+  VERBATIM)
+list (APPEND SD_MODULES "${LIBCXX_OUT}")
 
 # ---- Complex C++20 Multi-Library Modules (-fexceptions -frtti + µOS++ SMP) --
 foreach (_lib IN ITEMS libbroker libcompute)
@@ -324,11 +351,10 @@ add_custom_target (agy-sd-modules ALL DEPENDS ${SD_MODULES})
 
 # ---- Test of the firmware on a board: cmake --preset <p> -DAGY_BOARD_TEST=ON -
 # The modules are inside the image; the test writes them to the card.
-option (AGY_BOARD_TEST "Run the board test at start, then the shell" OFF)
 if (AGY_BOARD_TEST)
   set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
   set (BT_MODULES ${SD_MODULES})
-  foreach (_m IN ITEMS libvar librtti app_var app_rtti app_static app_vram libwork app_work)
+  foreach (_m IN ITEMS libvar librtti app_var app_rtti app_static app_vram libwork app_work libwords app_cxx1 app_cxx2)
     if (_m MATCHES "^lib")
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
       set (_crt)
@@ -342,7 +368,8 @@ if (AGY_BOARD_TEST)
       COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS}
               -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
-      DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp" ${_crt}
+      DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp"
+              "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" ${_crt}
               "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
       VERBATIM)
     list (APPEND BT_MODULES "${_o}")

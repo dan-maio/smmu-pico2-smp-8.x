@@ -41,10 +41,12 @@ cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm
 
 Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-arm.elf`, `app_gamma-arm.elf`, plus the C++20 multi-library template/exception/µOS++ SMP modules `libbroker-arm.lib`, `libcompute-arm.lib`, `app_mt_cpp-arm.elf`, `app_mt_cpp2-arm.elf`) onto the microSD FAT32 Partition 1 and flash `build/agy-arm/agy-shlib-arm.elf`.
 
+`sdcard/` also has `libcxx-arm.lib`, the standard C++ library (`std::vector`, `std::string`, `std::map`, ...), one copy for all apps. Copy it too if an app uses it: [`../cpp-agy.md`](../cpp-agy.md), section 5.5.
+
 ### 3. Run the Test on a Board
 
 ```sh
 cmake --preset agy-arm -DAGY_BOARD_TEST=ON && cmake --build --preset agy-arm
 ```
 
-The modules are inside this firmware: it writes them to the card, runs them and prints the result on UART0. Pico 2 and WeAct RP2350B, 1 January 2027, ARM and RISC-V: 23 passed, 0 failed; after a restart 24 passed, 0 failed. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.
+The modules are inside this firmware: it writes them to the card, runs them and prints the result on UART0. Pico 2, 1 January 2027, ARM and RISC-V: 27 passed, 0 failed; after a restart 28 passed, 0 failed. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.

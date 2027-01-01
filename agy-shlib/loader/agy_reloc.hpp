@@ -222,7 +222,8 @@ public:
     sym_index(const sym_index&) = delete;
     sym_index& operator=(const sym_index&) = delete;
 
-    bool   init(uint32_t capacity_pow2) noexcept;
+    /// @p name_bytes: for all names with their ends; 0 = 48 for each place.
+    bool   init(uint32_t capacity_pow2, uint32_t name_bytes = 0u) noexcept;
     void   destroy() noexcept;
 
     status insert(std::string_view name, uint32_t addr, bind_t bind,

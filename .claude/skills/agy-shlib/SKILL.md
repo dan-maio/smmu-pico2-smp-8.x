@@ -25,7 +25,9 @@ relocatable files (`-fno-pic -r`), no GOT or PLT.
 | `agy-shlib/core/flash_store.*` | linked copies in the flash, two directories |
 | `agy-shlib/core/sd_fat_cache.*` | sector cache for the card |
 | `agy-shlib/core/cpp_runtime.*` | functions exported to modules, `runtime_abi_id()` |
+| `agy-shlib/core/app_heap.*` | a heap and an atexit list for each app |
 | `agy-shlib/core/agy_shell.*` | shell on UART0 |
+| `agy-shlib/libcxx/` | the standard C++ library as `libcxx-<isa>.lib`: `symbols.txt` (what it gives), `mk_libcxx.py` |
 | `agy-shlib/loader/` | `agy_reloc.*` (linking, caches), `veneer_emit.hpp` |
 | `agy-shlib/examples/` | `libdsp`, `libbroker`, `libcompute`, five apps |
 | `agy-shlib/tests/` | PC tests, `qemu/`, `board/`, `modules/` |
@@ -35,8 +37,8 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, 32 MB
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 371 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 25 / 0 (SRAM), 27 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 409 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 30 / 0 (SRAM), 32 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -46,9 +48,29 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 188,236 B text, 248 KB arena (62 frames); RISC-V 227,512 B, 220 KB (55).
+Sizes on 1 January 2027: Arm 189,876 B text, 248 KB arena (62 frames); RISC-V 229,088 B, 220 KB (55).
+
+## The standard C++ library (`libcxx`)
+
+- One copy for all apps and libraries; each app has its own variables and heap.
+- `symbol_not_found <name>` for a standard function: add it to `libcxx/symbols.txt`.
+  `mk_libcxx.py` stops if something is missing or would be there twice.
+- RISC-V: GNU ld with `-r --gc-sections` damages `.eh_frame` (relocations stay at the
+  old places), and the first exception ends in a trap (`mcause=5` in `strlen`, called
+  by `get_cie_encoding`). `mk_libcxx.py` cleans the table itself and checks it; the PC
+  test walks it. Do not use `--gc-sections` for other RISC-V modules with exceptions.
+- QEMU runs Arm only: after a change in `libcxx` or the loader, run RISC-V on a board.
+- Never add `strtod`/`strtof` (memory pool shared by threads, never freed).
+- `std::shared_ptr` between threads needs an `agy::rtos::Mutex`: counter not atomic.
+- Modules that use it: no `-ffreestanding`, but `-fno-builtin-printf -fexceptions -frtti`.
+- A function new in `AGY_EXP` must also go into the list in `tests/qemu/qemu_main.cpp`.
 
 ## Board test
+
+The RISC-V test firmware is larger than 512 KB, so in that build the flash store
+starts at `0x100C0000`. The WeAct counts are older than the four `libcxx`
+checks: expect 27 / 0, then 28 / 0.
+
 
 `-DAGY_BOARD_TEST=ON` puts the modules in the firmware. At boot it writes them to
 the card, runs them and counts in `agy_bt_pass`, `agy_bt_fail`, `agy_bt_done`.
@@ -62,7 +84,7 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 23 / 0, then 24 / 0 | 23 / 0, then 24 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 27 / 0, then 28 / 0 | 27 / 0, then 28 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 23 / 0, then 24 / 0 | 23 / 0, then 24 / 0 |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that

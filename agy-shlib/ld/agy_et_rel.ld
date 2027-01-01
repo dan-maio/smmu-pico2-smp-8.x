@@ -7,6 +7,9 @@
  * and RISC-V DWARF (.eh_frame / .gcc_except_table) unwind tables for full C++
  * exceptions & RTTI across single-copy shared libraries.
  */
+/* Each module has its own; the firmware's atexit list does not use the value. */
+PROVIDE_HIDDEN(__dso_handle = 0);
+
 SECTIONS {
     .text : {
         *(.text.app_entry)
@@ -25,6 +28,7 @@ SECTIONS {
     }
     .eh_frame : {
         KEEP(*(.eh_frame))
+        KEEP(*(.agy_eh_frame)) /* libcxx/mk_libcxx.py */
     }
     .init_array : {
         KEEP(*(SORT(.init_array.*)))

@@ -1,4 +1,5 @@
 #include "cpp_runtime.hpp"
+#include "app_heap.hpp"
 #include "mem_mgr.hpp"
 #include "../loader/agy_reloc.hpp"
 
@@ -241,12 +242,21 @@ namespace agy {
 namespace {
 
 // ---- Exported C/C++ memory & standard helpers ------------------------------
+// Each app has its own heap (app_heap.hpp); the firmware uses mem_mgr.
+const void* this_app() noexcept {
+#if defined(AGY_HW_BUILD)
+    return tlb_current_space();
+#else
+    return nullptr;
+#endif
+}
+
 extern "C" void* agy_rt_malloc(size_t n) {
-    return global_mem().alloc(n ? n : 8u, 8u, mem_tier::any);
+    return app_heap_alloc(this_app(), n);
 }
 
 extern "C" void agy_rt_free(void* p) {
-    global_mem().free(p);
+    app_heap_free(p);
 }
 
 extern "C" void* agy_rt_calloc(size_t cnt, size_t sz) {
@@ -291,8 +301,13 @@ extern "C" void agy_rt_unresolved_trap() {
     for (;;) {}
 }
 
-extern "C" int agy_rt_cxa_atexit(void (*)(void*), void*, void*) { return 0; }
-extern "C" int agy_rt_aeabi_atexit(void*, void (*)(void*), void*) { return 0; }
+// Destructors of static objects: run by run_loaded_app() when the app ends.
+extern "C" int agy_rt_cxa_atexit(void (*fn)(void*), void* obj, void*) {
+    return app_heap_atexit(this_app(), fn, obj) ? 0 : -1;
+}
+extern "C" int agy_rt_aeabi_atexit(void* obj, void (*fn)(void*), void*) {
+    return app_heap_atexit(this_app(), fn, obj) ? 0 : -1;
+}
 
 // Guard of a function's static object: byte 0 = made (the compiler reads it),
 // byte 1 = being made. The mutex is held only to look at them, never while the
@@ -300,6 +315,7 @@ extern "C" int agy_rt_aeabi_atexit(void*, void (*)(void*), void*) { return 0; }
 #if defined(AGY_HW_BUILD)
 os::rtos::mutex              s_guard_mtx{"cxa-guard"};
 os::rtos::condition_variable s_guard_cv{"cxa-guard"};
+os::rtos::mutex              s_heap_mtx{"app-heap"};
 #endif
 
 extern "C" int agy_rt_guard_acquire(uint64_t* g) {
@@ -701,6 +717,9 @@ void run_array(uint32_t base, uint32_t count, bool reverse) noexcept {
 } // namespace
 
 void init_cpp_runtime() noexcept {
+#if defined(AGY_HW_BUILD)
+    app_heap_set_lock([]() { s_heap_mtx.lock(); }, []() { s_heap_mtx.unlock(); });
+#endif
 #if defined(AGY_HW_BUILD) && defined(__riscv)
     __register_frame_info(__eh_frame_start, s_fw_eh_ob);
     (void)_Unwind_Backtrace([](_Unwind_Context*, void*) { return _URC_END_OF_STACK; }, nullptr);
@@ -797,7 +816,8 @@ int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexce
     const uint32_t exec_entry = (app.machine == reloc::kMachineArm) ? (raw_entry | 1u) : raw_entry;
     const int rc = reinterpret_cast<entry_fn_t>(static_cast<uintptr_t>(exec_entry))(argc, argv);
 
-    // 4. Run app's .fini_array, then shared libraries' .fini_array in reverse order.
+    // 4. Destroy static objects, run app's .fini_array, then shared libraries' .fini_array in reverse order.
+    app_heap_run_atexit(app.tlb_space);
     run_array(app.hdr.fini_base, app.hdr.fini_count, true);
     for (uint32_t i = app.nlibs; i > 0u; --i) {
         if (app.libs[i - 1u]) {

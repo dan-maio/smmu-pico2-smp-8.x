@@ -76,6 +76,23 @@ struct elf_meta_t {
     uint32_t fini_base{0}, fini_count{0};
 };
 
+struct elf_meta_box {
+    elf_meta_t* ptr{nullptr};
+    elf_meta_box() noexcept {
+        ptr = static_cast<elf_meta_t*>(
+            global_mem().alloc(sizeof(elf_meta_t), 8u, mem_tier::any));
+        if (ptr) *ptr = elf_meta_t{};
+    }
+    ~elf_meta_box() noexcept {
+        if (ptr) global_mem().free(ptr);
+    }
+    elf_meta_box(const elf_meta_box&) = delete;
+    elf_meta_box& operator=(const elf_meta_box&) = delete;
+    explicit operator bool() const noexcept { return ptr != nullptr; }
+    elf_meta_t& operator*() noexcept { return *ptr; }
+    elf_meta_t* operator->() noexcept { return ptr; }
+};
+
 bool src_read(loader::byte_source& s, uint32_t off, void* dst, uint32_t len) noexcept {
     if (len == 0u) return true;
     auto r = s.read_at(off, std::span<std::byte>(static_cast<std::byte*>(dst), len));
@@ -665,7 +682,9 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
                                          uint8_t* data_stage_buf, uint32_t data_stage_cap,
                                          uint32_t& out_extent_off,
                                          flash_obj_header& out_hdr) noexcept {
-    elf_meta_t em{};
+    elf_meta_box em_box;
+    if (!em_box) return status::out_of_memory;
+    elf_meta_t& em = *em_box;
     if (auto st = parse_elf_sections(src, cfg_.machine, em); st != status::ok) return st;
 
     const shdr_t& symtab = em.sh[em.symtab_idx];
@@ -1357,7 +1376,9 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
         if (ndep < kMaxAttachedLibs) deps[ndep++] = dep;
     };
 
-    elf_meta_t em{};
+    elf_meta_box em_box;
+    if (!em_box) { close_file(); return status::out_of_memory; }
+    elf_meta_t& em = *em_box;
     if (auto st = parse_elf_sections(*src, cfg_.machine, em); st != status::ok) {
         close_file();
         return st;
@@ -1432,9 +1453,10 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
             if (!cfg_.catalog.open(cfg_.catalog.ctx, cands[c].name, lsrc, lsz, lcrc, ltok)) {
                 continue;
             }
-            elf_meta_t lem{};
+            elf_meta_box lem_box;
             bool defines_it = false;
-            if (parse_elf_sections(*lsrc, cfg_.machine, lem) == status::ok) {
+            if (lem_box && parse_elf_sections(*lsrc, cfg_.machine, *lem_box) == status::ok) {
+                const elf_meta_t& lem = *lem_box;
                 const shdr_t& lst = lem.sh[lem.symtab_idx];
                 const shdr_t& lsb = lem.sh[lst.link];
                 const uint32_t lstr = (lst.entsize >= kSymSize) ? lst.entsize : kSymSize;
@@ -1535,7 +1557,9 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     };
 
     // 1. Discover needed shared libraries from app's undefined symbols (no manifest!).
-    elf_meta_t em{};
+    elf_meta_box em_box;
+    if (!em_box) { close_app(); return status::out_of_memory; }
+    elf_meta_t& em = *em_box;
     if (auto st = parse_elf_sections(*src, cfg_.machine, em); st != status::ok) {
         close_app();
         return st;
@@ -1613,9 +1637,10 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
             if (!cfg_.catalog.open(cfg_.catalog.ctx, cands[c].name, lsrc, lsz, lcrc, ltok)) {
                 continue;
             }
-            elf_meta_t lem{};
+            elf_meta_box lem_box;
             bool defines_it = false;
-            if (parse_elf_sections(*lsrc, cfg_.machine, lem) == status::ok) {
+            if (lem_box && parse_elf_sections(*lsrc, cfg_.machine, *lem_box) == status::ok) {
+                const elf_meta_t& lem = *lem_box;
                 const shdr_t& lst = lem.sh[lem.symtab_idx];
                 const shdr_t& lsb = lem.sh[lst.link];
                 const uint32_t lstr = (lst.entsize >= kSymSize) ? lst.entsize : kSymSize;

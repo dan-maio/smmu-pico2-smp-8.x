@@ -13,3 +13,4 @@ tests/rp2350-unix-mixt/*/*.BIN
 tests/rp2350-unix-mixt/*/*.full
 tests/rp2350-unix-mixt/*/loc-*.txt
 agy-shlib/tests/build_host/
+agy-shlib/tests/build_qemu/

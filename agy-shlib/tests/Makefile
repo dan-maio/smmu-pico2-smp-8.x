@@ -48,7 +48,7 @@ NATIVE_BINS := \
     $(OUT)/libdsp.so $(OUT)/native_alpha $(OUT)/native_beta \
     $(OUT)/libbroker.so $(OUT)/libcompute.so $(OUT)/native_mt_cpp $(OUT)/native_mt_cpp2
 
-.PHONY: all test clean
+.PHONY: all test qemu-test clean
 
 all: $(OUT)/test_agy_loader $(ET_MODS) $(NATIVE_BINS)
 
@@ -138,4 +138,71 @@ test: all
 	./$(OUT)/test_agy_loader $(OUT)
 
 clean:
-	rm -rf $(OUT)
+	rm -rf $(OUT) build_qemu
+
+# ---- 6. Live ARM Cortex-M33 QEMU Hardware-Emulation Tests (mps2-an505) ------
+# Executes REAL relocated ARM ET_REL modules (.lib & .elf) on emulated Cortex-M33
+# silicon with real ARMv8-M MPU (libtlb_smmu), real FAT32 SD disk image, real
+# Thumb-2 Mode A/B veneers, real ARM EHABI C++ exceptions, and real threads —
+# in BOTH SRAM-only (32 MB VRAM) and 8 MB PSRAM (256 MB VRAM) configurations!
+QOUT        := build_qemu
+ARM_CC      := $(XPACKS_BIN)/arm-none-eabi-gcc
+ARM_LIBSUP  := $(shell $(ARM_CXX) -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -print-file-name=libsupc++.a)
+QEMU_ARCH   := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Os -g3 \
+               -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter
+QEMU_INCS   := -I.. -I$(REPO_ROOT)/tlb_smmu/include -I$(REPO_ROOT)/tests/rp2350-unix-lite \
+               -I$(SCL_DIR)/include -I$(SCL_DIR)/common-elf-reader/include
+QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
+               $(REPO_ROOT)/tlb_smmu/src/tlb_core.c \
+               $(REPO_ROOT)/tlb_smmu/src/tlb_vma.c \
+               $(REPO_ROOT)/tlb_smmu/src/tlb_shm.c \
+               $(REPO_ROOT)/tlb_smmu/src/tlb_mpu.c \
+               $(REPO_ROOT)/tlb_smmu/src/tlb_emulate.c \
+               $(REPO_ROOT)/tlb_smmu/src/backends/backend_memory.c \
+               $(REPO_ROOT)/tlb_smmu/src/backends/backend_tiered.c
+QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
+QEMU_CXX_SRCS := qemu/qemu_main.cpp \
+                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/sd_fat_cache.cpp \
+                 ../core/flash_store.cpp ../loader/agy_reloc.cpp \
+                 $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
+QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
+                 $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf
+QEMU_LDFLAGS  := -nostartfiles --specs=nano.specs -u _printf_float -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
+                 -T qemu/mps2_an505.ld
+
+$(QOUT):
+	mkdir -p $(QOUT)
+
+$(QOUT)/sdcard.img: $(QEMU_ARM_MODS) qemu/mk_sdcard_img.py | $(QOUT)
+	python3 qemu/mk_sdcard_img.py $@ $(QEMU_ARM_MODS)
+
+$(QOUT)/tlb_sram.o: $(QEMU_C_SRCS) $(QEMU_S_SRCS) | $(QOUT)
+	$(ARM_CC) $(QEMU_ARCH) -std=gnu11 -Wno-missing-field-initializers $(QEMU_INCS) \
+	  -DTLB_SRAM_L2_TABLES=48u -DVRAM_WINDOW_MB=32u -r -nostdlib $(QEMU_C_SRCS) $(QEMU_S_SRCS) -o $@
+
+$(QOUT)/tlb_psram.o: $(QEMU_C_SRCS) $(QEMU_S_SRCS) | $(QOUT)
+	$(ARM_CC) $(QEMU_ARCH) -std=gnu11 -Wno-missing-field-initializers $(QEMU_INCS) \
+	  -DVRAM_WINDOW_MB=256u -r -nostdlib $(QEMU_C_SRCS) $(QEMU_S_SRCS) -o $@
+
+$(QOUT)/qemu_sram.elf: $(QEMU_CXX_SRCS) $(QOUT)/tlb_sram.o qemu/mps2_an505.ld | $(QOUT)
+	$(ARM_CXX) $(QEMU_ARCH) -std=gnu++20 $(QEMU_INCS) -DAGY_QEMU_PSRAM=0 -DTLB_SRAM_L2_TABLES=48u -DVRAM_WINDOW_MB=32u \
+	  -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
+	  $(QEMU_LDFLAGS) $(QEMU_CXX_SRCS) $(QOUT)/tlb_sram.o "$(ARM_LIBSUP)" -lm -o $@
+
+$(QOUT)/qemu_psram.elf: $(QEMU_CXX_SRCS) $(QOUT)/tlb_psram.o qemu/mps2_an505.ld | $(QOUT)
+	$(ARM_CXX) $(QEMU_ARCH) -std=gnu++20 $(QEMU_INCS) -DAGY_QEMU_PSRAM=1 -DVRAM_WINDOW_MB=256u \
+	  -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
+	  $(QEMU_LDFLAGS) $(QEMU_CXX_SRCS) $(QOUT)/tlb_psram.o "$(ARM_LIBSUP)" -lm -o $@
+
+qemu-test: $(QOUT)/sdcard.img $(QOUT)/qemu_sram.elf $(QOUT)/qemu_psram.elf
+	@echo "=== Running LIVE ARM Cortex-M33 QEMU Test #1: SRAM-only (32 MB VRAM + real FAT32 SD) ==="
+	qemu-system-arm -M mps2-an505 -nographic -monitor none \
+	  -semihosting-config enable=on,target=native \
+	  -kernel $(QOUT)/qemu_sram.elf \
+	  -device loader,file=$(QOUT)/sdcard.img,addr=0x80800000,force-raw=on
+	@echo ""
+	@echo "=== Running LIVE ARM Cortex-M33 QEMU Test #2: 8 MB PSRAM (256 MB VRAM + Tiered Swap + real FAT32 SD) ==="
+	qemu-system-arm -M mps2-an505 -nographic -monitor none \
+	  -semihosting-config enable=on,target=native \
+	  -kernel $(QOUT)/qemu_psram.elf \
+	  -device loader,file=$(QOUT)/sdcard.img,addr=0x80800000,force-raw=on

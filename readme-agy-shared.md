@@ -122,6 +122,21 @@ Look for the final summary line:
   Agy-ShLib Test Suite: 294 passed, 0 failed
 ```
 
+## 4.2 Live ARM Cortex-M33 Hardware-Emulation Tests in QEMU (`qemu-test`)
+
+If `qemu-system-arm` is installed (`sudo apt install qemu-system-arm`), you can also execute the **actual relocated ARM Cortex-M33 `.lib` and `.elf` binaries live** on emulated Cortex-M33 silicon (`mps2-an505`) with a **real ARMv8-M MPU (`libtlb_smmu`)**, a **real 8 MB MBR + FAT32 + Swap SD disk image** (`fat32.cpp`), real Thumb-2 Mode A/B SRAM veneers, real ARM EHABI C++ exceptions unwinding across SRAM veneers, and real preemptive multi-threading — in **both SRAM-only (32 MB VRAM) and 8 MB PSRAM (256 MB VRAM + Tiered Swap) modes**:
+
+```sh
+make -C agy-shlib/tests qemu-test
+```
+
+Expected output:
+
+```text
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 24 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 26 passed, 0 failed
+```
+
 ---
 
 # 5. Step 3 — Build RP2350 Firmware & SD-Card Modules

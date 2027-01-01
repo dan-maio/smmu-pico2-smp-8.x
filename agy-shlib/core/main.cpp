@@ -110,7 +110,7 @@ bool fat_read_sector_cb(void* ctx, uint32_t file_sector, uint8_t dst[512]) noexc
     s_fs_mtx.lock();
     const int rc = fat32_file_read_at(&h->file, h->clus_map, h->clus_count, off, dst, len);
     s_fs_mtx.unlock();
-    return rc == 0;
+    return rc >= 0;
 }
 
 bool sd_list_suffix(void*, const char* suffix,
@@ -141,7 +141,7 @@ bool sd_list_suffix(void*, const char* suffix,
         },
         &ctx);
     s_fs_mtx.unlock();
-    return rc == 0;
+    return rc >= 0;
 }
 
 bool sd_open_file(void*, const char* name, loader::byte_source*& out_src,
@@ -235,11 +235,13 @@ bool tlb_map_shlib_cow_cb(void*, void* vsp, uint32_t share_va, uint32_t share_by
 bool tlb_write_asid_slot_cb(void*, void* vsp, uint32_t asid_va_base,
                             uint32_t slot_k, uint32_t target_addr) noexcept {
     auto* sp = static_cast<tlb_space_t*>(vsp);
-    // Ensure the 4 KB per-ASID veneer table page is mapped ANON once.
-    (void)tlb_mmap_in(sp, reinterpret_cast<void*>(static_cast<uintptr_t>(asid_va_base)),
-                      TLB_PAGE_SIZE, TLB_PROT_RW,
-                      TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_ANON | TLB_MAP_LIB,
-                      nullptr, 0u);
+    if (tlb_write(sp, asid_va_base + slot_k * 4u, &target_addr, 4u) == TLB_OK) return true;
+    if (tlb_mmap_in(sp, reinterpret_cast<void*>(static_cast<uintptr_t>(asid_va_base)),
+                    TLB_PAGE_SIZE, TLB_PROT_RW,
+                    TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_ANON | TLB_MAP_LIB,
+                    nullptr, 0u) == TLB_MAP_FAILED) {
+        return false;
+    }
     return tlb_write(sp, asid_va_base + slot_k * 4u, &target_addr, 4u) == TLB_OK;
 }
 
@@ -269,7 +271,7 @@ bool sd_list_all_cb(void*, void (*cb)(const char* name, uint32_t size, void* u),
         },
         &ctx);
     s_fs_mtx.unlock();
-    return rc == 0;
+    return rc >= 0;
 }
 
 int sd_remove_cb(void*, const char* name) noexcept {

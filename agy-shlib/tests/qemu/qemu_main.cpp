@@ -1,0 +1,1106 @@
+/**
+ * @file qemu_main.cpp
+ * @brief Live ARM Cortex-M33 QEMU (mps2-an505) hardware-emulation test suite for Agy-ShLib!
+ *
+ * Executes REAL relocated ARM Cortex-M33 ET_REL binaries (.lib & .elf) on emulated
+ * ARMv8-M Cortex-M33 silicon with:
+ *   - Real ARMv8-M MPU fault window (libtlb_smmu: 32 MB SRAM-only OR 256 MB 8 MB PSRAM!)
+ *   - Real Thumb-2 Mode A & Mode B Adaptive SRAM Import Veneers
+ *   - Real C++ vtables, templates, RTTI (dynamic_cast), and ARM EHABI C++ exceptions
+ *     unwinding across single-copy .lib <-> SRAM veneer <-> .elf boundaries!
+ *   - Real preemptive Cortex-M33 PendSV + SysTick multi-threading (Thread/Mutex/CondVar/Sem)
+ *   - Real FAT32 driver (fat32.cpp) against an 8 MB MBR + FAT32 + Swap disk image
+ *   - Real agy_shell CLI (ls, run, demo, ps, libs, mem, rm <name|*.elf|*>, flash-clear)
+ */
+
+#include "../../core/agy_shell.hpp"
+#include "../../core/flash_store.hpp"
+#include "../../core/mem_mgr.hpp"
+#include "../../core/sd_fat_cache.hpp"
+#include "../../loader/agy_reloc.hpp"
+
+#include "fat32.h"
+#include "scl/unwind-exidx.h"
+#include <tlb_smmu/backend.h>
+#include <tlb_smmu/posix.h>
+#include <tlb_smmu/port.h>
+#include <tlb_smmu/tlb_smmu.h>
+#include <unwind.h>
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+
+extern "C" {
+extern char __agy_arena_start[];
+extern char __agy_arena_end[];
+extern char __end__[];
+extern char __heap_end__[];
+}
+
+#ifndef AGY_QEMU_PSRAM
+#define AGY_QEMU_PSRAM 0
+#endif
+
+namespace {
+
+constexpr uint32_t kFlashStoreBase  = 0x10080000u;
+constexpr uint32_t kFlashStoreBytes = 3584u * 1024u; // 3.5 MB (matches Pico 2!)
+constexpr uint32_t kPsramBase       = 0x80000000u;
+constexpr uint32_t kPsramBytes      = 8u * 1024u * 1024u;
+constexpr uint32_t kSdImgBase       = 0x80800000u;   // 8 MB MBR + FAT32 + Swap disk image
+constexpr uint32_t kSdTotalSectors  = 16384u;
+constexpr uint32_t kSdSwapLba       = 10240u;        // Partition 2 (3 MB raw swap)
+constexpr uint32_t kSdSwapBytes     = (kSdTotalSectors - kSdSwapLba) * 512u;
+
+// CMSDK UART0 (Secure alias on mps2-an505)
+constexpr uint32_t kUart0Data    = 0x50200000u;
+constexpr uint32_t kUart0State   = 0x50200004u;
+constexpr uint32_t kUart0Ctrl    = 0x50200008u;
+constexpr uint32_t kUart0Bauddiv = 0x50200010u;
+
+constexpr uint32_t kScbIcsr      = 0xE000ED04u;
+constexpr uint32_t kScbShpr3     = 0xE000ED20u;
+constexpr uint32_t kSystCsr      = 0xE000E010u;
+constexpr uint32_t kSystRvr      = 0xE000E014u;
+constexpr uint32_t kSystCvr      = 0xE000E018u;
+
+inline volatile uint32_t& reg32(uint32_t addr) noexcept {
+    return *reinterpret_cast<volatile uint32_t*>(addr);
+}
+
+inline uint32_t irq_save() noexcept {
+    uint32_t pm;
+    __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(pm) :: "memory");
+    return pm;
+}
+
+inline void irq_restore(uint32_t pm) noexcept {
+    __asm__ volatile("msr primask, %0" :: "r"(pm) : "memory");
+}
+
+void uart_init() noexcept {
+    reg32(kUart0Bauddiv) = 16u;
+    reg32(kUart0Ctrl)    = 1u; // TX enable
+}
+
+void uart_putc(char c) noexcept {
+    if (c == '\n') {
+        while (reg32(kUart0State) & 1u) {}
+        reg32(kUart0Data) = '\r';
+    }
+    while (reg32(kUart0State) & 1u) {}
+    reg32(kUart0Data) = static_cast<uint8_t>(c);
+}
+
+void uart_puts(const char* s) noexcept {
+    while (*s) uart_putc(*s++);
+}
+
+void uart_puthex(uint32_t v) noexcept {
+    static const char kHex[] = "0123456789ABCDEF";
+    uart_puts("0x");
+    for (int i = 28; i >= 0; i -= 4) uart_putc(kHex[(v >> i) & 0xFu]);
+}
+[[noreturn]] void qemu_exit(int code) noexcept {
+    const uint32_t reason = (code == 0) ? 0x20026u : 1u; // ADP_Stopped_ApplicationExit
+    __asm__ volatile(
+        "mov r0, #0x18\n\t"
+        "mov r1, %0\n\t"
+        "bkpt #0xAB\n\t"
+        :: "r"(reason) : "r0", "r1", "memory");
+    for (;;) {}
+}
+
+// ============================================================================
+// Minimal Preemptive Cortex-M33 Thread Scheduler (SysTick + PendSV + FPU)
+// ============================================================================
+constexpr uint32_t kMaxThreads = 12u;
+
+enum thr_state : uint8_t {
+    THR_FREE    = 0,
+    THR_READY   = 1,
+    THR_BLOCKED = 2,
+    THR_DONE    = 3,
+};
+
+struct q_thread {
+    uint32_t     psp;
+    void*        stack_buf;
+    void* (*entry)(void*);
+    void*        arg;
+    void*        ret;
+    tlb_space_t* space;
+    uint32_t     eh_globals[4];
+    volatile uint8_t  state;
+    volatile uint32_t wake_tick;
+    void*        wait_obj;
+    bool         owns_stack;
+};
+
+q_thread          s_thr[kMaxThreads]{};
+volatile int32_t  s_cur_thr   = -1;
+volatile uint32_t s_ticks_ms  = 0u;
+volatile bool     s_sched_on  = false;
+uint32_t          s_fallback_eh[4]{};
+
+inline void trigger_pendsv() noexcept {
+    reg32(kScbIcsr) = (1u << 28); // PENDSVSET
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+}
+
+void wake_waiters(void* obj, bool all) noexcept {
+    const uint32_t pm = irq_save();
+    for (auto& t : s_thr) {
+        if (t.state == THR_BLOCKED && t.wait_obj == obj) {
+            t.wait_obj = nullptr;
+            t.state    = THR_READY;
+            if (!all) break;
+        }
+    }
+    irq_restore(pm);
+}
+
+void thread_trampoline(uint32_t idx) noexcept {
+    q_thread& t = s_thr[idx];
+    if (t.space) {
+        tlb_activate(t.space);
+    }
+    t.ret = t.entry ? t.entry(t.arg) : nullptr;
+
+    const uint32_t pm = irq_save();
+    t.state = THR_DONE;
+    tlb_activate(tlb_global_space());
+    irq_restore(pm);
+    wake_waiters(&t, true);
+
+    for (;;) {
+        trigger_pendsv();
+        __asm__ volatile("wfi");
+    }
+}
+
+int32_t alloc_thread(void* (*fn)(void*), void* arg, void* stk, uint32_t stk_bytes,
+                     bool owns_stk, tlb_space_t* sp) noexcept {
+    const uint32_t pm = irq_save();
+    int32_t slot = -1;
+    for (uint32_t i = 0u; i < kMaxThreads; ++i) {
+        if (s_thr[i].state == THR_FREE) {
+            slot = static_cast<int32_t>(i);
+            s_thr[i] = q_thread{};
+            s_thr[i].state = THR_BLOCKED; // reserve
+            break;
+        }
+    }
+    irq_restore(pm);
+    if (slot < 0) return -1;
+
+    uint32_t top = (reinterpret_cast<uintptr_t>(stk) + stk_bytes) & ~7u;
+    auto* sp_ptr = reinterpret_cast<uint32_t*>(top);
+
+    // Hardware exception frame (8 words: r0-r3, r12, lr, pc, xpsr)
+    *(--sp_ptr) = 0x01000000u;                                                // xPSR (Thumb)
+    *(--sp_ptr) = reinterpret_cast<uintptr_t>(&thread_trampoline) | 1u;       // PC
+    *(--sp_ptr) = 0xFFFFFFFFu;                                                // LR
+    *(--sp_ptr) = 0u;                                                         // R12
+    *(--sp_ptr) = 0u;                                                         // R3
+    *(--sp_ptr) = 0u;                                                         // R2
+    *(--sp_ptr) = 0u;                                                         // R1
+    *(--sp_ptr) = static_cast<uint32_t>(slot);                                // R0 = thread idx
+
+    // Software frame popped by PendSV_Handler: ldmia r0!, {r4-r11, lr}
+    *(--sp_ptr) = 0xFFFFFFFDu; // EXC_RETURN: Thread mode, PSP, basic frame
+    for (int r = 0; r < 8; ++r) *(--sp_ptr) = 0u; // r4..r11
+
+    q_thread& t = s_thr[slot];
+    t.psp        = reinterpret_cast<uintptr_t>(sp_ptr);
+    t.stack_buf  = stk;
+    t.entry      = fn;
+    t.arg        = arg;
+    t.ret        = nullptr;
+    t.space      = sp;
+    t.owns_stack = owns_stk;
+    t.state      = THR_READY;
+    return slot;
+}
+
+// ---- Sync primitives backed by our Cortex-M33 scheduler --------------------
+struct q_mutex {
+    volatile int32_t owner{-1};
+};
+struct q_cond {
+    uint32_t tag{0xC04Du};
+};
+struct q_sem {
+    volatile int32_t count{0};
+    int32_t          max_v{64};
+};
+
+} // namespace
+
+// ---- Scheduler & Fault C symbols called from qemu_startup.S ----------------
+extern "C" uint32_t qemu_sched_switch(uint32_t cur_psp) noexcept {
+    if (s_cur_thr >= 0 && cur_psp != 0u) {
+        s_thr[s_cur_thr].psp = cur_psp;
+    }
+
+    const uint32_t now = s_ticks_ms;
+    for (auto& t : s_thr) {
+        if (t.state == THR_BLOCKED && t.wake_tick != 0u &&
+            static_cast<int32_t>(now - t.wake_tick) >= 0) {
+            t.wake_tick = 0u;
+            t.state     = THR_READY;
+        }
+    }
+
+    int32_t start = (s_cur_thr >= 0) ? ((s_cur_thr + 1) % static_cast<int32_t>(kMaxThreads)) : 0;
+    int32_t next  = -1;
+    for (int32_t i = 0; i < static_cast<int32_t>(kMaxThreads); ++i) {
+        const int32_t idx = (start + i) % static_cast<int32_t>(kMaxThreads);
+        if (s_thr[idx].state == THR_READY) {
+            next = idx;
+            break;
+        }
+    }
+    if (next < 0) next = (s_cur_thr >= 0) ? s_cur_thr : 0;
+    s_cur_thr = next;
+
+    tlb_space_t* sp = s_thr[next].space;
+    tlb_activate(sp ? sp : tlb_global_space());
+    return s_thr[next].psp;
+}
+
+extern "C" void SysTick_Handler(void) {
+    s_ticks_ms = s_ticks_ms + 1u;
+    if (s_sched_on) {
+        trigger_pendsv();
+    }
+}
+
+extern "C" void qemu_unhandled_fault(uint32_t kind) {
+    uint32_t psp = 0u, msp = 0u;
+    __asm__ volatile("mrs %0, psp" : "=r"(psp));
+    __asm__ volatile("mrs %0, msp" : "=r"(msp));
+    auto* f = reinterpret_cast<const uint32_t*>(psp ? psp : msp);
+    uart_puts("[qemu] FATAL: fault kind=");
+    uart_puthex(kind);
+    uart_puts(" CFSR=");  uart_puthex(reg32(0xE000ED28u));
+    uart_puts(" HFSR=");  uart_puthex(reg32(0xE000ED2Cu));
+    uart_puts(" BFAR=");  uart_puthex(reg32(0xE000ED38u));
+    uart_puts(" PC=");    uart_puthex(f[6]);
+    uart_puts(" LR=");    uart_puthex(f[5]);
+    uart_puts(" R0=");    uart_puthex(f[0]);
+    uart_puts("\n");
+    qemu_exit(1);
+}
+
+// ---- libtlb_smmu platform port hooks ---------------------------------------
+extern "C" {
+
+volatile uint32_t tlb_sd_reset_req = 0u;
+
+uint32_t tlb_port_lock(void)            { return irq_save(); }
+void     tlb_port_unlock(uint32_t pm)   { irq_restore(pm); }
+uint32_t tlb_port_sd_lock(void)         { return irq_save(); }
+void     tlb_port_sd_unlock(uint32_t p) { irq_restore(p); }
+bool     tlb_port_sd_held(void)         { return false; }
+void     tlb_port_sd_recover(void)      {}
+unsigned tlb_port_cpu_id(void)          { return 0u; }
+
+struct tlb_space* tlb_port_current_space(void) {
+    if (s_cur_thr >= 0 && s_cur_thr < static_cast<int32_t>(kMaxThreads)) {
+        return s_thr[s_cur_thr].space;
+    }
+    return nullptr;
+}
+
+__attribute__((noreturn)) void tlb_port_panic(const struct tlb_fault_info* info, const char* msg) {
+    uart_puts("[qemu] TLB PANIC: ");
+    uart_puts(msg ? msg : "?");
+    uart_puts(" va=");
+    uart_puthex(info ? info->va : 0u);
+    uart_puts(" pc=");
+    uart_puthex(info ? info->pc : 0u);
+    uart_puts(" insn=");
+    uart_puthex(info ? info->insn : 0u);
+    uart_puts("\n");
+    qemu_exit(1);
+}
+
+void tlb_memmanage_unhandled(void) { qemu_unhandled_fault(10u); }
+void tlb_hardfault_unhandled(void) { qemu_unhandled_fault(11u); }
+
+// Emulated microSD block I/O backed by real 8 MB MBR+FAT32+Swap image @ 0x80800000
+int tlb_sd_read_sectors(uint32_t lba, uint32_t count, void* dst) {
+    if (lba + count > kSdTotalSectors) return -1;
+    std::memcpy(dst, reinterpret_cast<const uint8_t*>(kSdImgBase + lba * 512u), count * 512u);
+    return 0;
+}
+
+int tlb_sd_write_sectors(uint32_t lba, uint32_t count, const void* src) {
+    if (lba + count > kSdTotalSectors) return -1;
+    std::memcpy(reinterpret_cast<uint8_t*>(kSdImgBase + lba * 512u), src, count * 512u);
+    return 0;
+}
+
+// ---- Newlib syscalls for printf / malloc -----------------------------------
+int _write(int, const char* ptr, int len) {
+    for (int i = 0; i < len; ++i) uart_putc(ptr[i]);
+    return len;
+}
+void* _sbrk(int incr) {
+    static char* cur = __end__;
+    char* prev = cur;
+    if (cur + incr > __heap_end__) return reinterpret_cast<void*>(-1);
+    cur += incr;
+    return prev;
+}
+int _close(int)                   { return -1; }
+int _fstat(int, void*)            { return 0; }
+int _isatty(int)                  { return 1; }
+int _lseek(int, int, int)         { return 0; }
+int _read(int, char*, int)        { return 0; }
+void _exit(int code)              { qemu_exit(code); }
+int _kill(int, int)               { return -1; }
+int _getpid(void)                 { return 1; }
+
+// ---- ARM EHABI C++ Exceptions: per-thread globals + dynamic allocator ------
+struct agy_cxa_header_t {
+    int                   reference_count;
+    void*                 type;
+    void*                 destructor;
+    void*                 unexpected_handler;
+    void*                 terminate_handler;
+    void*                 next_exception;
+    int                   handler_count;
+    void*                 next_propagating;
+    int                   propagation_count;
+    _Unwind_Control_Block unwind_header;
+};
+static_assert(sizeof(agy_cxa_header_t) == 128u, "ARM EHABI header mismatch");
+
+[[noreturn]] void qemu_terminate() {
+    std::printf("[qemu] FATAL: uncaught C++ exception (std::terminate)\n");
+    qemu_exit(1);
+}
+
+void* __cxa_get_globals(void) {
+    if (s_cur_thr >= 0 && s_cur_thr < static_cast<int32_t>(kMaxThreads)) {
+        return s_thr[s_cur_thr].eh_globals;
+    }
+    return s_fallback_eh;
+}
+
+void* __cxa_get_globals_fast(void) { return __cxa_get_globals(); }
+
+void* __cxa_allocate_exception(size_t thrown_size) {
+    void* p = agy::global_mem().alloc(sizeof(agy_cxa_header_t) + thrown_size, 16u, agy::mem_tier::any);
+    if (!p) qemu_terminate();
+    std::memset(p, 0, sizeof(agy_cxa_header_t));
+    return static_cast<uint8_t*>(p) + sizeof(agy_cxa_header_t);
+}
+
+void __cxa_free_exception(void* obj) {
+    if (!obj) return;
+    agy::global_mem().free(static_cast<uint8_t*>(obj) - sizeof(agy_cxa_header_t));
+}
+
+// ---- Exported RTOS C ABI for ET_REL apps & single-copy libs ----------------
+void* agy_mutex_create(const char*) {
+    void* p = agy::global_mem().alloc(sizeof(q_mutex), 8u, agy::mem_tier::sram_only);
+    return p ? new (p) q_mutex{} : nullptr;
+}
+void agy_mutex_destroy(void* p) { agy::global_mem().free(p); }
+int agy_mutex_lock(void* p) {
+    auto* m = static_cast<q_mutex*>(p);
+    if (!m) return -1;
+    for (;;) {
+        const uint32_t pm = irq_save();
+        if (m->owner < 0) {
+            m->owner = s_cur_thr;
+            irq_restore(pm);
+            return 0;
+        }
+        s_thr[s_cur_thr].wait_obj = m;
+        s_thr[s_cur_thr].state    = THR_BLOCKED;
+        irq_restore(pm);
+        trigger_pendsv();
+    }
+}
+int agy_mutex_try_lock(void* p) {
+    auto* m = static_cast<q_mutex*>(p);
+    if (!m) return -1;
+    const uint32_t pm = irq_save();
+    int rc = -1;
+    if (m->owner < 0) { m->owner = s_cur_thr; rc = 0; }
+    irq_restore(pm);
+    return rc;
+}
+int agy_mutex_unlock(void* p) {
+    auto* m = static_cast<q_mutex*>(p);
+    if (!m) return -1;
+    const uint32_t pm = irq_save();
+    m->owner = -1;
+    irq_restore(pm);
+    wake_waiters(m, false);
+    return 0;
+}
+
+void* agy_cond_create(const char*) {
+    void* p = agy::global_mem().alloc(sizeof(q_cond), 8u, agy::mem_tier::sram_only);
+    return p ? new (p) q_cond{} : nullptr;
+}
+void agy_cond_destroy(void* p) { agy::global_mem().free(p); }
+int agy_cond_wait(void* cv, void* mtx) {
+    auto* m = static_cast<q_mutex*>(mtx);
+    if (!cv || !m) return -1;
+    const uint32_t pm = irq_save();
+    m->owner = -1;
+    s_thr[s_cur_thr].wait_obj = cv;
+    s_thr[s_cur_thr].state    = THR_BLOCKED;
+    irq_restore(pm);
+    wake_waiters(m, false);
+    trigger_pendsv();
+    return agy_mutex_lock(mtx);
+}
+int agy_cond_signal(void* cv)    { wake_waiters(cv, false); return 0; }
+int agy_cond_broadcast(void* cv) { wake_waiters(cv, true);  return 0; }
+
+void* agy_sem_create(const char*, int32_t init_v, int32_t max_v) {
+    void* p = agy::global_mem().alloc(sizeof(q_sem), 8u, agy::mem_tier::sram_only);
+    return p ? new (p) q_sem{init_v, max_v > 0 ? max_v : 1} : nullptr;
+}
+void agy_sem_destroy(void* p) { agy::global_mem().free(p); }
+int agy_sem_post(void* p) {
+    auto* s = static_cast<q_sem*>(p);
+    if (!s) return -1;
+    const uint32_t pm = irq_save();
+    if (s->count < s->max_v) s->count = s->count + 1;
+    irq_restore(pm);
+    wake_waiters(s, false);
+    return 0;
+}
+int agy_sem_wait(void* p) {
+    auto* s = static_cast<q_sem*>(p);
+    if (!s) return -1;
+    for (;;) {
+        const uint32_t pm = irq_save();
+        if (s->count > 0) {
+            s->count = s->count - 1;
+            irq_restore(pm);
+            return 0;
+        }
+        s_thr[s_cur_thr].wait_obj = s;
+        s_thr[s_cur_thr].state    = THR_BLOCKED;
+        irq_restore(pm);
+        trigger_pendsv();
+    }
+}
+int agy_sem_try_wait(void* p) {
+    auto* s = static_cast<q_sem*>(p);
+    if (!s) return -1;
+    const uint32_t pm = irq_save();
+    int rc = -1;
+    if (s->count > 0) { s->count = s->count - 1; rc = 0; }
+    irq_restore(pm);
+    return rc;
+}
+
+void* agy_thread_create(const char*, void* (*fn)(void*), void* arg, uint32_t stack_bytes) {
+    if (!fn) return nullptr;
+    if (stack_bytes < 4096u) stack_bytes = 4096u;
+    void* stk = agy::global_mem().alloc(stack_bytes, 8u, agy::mem_tier::sram_only);
+    if (!stk) return nullptr;
+    tlb_space_t* inherit_sp = (s_cur_thr >= 0) ? s_thr[s_cur_thr].space : nullptr;
+    int32_t slot = alloc_thread(fn, arg, stk, stack_bytes, true, inherit_sp);
+    if (slot < 0) {
+        agy::global_mem().free(stk);
+        return nullptr;
+    }
+    return &s_thr[slot];
+}
+
+int agy_thread_join(void* handle, void** out_ret) {
+    if (!handle) return -1;
+    auto* t = static_cast<q_thread*>(handle);
+    for (;;) {
+        const uint32_t pm = irq_save();
+        if (t->state == THR_DONE) {
+            if (out_ret) *out_ret = t->ret;
+            void* stk = t->owns_stack ? t->stack_buf : nullptr;
+            *t = q_thread{};
+            irq_restore(pm);
+            if (stk) agy::global_mem().free(stk);
+            return 0;
+        }
+        s_thr[s_cur_thr].wait_obj = t;
+        s_thr[s_cur_thr].state    = THR_BLOCKED;
+        irq_restore(pm);
+        trigger_pendsv();
+    }
+}
+
+void     agy_thread_yield(void)        { trigger_pendsv(); }
+void     agy_sleep_ms(uint32_t ms)     {
+    const uint32_t pm = irq_save();
+    s_thr[s_cur_thr].wake_tick = s_ticks_ms + (ms ? ms : 1u);
+    s_thr[s_cur_thr].state     = THR_BLOCKED;
+    irq_restore(pm);
+    trigger_pendsv();
+}
+uint32_t agy_ticks_ms(void)            { return s_ticks_ms; }
+uint32_t agy_core_id(void)             { return 0u; }
+
+// ---- Exported C/C++ runtime wrappers ---------------------------------------
+void*  q_malloc(size_t n)              { return agy::global_mem().alloc(n ? n : 8u, 8u, agy::mem_tier::any); }
+void   q_free(void* p)                 { agy::global_mem().free(p); }
+void*  q_calloc(size_t c, size_t s)    { void* p = q_malloc(c * s); if (p) std::memset(p, 0, c * s); return p; }
+void*  q_new(size_t n)                 { return (n >= 8192u) ? tlb_vmalloc(n) : q_malloc(n); }
+void   q_delete(void* p)               {
+    if (!p) return;
+    const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+    if (a >= 0x60000000u && a < 0x70000000u) { tlb_vfree(p); return; }
+    q_free(p);
+}
+void   q_delete_sz(void* p, size_t)    { q_delete(p); }
+void   q_pure_virt()                   { std::printf("[qemu] FATAL: pure virtual!\n"); qemu_exit(1); }
+void   q_unres_trap()                  { std::printf("[qemu] FATAL: unbound veneer trap!\n"); qemu_exit(1); }
+int    q_atexit(void (*)(void*), void*, void*) { return 0; }
+int    q_aeabi_atexit(void*, void (*)(void*), void*) { return 0; }
+int    q_guard_acq(uint64_t* g)        { return (*reinterpret_cast<volatile uint8_t*>(g) == 0u) ? 1 : 0; }
+void   q_guard_rel(uint64_t* g)        { *reinterpret_cast<volatile uint8_t*>(g) = 1u; }
+void   q_guard_abt(uint64_t*)          {}
+int    q_printf(const char* fmt, ...)  { va_list ap; va_start(ap, fmt); int r = std::vprintf(fmt, ap); va_end(ap); return r; }
+int    q_puts(const char* s)           { return std::puts(s); }
+int    q_snprintf(char* b, size_t c, const char* fmt, ...) { va_list ap; va_start(ap, fmt); int r = std::vsnprintf(b, c, fmt, ap); va_end(ap); return r; }
+void*  q_memcpy(void* d, const void* s, size_t n) { return std::memcpy(d, s, n); }
+void*  q_memmove(void* d, const void* s, size_t n){ return std::memmove(d, s, n); }
+void*  q_memset(void* d, int c, size_t n)         { return std::memset(d, c, n); }
+int    q_memcmp(const void* a, const void* b, size_t n) { return std::memcmp(a, b, n); }
+size_t q_strlen(const char* s)         { return std::strlen(s); }
+int    q_strcmp(const char* a, const char* b) { return std::strcmp(a, b); }
+
+void __aeabi_memcpy(void*, const void*, size_t);
+void __aeabi_memcpy4(void*, const void*, size_t);
+void __aeabi_memcpy8(void*, const void*, size_t);
+void __aeabi_memmove(void*, const void*, size_t);
+void __aeabi_memmove4(void*, const void*, size_t);
+void __aeabi_memmove8(void*, const void*, size_t);
+void __aeabi_memset(void*, size_t, int);
+void __aeabi_memset4(void*, size_t, int);
+void __aeabi_memset8(void*, size_t, int);
+void __aeabi_memclr(void*, size_t);
+void __aeabi_memclr4(void*, size_t);
+void __aeabi_memclr8(void*, size_t);
+
+} // extern "C"
+
+namespace __cxxabiv1 {
+void (*__terminate_handler)() = qemu_terminate;
+}
+
+#define Q_ABI_SYMS(X)                                                          \
+    X(__cxa_allocate_exception) X(__cxa_free_exception) X(__cxa_throw)         \
+    X(__cxa_rethrow) X(__cxa_begin_catch) X(__cxa_end_catch)                   \
+    X(__cxa_end_cleanup) X(__cxa_get_exception_ptr)                            \
+    X(__cxa_current_exception_type) X(__cxa_call_unexpected)                   \
+    X(__cxa_bad_cast) X(__cxa_bad_typeid) X(_ZSt9terminatev)                   \
+    X(__cxa_get_globals) X(__cxa_get_globals_fast)                             \
+    X(__gxx_personality_v0) X(__aeabi_unwind_cpp_pr0)                          \
+    X(__aeabi_unwind_cpp_pr1) X(__aeabi_unwind_cpp_pr2) X(_Unwind_Resume)      \
+    X(__dynamic_cast) X(_ZNKSt9type_infoeqERKS_)                               \
+    X(_ZTVN10__cxxabiv117__class_type_infoE)                                   \
+    X(_ZTVN10__cxxabiv120__si_class_type_infoE)                                \
+    X(_ZTVN10__cxxabiv121__vmi_class_type_infoE)                               \
+    X(_ZTVN10__cxxabiv119__pointer_type_infoE)                                 \
+    X(_ZTISt9exception) X(_ZTVSt9exception) X(_ZNKSt9exception4whatEv)         \
+    X(_ZNSt9exceptionD0Ev) X(_ZNSt9exceptionD1Ev) X(_ZNSt9exceptionD2Ev)       \
+    X(_ZTISt9bad_alloc) X(_ZTVSt9bad_alloc)                                    \
+    X(_ZTISt8bad_cast) X(_ZTISt10bad_typeid)                                   \
+    X(__aeabi_d2f) X(__aeabi_f2d)                                              \
+    X(__aeabi_dadd) X(__aeabi_dsub) X(__aeabi_dmul) X(__aeabi_ddiv)            \
+    X(__aeabi_i2d) X(__aeabi_ui2d) X(__aeabi_i2f) X(__aeabi_ui2f)              \
+    X(__aeabi_fadd) X(__aeabi_fsub) X(__aeabi_fmul) X(__aeabi_fdiv)            \
+    X(__aeabi_dcmplt) X(__aeabi_dcmpgt) X(__aeabi_dcmple) X(__aeabi_dcmpge)    \
+    X(__aeabi_fcmplt) X(__aeabi_fcmpgt) X(__aeabi_fcmple) X(__aeabi_fcmpge)
+
+#define Q_DECL(s) extern "C" const char q_abi_##s __asm__(#s);
+Q_ABI_SYMS(Q_DECL)
+#undef Q_DECL
+
+namespace {
+
+struct exp_ent { const char* name; uintptr_t addr; };
+#define QE(s, f) { s, reinterpret_cast<uintptr_t>(&(f)) }
+
+static const exp_ent kQemuExports[] = {
+    QE("malloc", q_malloc), QE("free", q_free), QE("calloc", q_calloc),
+    QE("_Znwj", q_new), QE("_Znaj", q_new), QE("_ZdlPv", q_delete),
+    QE("_ZdaPv", q_delete), QE("_ZdlPvj", q_delete_sz), QE("_ZdaPvj", q_delete_sz),
+    QE("__cxa_pure_virtual", q_pure_virt), QE("__cxa_deleted_virtual", q_pure_virt),
+    QE("__cxa_atexit", q_atexit), QE("__aeabi_atexit", q_aeabi_atexit),
+    QE("__cxa_guard_acquire", q_guard_acq), QE("__cxa_guard_release", q_guard_rel),
+    QE("__cxa_guard_abort", q_guard_abt),
+    QE("printf", q_printf), QE("puts", q_puts), QE("snprintf", q_snprintf),
+    QE("memcpy", q_memcpy), QE("memmove", q_memmove), QE("memset", q_memset),
+    QE("memcmp", q_memcmp), QE("strlen", q_strlen), QE("strcmp", q_strcmp),
+    QE("tlb_vmalloc", tlb_vmalloc), QE("tlb_vmalloc_global", tlb_vmalloc_global),
+    QE("tlb_vfree", tlb_vfree),
+    QE("agy_mutex_create", agy_mutex_create), QE("agy_mutex_destroy", agy_mutex_destroy),
+    QE("agy_mutex_lock", agy_mutex_lock), QE("agy_mutex_try_lock", agy_mutex_try_lock),
+    QE("agy_mutex_unlock", agy_mutex_unlock),
+    QE("agy_cond_create", agy_cond_create), QE("agy_cond_destroy", agy_cond_destroy),
+    QE("agy_cond_wait", agy_cond_wait), QE("agy_cond_signal", agy_cond_signal),
+    QE("agy_cond_broadcast", agy_cond_broadcast),
+    QE("agy_sem_create", agy_sem_create), QE("agy_sem_destroy", agy_sem_destroy),
+    QE("agy_sem_post", agy_sem_post), QE("agy_sem_wait", agy_sem_wait),
+    QE("agy_sem_try_wait", agy_sem_try_wait),
+    QE("agy_thread_create", agy_thread_create), QE("agy_thread_join", agy_thread_join),
+    QE("agy_thread_yield", agy_thread_yield), QE("agy_sleep_ms", agy_sleep_ms),
+    QE("agy_ticks_ms", agy_ticks_ms), QE("agy_core_id", agy_core_id),
+    QE("__aeabi_memcpy", __aeabi_memcpy), QE("__aeabi_memcpy4", __aeabi_memcpy4),
+    QE("__aeabi_memcpy8", __aeabi_memcpy8), QE("__aeabi_memmove", __aeabi_memmove),
+    QE("__aeabi_memmove4", __aeabi_memmove4), QE("__aeabi_memmove8", __aeabi_memmove8),
+    QE("__aeabi_memset", __aeabi_memset), QE("__aeabi_memset4", __aeabi_memset4),
+    QE("__aeabi_memset8", __aeabi_memset8), QE("__aeabi_memclr", __aeabi_memclr),
+    QE("__aeabi_memclr4", __aeabi_memclr4), QE("__aeabi_memclr8", __aeabi_memclr8),
+#define Q_EXP(s) { #s, reinterpret_cast<uintptr_t>(&q_abi_##s) },
+    Q_ABI_SYMS(Q_EXP)
+#undef Q_EXP
+};
+#undef QE
+
+bool qemu_rt_find(void*, std::string_view name, uint32_t& out) noexcept {
+    for (const auto& e : kQemuExports) {
+        if (name == e.name) {
+            out = static_cast<uint32_t>(e.addr);
+            return true;
+        }
+    }
+    return false;
+}
+
+void run_arr(uint32_t base, uint32_t count, bool rev) noexcept {
+    if (!base || count == 0u) return;
+    const auto* a = reinterpret_cast<const uint32_t*>(base);
+    if (!rev) {
+        for (uint32_t i = 0u; i < count; ++i)
+            if (a[i]) reinterpret_cast<void (*)()>(a[i])();
+    } else {
+        for (uint32_t i = count; i > 0u; --i)
+            if (a[i - 1u]) reinterpret_cast<void (*)()>(a[i - 1u])();
+    }
+}
+
+int exec_loaded_app(const agy::reloc::app_instance& app, int argc, char** argv) noexcept {
+    for (uint32_t i = 0u; i < app.nlibs; ++i)
+        if (app.libs[i]) run_arr(app.libs[i]->hdr.init_base, app.libs[i]->hdr.init_count, false);
+    run_arr(app.hdr.init_base, app.hdr.init_count, false);
+
+    using entry_fn_t = int (*)(int, char**);
+    const uint32_t ep = (app.hdr.code_run + app.hdr.entry_off) | 1u;
+    const int rc = reinterpret_cast<entry_fn_t>(ep)(argc, argv);
+
+    run_arr(app.hdr.fini_base, app.hdr.fini_count, true);
+    for (uint32_t i = app.nlibs; i > 0u; --i)
+        if (app.libs[i - 1u]) run_arr(app.libs[i - 1u]->hdr.fini_base, app.libs[i - 1u]->hdr.fini_count, true);
+    return rc;
+}
+
+// ============================================================================
+// Emulated NOR Flash XIP (0x10080000..0x103FFFFF) + FAT32 + Loader state
+// ============================================================================
+fat32_vol_t               s_fs{};
+agy::flash_store          s_flash;
+agy::reloc::loader_engine s_loader;
+tlb_backend_t             s_slow_be{};
+tlb_mem_be_ctx_t          s_slow_ctx{};
+#if AGY_QEMU_PSRAM
+tlb_backend_t             s_swap_be{};
+tlb_backend_t             s_fast_be{};
+tlb_mem_be_ctx_t          s_fast_ctx{};
+tlb_tiered_be_ctx_t       s_tiered_ctx{};
+#else
+alignas(2048) tlb_l2_table_t s_sram_l2[48]{};
+uint32_t                     s_sram_swap_bm[1024]{};
+#endif
+
+const uint8_t* q_xip_ptr(void*, uint32_t off) noexcept {
+    return reinterpret_cast<const uint8_t*>(kFlashStoreBase + off);
+}
+uint32_t q_xip_run(void*, uint32_t off) noexcept { return kFlashStoreBase + off; }
+bool q_erase(void*, uint32_t off) noexcept {
+    std::memset(reinterpret_cast<uint8_t*>(kFlashStoreBase + off), 0xFF, agy::flash_store::kSectorBytes);
+    __asm__ volatile("dsb sy\n\tisb" ::: "memory");
+    return true;
+}
+bool q_prog(void*, uint32_t off, const uint8_t* src, uint32_t len) noexcept {
+    auto* dst = reinterpret_cast<uint8_t*>(kFlashStoreBase + off);
+    for (uint32_t i = 0u; i < len; ++i) dst[i] &= src[i]; // Enforce real NOR 1->0!
+    __asm__ volatile("dsb sy\n\tisb" ::: "memory");
+    return true;
+}
+void q_flush(void*) noexcept { __asm__ volatile("dsb sy\n\tisb" ::: "memory"); }
+
+struct open_fat_handle {
+    fat32_file_t            file;
+    uint32_t*               clus_map;
+    uint32_t                clus_count;
+    agy::cached_byte_source cached;
+};
+
+bool fat_sec_cb(void* ctx, uint32_t sec, uint8_t dst[512]) noexcept {
+    auto* h = static_cast<open_fat_handle*>(ctx);
+    const uint32_t off = sec * 512u;
+    if (off >= h->file.size) return false;
+    uint32_t len = h->file.size - off;
+    if (len > 512u) len = 512u;
+    std::memset(dst, 0, 512u);
+    return fat32_file_read_at(&h->file, h->clus_map, h->clus_count, off, dst, len) == 0;
+}
+
+bool sd_list_suffix(void*, const char* suf, void (*cb)(const char*, uint32_t, void*), void* u) noexcept {
+    struct lc { const char* s; void (*cb)(const char*, uint32_t, void*); void* u; } c{suf, cb, u};
+    return fat32_list_root(&s_fs, [](const fat32_dirent_info_t* e, void* p) {
+        auto* l = static_cast<lc*>(p);
+        if (e->attr & 0x10u) return;
+        const size_t n = std::strlen(e->name), ns = std::strlen(l->s);
+        if (n <= ns) return;
+        for (size_t i = 0u; i < ns; ++i) {
+            char a = e->name[n - ns + i], b = l->s[i];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) return;
+        }
+        l->cb(e->name, e->size, l->u);
+    }, &c) >= 0;
+}
+
+bool sd_list_all(void*, void (*cb)(const char*, uint32_t, void*), void* u) noexcept {
+    struct lc { void (*cb)(const char*, uint32_t, void*); void* u; } c{cb, u};
+    return fat32_list_root(&s_fs, [](const fat32_dirent_info_t* e, void* p) {
+        auto* l = static_cast<lc*>(p);
+        if (!(e->attr & 0x10u)) l->cb(e->name, e->size, l->u);
+    }, &c) >= 0;
+}
+
+int sd_remove(void*, const char* nm) noexcept { return fat32_remove_file(&s_fs, nm); }
+
+bool sd_open(void*, const char* nm, loader::byte_source*& out_src,
+             uint32_t& out_sz, uint32_t& out_crc, void*& out_tok) noexcept {
+    auto* h = static_cast<open_fat_handle*>(
+        agy::global_mem().alloc(sizeof(open_fat_handle), 8u, agy::mem_tier::any));
+    if (!h) return false;
+    new (h) open_fat_handle{};
+    if (fat32_file_open(&s_fs, nm, &h->file) != 0) {
+        h->~open_fat_handle(); agy::global_mem().free(h); return false;
+    }
+    const uint32_t nc = (h->file.size + h->file.cluster_bytes - 1u) / h->file.cluster_bytes;
+    h->clus_map = static_cast<uint32_t*>(agy::global_mem().alloc((nc ? nc : 1u) * 4u, 4u, agy::mem_tier::any));
+    if (!h->clus_map || fat32_file_chain(&h->file, h->clus_map, nc ? nc : 1u, &h->clus_count) != 0) {
+        if (h->clus_map) agy::global_mem().free(h->clus_map);
+        h->~open_fat_handle(); agy::global_mem().free(h); return false;
+    }
+    agy::file_reader_ops rops{fat_sec_cb, h->file.size, h};
+    if (!h->cached.init(rops, nullptr, agy::cached_byte_source::kDefaultSlots) ||
+        !h->cached.compute_crc32(out_crc)) {
+        agy::global_mem().free(h->clus_map);
+        h->~open_fat_handle(); agy::global_mem().free(h); return false;
+    }
+    out_src = &h->cached; out_sz = h->file.size; out_tok = h;
+    return true;
+}
+
+void sd_close(void*, void* tok) noexcept {
+    if (!tok) return;
+    auto* h = static_cast<open_fat_handle*>(tok);
+    if (h->clus_map) agy::global_mem().free(h->clus_map);
+    h->~open_fat_handle();
+    agy::global_mem().free(h);
+}
+
+void* q_space_create(void*, const char* nm) noexcept {
+    auto* sp = static_cast<tlb_space_t*>(agy::global_mem().alloc(sizeof(tlb_space_t), 8u, agy::mem_tier::sram_only));
+    if (!sp) return nullptr;
+    if (tlb_space_init(sp, nm) != TLB_OK) { agy::global_mem().free(sp); return nullptr; }
+    return sp;
+}
+void q_space_destroy(void*, void* v) noexcept {
+    if (!v) return;
+    tlb_space_destroy(static_cast<tlb_space_t*>(v));
+    agy::global_mem().free(v);
+}
+bool q_map_cow(void*, void* vsp, uint32_t va, uint32_t sz, const uint8_t* tpl) noexcept {
+    void* r = tlb_mmap_in(static_cast<tlb_space_t*>(vsp), reinterpret_cast<void*>(va),
+                          sz, TLB_PROT_RW,
+                          TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_DIRECT | TLB_MAP_LIB,
+                          tpl, 0u);
+    return r != TLB_MAP_FAILED;
+}
+bool q_write_asid(void*, void* vsp, uint32_t base, uint32_t k, uint32_t tgt) noexcept {
+    auto* sp = static_cast<tlb_space_t*>(vsp);
+    if (tlb_write(sp, base + k * 4u, &tgt, 4u) == TLB_OK) return true;
+    if (tlb_mmap_in(sp, reinterpret_cast<void*>(base), TLB_PAGE_SIZE, TLB_PROT_RW,
+                    TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_ANON | TLB_MAP_LIB,
+                    nullptr, 0u) == TLB_MAP_FAILED) {
+        return false;
+    }
+    return tlb_write(sp, base + k * 4u, &tgt, 4u) == TLB_OK;
+}
+void q_reg_exidx(void*, uint32_t cb, uint32_t cs, uint32_t eb, uint32_t ec) noexcept {
+    dl_exidx_register(cb, cs, eb, static_cast<int>(ec));
+}
+void q_unreg_exidx(void*, uint32_t cb) noexcept { dl_exidx_unregister(cb); }
+
+int q_run_app(void*, const char* nm, int argc, char** argv) noexcept {
+    agy::reloc::app_instance* app = nullptr;
+    auto st = s_loader.load_app(nm, app, 8192u, 8192u);
+    if (st != agy::reloc::status::ok || !app) {
+        std::printf("[qemu] load '%s' failed: %s\n", nm, agy::reloc::status_name(st));
+        return -1;
+    }
+    auto* sp = static_cast<tlb_space_t*>(app->tlb_space);
+    s_thr[s_cur_thr].space = sp;
+    tlb_activate(sp);
+
+    char* fb[2] = {const_cast<char*>(nm), nullptr};
+    const int rc = exec_loaded_app(*app, (argc > 0 && argv) ? argc : 1, (argc > 0 && argv) ? argv : fb);
+
+    s_thr[s_cur_thr].space = nullptr;
+    tlb_activate(tlb_global_space());
+    s_loader.unload_app(app);
+    return rc;
+}
+
+int q_run_concurrent(void*, const char* a1, const char* a2) noexcept {
+    agy::reloc::app_instance *p1 = nullptr, *p2 = nullptr;
+    auto st1 = s_loader.load_app(a1, p1, 8192u, 8192u);
+    if (st1 != agy::reloc::status::ok) {
+        std::printf("[qemu-demo] load '%s' failed: %s\n", a1, agy::reloc::status_name(st1));
+        return -1;
+    }
+    auto st2 = s_loader.load_app(a2, p2, 8192u, 8192u);
+    if (st2 != agy::reloc::status::ok) {
+        std::printf("[qemu-demo] load '%s' failed: %s\n", a2, agy::reloc::status_name(st2));
+        s_loader.unload_app(p1);
+        return -1;
+    }
+    const auto ls = s_loader.stats();
+    std::printf("[qemu-demo] concurrent '%s' + '%s' -> ModeA=%lu ModeB=%lu\n",
+                a1, a2, static_cast<unsigned long>(ls.veneers_mode_a),
+                static_cast<unsigned long>(ls.veneers_mode_b));
+
+    struct wctx { agy::reloc::app_instance* app; int rc; };
+    wctx c1{p1, -1}, c2{p2, -1};
+    auto fn = [](void* raw) -> void* {
+        auto* c = static_cast<wctx*>(raw);
+        auto* sp = static_cast<tlb_space_t*>(c->app->tlb_space);
+        s_thr[s_cur_thr].space = sp;
+        tlb_activate(sp);
+        char* av[2] = {c->app->name, nullptr};
+        c->rc = exec_loaded_app(*c->app, 1, av);
+        s_thr[s_cur_thr].space = nullptr;
+        tlb_activate(tlb_global_space());
+        return nullptr;
+    };
+
+    void* t1 = agy_thread_create("d1", fn, &c1, 8192u);
+    void* t2 = agy_thread_create("d2", fn, &c2, 8192u);
+    if (!t1 || !t2) {
+        if (t1) agy_thread_join(t1, nullptr);
+        if (t2) agy_thread_join(t2, nullptr);
+        s_loader.unload_app(p1);
+        s_loader.unload_app(p2);
+        return -1;
+    }
+    agy_thread_join(t1, nullptr);
+    agy_thread_join(t2, nullptr);
+    s_loader.unload_app(p1);
+    s_loader.unload_app(p2);
+    return (c1.rc == 0 && c2.rc == 0) ? 0 : -1;
+}
+
+void q_print_mem(void*) noexcept {
+    const auto ms = agy::global_mem().stats();
+    const auto fs = s_flash.stats();
+    const auto ls = s_loader.stats();
+    std::printf("[qemu-mem] SRAM %lu/%lu KB | PSRAM %s (%lu/%lu KB) | Flash %lu KB (%lu libs, %lu apps) | "
+                "shlib_links=%lu hits=%lu veneers=%lu(A=%lu B=%lu)\n",
+                static_cast<unsigned long>(ms.sram_used_bytes / 1024u),
+                static_cast<unsigned long>(ms.sram_total_bytes / 1024u),
+                agy::global_mem().has_ext_ram() ? "8MB-ACTIVE" : "none",
+                static_cast<unsigned long>(ms.ext_used_bytes / 1024u),
+                static_cast<unsigned long>(ms.ext_total_bytes / 1024u),
+                static_cast<unsigned long>(fs.used_bytes / 1024u),
+                static_cast<unsigned long>(fs.shlib_count),
+                static_cast<unsigned long>(fs.app_count),
+                static_cast<unsigned long>(ls.shlib_links),
+                static_cast<unsigned long>(ls.shlib_cache_hits),
+                static_cast<unsigned long>(ls.veneers_allocated),
+                static_cast<unsigned long>(ls.veneers_mode_a),
+                static_cast<unsigned long>(ls.veneers_mode_b));
+}
+
+int g_qpass = 0, g_qfail = 0;
+#define QCHECK(cond, msg)                                                      \
+    do {                                                                       \
+        if (cond) { ++g_qpass; }                                               \
+        else { ++g_qfail; std::printf("  [QEMU FAIL] %s\n", msg); }            \
+    } while (0)
+
+void* qemu_test_thread(void*) {
+    std::printf("\n============================================================\n");
+    std::printf("  Agy-ShLib LIVE ARM Cortex-M33 QEMU Suite (%s)\n",
+                AGY_QEMU_PSRAM ? "8 MB PSRAM / 256 MB VRAM" : "SRAM-only / 32 MB VRAM");
+    std::printf("============================================================\n");
+
+    const uintptr_t alo = reinterpret_cast<uintptr_t>(__agy_arena_start);
+    const uintptr_t ahi = reinterpret_cast<uintptr_t>(__agy_arena_end);
+    const uint32_t  asz = static_cast<uint32_t>((ahi - alo) & ~4095u);
+
+    void*    psram_p  = AGY_QEMU_PSRAM ? reinterpret_cast<void*>(kPsramBase) : nullptr;
+    uint32_t psram_sz = AGY_QEMU_PSRAM ? kPsramBytes : 0u;
+
+    agy::mem_tlb_hooks mh{};
+    QCHECK(agy::global_mem().init(reinterpret_cast<void*>(alo), asz, 64u, psram_p, psram_sz, mh),
+           "mem_mgr init");
+
+    // Configure real libtlb_smmu + ARMv8-M MPU!
+    tlb_config_t tc{};
+    tc.window_base = 0x60000000u;
+    tc.window_size = AGY_QEMU_PSRAM ? (256u << 20) : (32u << 20);
+    tc.frames      = reinterpret_cast<void*>(alo);
+    tc.nframes     = asz / TLB_PAGE_SIZE;
+    tc.mpu_region  = 6u;
+
+    QCHECK(tlb_backend_memory_init(&s_slow_be, &s_slow_ctx,
+                                   reinterpret_cast<void*>(kSdImgBase + kSdSwapLba * 512u),
+                                   kSdSwapBytes, false) == TLB_OK,
+           "SD Partition 2 swap backend init");
+
+#if AGY_QEMU_PSRAM
+    const auto& el = agy::global_mem().ext_layout();
+    tc.l2_pool           = reinterpret_cast<tlb_l2_table_t*>(el.l2_pool_addr);
+    tc.nl2_tables        = el.l2_table_count;
+    tc.swap_bitmap       = reinterpret_cast<uint32_t*>(el.swap_bitmap_addr);
+    tc.swap_bitmap_words = el.swap_bitmap_bytes / 4u;
+    tc.fast_swap_slots   = el.swap_bytes / TLB_PAGE_SIZE;
+    std::memset(tc.swap_bitmap, 0, el.swap_bitmap_bytes);
+    QCHECK(tlb_backend_memory_init(&s_fast_be, &s_fast_ctx,
+                                   reinterpret_cast<void*>(el.swap_addr),
+                                   el.swap_bytes, false) == TLB_OK,
+           "8 MB PSRAM Tier-1 fast swap init");
+    QCHECK(tlb_backend_tiered_init(&s_swap_be, &s_tiered_ctx, &s_fast_be, &s_slow_be) == TLB_OK,
+           "Tiered PSRAM -> SD swap backend init");
+    tc.swap = &s_swap_be;
+#else
+    tc.l2_pool           = s_sram_l2;
+    tc.nl2_tables        = 48u;
+    tc.swap_bitmap       = s_sram_swap_bm;
+    tc.swap_bitmap_words = sizeof(s_sram_swap_bm) / 4u;
+    tc.swap              = &s_slow_be;
+#endif
+
+    QCHECK(tlb_init(&tc) == TLB_OK, "libtlb_smmu init");
+    QCHECK(tlb_mpu_install() == TLB_OK, "ARMv8-M MPU MemManage trap window installed");
+    tlb_frames_set_min(16u);
+    mh.lend_frames   = tlb_frames_lend;
+    mh.return_frames = tlb_frames_return;
+    agy::global_mem().set_tlb_hooks(mh);
+
+    // Mount real MBR + FAT32 SD disk image via fat32.cpp!
+    QCHECK(fat32_mount(&s_fs) == 0, "fat32_mount on real 8 MB MBR+FAT32 SD disk image");
+
+    // Initialize emulated NOR Flash XIP Store @ 0x10080000
+    agy::flash_ops fops{q_xip_ptr, q_xip_run, q_erase, q_prog, q_flush, nullptr};
+    QCHECK(s_flash.init(fops, kFlashStoreBytes, 0x51454D55u), "flash_store init");
+
+    agy::reloc::loader_config lcfg{};
+    lcfg.machine              = agy::reloc::kMachineArm;
+    lcfg.share_va_base        = AGY_QEMU_PSRAM ? 0x6F001000u : 0x61B01000u;
+    lcfg.share_va_end         = AGY_QEMU_PSRAM ? 0x6FF00000u : 0x61F00000u;
+    lcfg.asid_veneer_va       = AGY_QEMU_PSRAM ? 0x6F000000u : 0x61B00000u;
+    lcfg.unresolved_trap_addr = reinterpret_cast<uintptr_t>(&q_unres_trap) | 1u;
+    lcfg.flash                = &s_flash;
+    lcfg.catalog              = agy::reloc::file_catalog{sd_list_suffix, sd_open, sd_close, nullptr};
+    lcfg.runtime              = agy::reloc::runtime_resolver{qemu_rt_find, nullptr};
+    lcfg.tlb                  = agy::reloc::tlb_loader_hooks{
+        q_space_create, q_space_destroy, q_map_cow, q_write_asid,
+        q_reg_exidx, q_unreg_exidx, nullptr, nullptr, nullptr};
+    QCHECK(s_loader.init(lcfg), "loader_engine init");
+
+    agy::shell_env sh{};
+    sh.machine        = agy::reloc::kMachineArm;
+    sh.loader         = &s_loader;
+    sh.flash          = &s_flash;
+    sh.sd_list        = sd_list_all;
+    sh.sd_remove      = sd_remove;
+    sh.run_app        = q_run_app;
+    sh.run_concurrent = q_run_concurrent;
+    sh.print_mem      = q_print_mem;
+
+    // 1. Live shell ls
+    QCHECK(agy::shell_exec_line(sh, "ls") == 0, "shell: ls real FAT32 SD card");
+
+    // 2. Live Cortex-M33 execution of reciprocal virtual C++ apps (libdsp + alpha/beta/gamma)
+    QCHECK(agy::shell_exec_line(sh, "run app_alpha") == 0, "LIVE Cortex-M33: app_alpha (avg=7.50, Mode A veneers, ARMv8-M MPU VRAM)");
+    QCHECK(agy::shell_exec_line(sh, "run app_beta")  == 0, "LIVE Cortex-M33: app_beta (avg=-1.00, reuses single-copy libdsp)");
+    QCHECK(agy::shell_exec_line(sh, "run app_gamma") == 0, "LIVE Cortex-M33: app_gamma (partial-subset app)");
+    QCHECK(agy::shell_exec_line(sh, "run app_alpha") == 0, "LIVE Cortex-M33: app_alpha WARM CACHE HIT");
+    QCHECK(s_loader.stats().shlib_links == 1u, "libdsp linked exactly ONCE in Flash XIP");
+
+    // 3. Live CONCURRENT Cortex-M33 Mode B execution (`demo app_alpha app_beta`)!
+    QCHECK(agy::shell_exec_line(sh, "demo app_alpha app_beta") == 0,
+           "LIVE Cortex-M33 CONCURRENT: demo app_alpha + app_beta (real Mode B per-ASID veneers!)");
+
+    // 4. Live Cortex-M33 execution of COMPLEX C++20 multi-lib + templates + exceptions + RTTI + threads!
+    QCHECK(agy::shell_exec_line(sh, "run app_mt_cpp") == 0,
+           "LIVE Cortex-M33: app_mt_cpp (libcompute -> libbroker, templates, ARM EHABI throw through SRAM veneer, RTTI, 2 threads!)");
+    QCHECK(agy::shell_exec_line(sh, "run app_mt_cpp2") == 0,
+           "LIVE Cortex-M33: app_mt_cpp2 (reuses single-copy libbroker & libcompute!)");
+    QCHECK(s_loader.stats().shlib_links == 3u, "total 3 single-copy libs (libdsp, libbroker, libcompute)");
+
+    // 5. Live CONCURRENT Cortex-M33 multi-threaded C++20 exception demo!
+    QCHECK(agy::shell_exec_line(sh, "demo app_mt_cpp app_mt_cpp2") == 0,
+           "LIVE Cortex-M33 CONCURRENT: demo app_mt_cpp + app_mt_cpp2 (concurrent threads + exceptions + Mode B!)");
+
+    // 6. Live shell libs, mem, real FAT32 rm (<name>, *.elf, *), and flash-clear!
+    QCHECK(agy::shell_exec_line(sh, "libs") == 0, "shell: libs");
+    QCHECK(agy::shell_exec_line(sh, "mem")  == 0, "shell: mem");
+    QCHECK(agy::shell_exec_line(sh, "rm app_gamma-arm.elf") == 0, "shell: real FAT32 rm app_gamma-arm.elf");
+    QCHECK(agy::shell_exec_line(sh, "rm *.elf") == 0, "shell: real FAT32 rm *.elf");
+    QCHECK(agy::shell_exec_line(sh, "rm *") == 0, "shell: real FAT32 rm * (clears remaining .lib files)");
+    QCHECK(agy::shell_exec_line(sh, "flash-clear") == 0, "shell: flash-clear formats NOR store & resets cache");
+
+    std::printf("\n============================================================\n");
+    std::printf("  QEMU ARM Cortex-M33 Live Suite (%s): %d passed, %d failed\n",
+                AGY_QEMU_PSRAM ? "8 MB PSRAM" : "SRAM-only", g_qpass, g_qfail);
+    std::printf("============================================================\n");
+    qemu_exit(g_qfail == 0 ? 0 : 1);
+    return nullptr;
+}
+
+alignas(8) uint8_t s_main_thr_stack[12288];
+
+} // namespace
+
+extern "C" void qemu_main(void) {
+    uart_init();
+
+    // Set PendSV to lowest priority (0xFF), SysTick to 0x80 (1 ms @ 25 MHz mps2-an505)
+    reg32(kScbShpr3) = (0x80u << 24) | (0xFFu << 16);
+    reg32(kSystRvr)  = 25000u - 1u;
+    reg32(kSystCvr)  = 0u;
+    reg32(kSystCsr)  = 0x7u; // ENABLE | TICKINT | CLKSOURCE
+
+    // Spawn main test runner as Thread 0 on PSP and launch PendSV scheduler!
+    alloc_thread(qemu_test_thread, nullptr, s_main_thr_stack, sizeof(s_main_thr_stack), false, nullptr);
+    s_sched_on = true;
+    __asm__ volatile("msr psp, %0" :: "r"(0u) : "memory");
+    trigger_pendsv();
+    __asm__ volatile("cpsie i" ::: "memory");
+    for (;;) { __asm__ volatile("wfi"); }
+}

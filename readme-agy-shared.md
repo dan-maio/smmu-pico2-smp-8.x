@@ -148,6 +148,26 @@ cmake --preset agy-arm -DAGY_BOARD_TEST=ON
 cmake --build --preset agy-arm
 ```
 
+It writes the example modules and 6 test modules to the main folder of the card (**files with the same names are replaced**) and removes the 6 test modules at the end. It takes about half a minute. Flash `build/<preset>/agy-shlib-<arch>.elf` as in section 7.2; the last line on UART0 gives the result.
+
+**Measured on 1 January 2027:**
+
+| Board | ISA | First start | After a restart | Main stack never used (of 12,288 B) |
+|---|---|---|---|---:|
+| Pico 2 | ARM | 22 passed, 0 failed | 23 passed, 0 failed | 8,140 B |
+| Pico 2 | RISC-V | 22 passed, 0 failed | 23 passed, 0 failed | 5,392 B |
+| WeAct RP2350B | ARM | 22 passed, 0 failed | 23 passed, 0 failed | 8,140 B |
+| WeAct RP2350B | RISC-V | 22 passed, 0 failed | 23 passed, 0 failed | 5,472 B |
+
+After a restart there is one more check: `app_alpha` must start from the Flash with nothing linked again.
+
+For the WeAct, use the preset `agy-weact-arm` on ARM. There is no WeAct preset for RISC-V; give the board to the Pico 2 one:
+
+```sh
+cmake --preset agy-riscv -B ../build/agy-weact-riscv -DBOARD_PROFILE=weact-rp2350 -DAGY_BOARD_TEST=ON
+cmake --build ../build/agy-weact-riscv
+```
+
 ---
 
 # 5. Step 3 — Build RP2350 Firmware & SD-Card Modules
@@ -192,10 +212,10 @@ Each build produces **both** the bootable RP2350 firmware `.elf` **and** the SD-
 
 | Preset | Firmware ELF | SD-Card Folder (`*.lib`, `*.elf`) | `.text` Size | Dynamic SRAM Arena |
 |---|---|---|---:|---:|
-| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 169,388 B | **256 KB** (64 frames) |
-| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 207,480 B | **232 KB** (58 frames) |
-| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 169,388 B | **256 KB** (64 frames) |
-| `agy-psram-arm` | `build/agy-psram-arm/agy-shlib-arm.elf` | `build/agy-psram-arm/sdcard/` | 170,460 B | **356 KB** (89 frames) + 8 MB PSRAM |
+| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 188,236 B | **248 KB** (62 frames) |
+| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 227,512 B | **220 KB** (55 frames) |
+| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 188,236 B | **248 KB** (62 frames) |
+| `agy-psram-arm` | `build/agy-psram-arm/agy-shlib-arm.elf` | `build/agy-psram-arm/sdcard/` | 189,308 B | **340 KB** (85 frames) + 8 MB PSRAM |
 
 Each `sdcard/` directory contains **eight** pure-relocation (`ET_REL`) files (where `<arch>` is `arm` or `riscv`):
 
@@ -300,21 +320,21 @@ Use the **exact same two commands**, changing only the `program` path to `build/
 
 Immediately after `reset run`, `agy-shlib/core/main.cpp` performs six steps and prints live telemetry on UART0:
 
-1. **Dynamic memory & `libtlb_smmu` init:** Claims all free internal SRAM (`__agy_arena_start`..`__agy_arena_end`, 268 KB on ARM / 244 KB on RISC-V) as elastic 4 KB TLB frames, activates Core 1 SMP, and initializes raw SD Partition 2 swap.
+1. **Dynamic memory & `libtlb_smmu` init:** Claims all free internal SRAM (`__agy_arena_start`..`__agy_arena_end`, 248 KB on ARM / 220 KB on RISC-V) as elastic 4 KB TLB frames, activates Core 1 SMP, and initializes raw SD Partition 2 swap.
 2. **FAT32 mount & Flash XIP store recovery:** Mounts Partition 1 and validates the dual-copy Flash store superblock (`0x10080000`).
 3. **Cold link & run of `app_alpha`:** Sees `app_alpha` needs `libdsp`. Links `libdsp` **once** into Flash XIP (`FK_SHLIB`), links `app_alpha` (`FK_APP`), patches `libdsp`'s SRAM import veneers to `AlphaHost`, and runs the reciprocal C++ virtual pipeline (`avg=7.50`).
 4. **Cold link & run of `app_beta`:** **Reuses the exact same Flash copy of `libdsp`** (`shlib_links` stays `1`, `shlib_cache_hits` increments!), links only `app_beta`, re-points the SRAM veneers in nanoseconds (0 Flash writes for `libdsp`!), and runs `BetaFilter` / `BetaHost` (`avg=-1.00`).
 5. **Cold link & run of `app_gamma`:** Again reuses the single Flash copy of `libdsp`; unbound callbacks stay safely guarded by `__agy_unresolved_trap`.
-6. **Second run of `app_alpha` (`WARM CACHE HIT`):** Both `libdsp` and `app_alpha` are already in the persistent Flash store — **zero SD reloads, zero relinks, zero Flash writes**. Power-cycle the board and even the very first launch after reboot will be a warm Flash hit!
+6. **Second run of `app_alpha` (`WARM CACHE HIT`):** Both `libdsp` and `app_alpha` are already in the persistent Flash store — **zero relinks, zero Flash writes** (the files are read once to check their CRC-32). Power-cycle the board and even the very first launch after reboot will be a warm Flash hit!
 
 Sample final status block printed on UART0 (Pico 2 ARM, first boot on a fresh Flash store):
 
 ```text
 === Agy-ShLib Status ===
-  SRAM arena: 268 KB total, 0 KB used, 0/67 pages lent (TLB floor 16)
+  SRAM arena: 248 KB total, 0 KB used, 0/62 pages lent (TLB floor 16)
   Ext PSRAM : none (SRAM-only)
   Flash XIP : 3584 KB store, 36 KB used, 1 shlibs (1-copy), 3 apps
-  Loader    : shlib links=1 hits=3 | app links=3 hits=1 | veneers=4 (A=4 B=0)
+  Loader    : shlib links=1 hits=3 | app links=3 hits=1 | veneers=3 (A=3 B=0)
 ```
 
 Notice the key numbers: **`1 shlibs (1-copy)`**, **`shlib links=1 hits=3`** (linked once, shared across all four app launches!), and **`0 KB used`** in SRAM after the apps exit (zero memory leaks).
@@ -348,6 +368,8 @@ You can build your own shared libraries and applications without modifying the f
 3. **Give every virtual class (including custom `std::exception` subclasses) an out-of-line key function** (e.g., define its virtual destructor in its `.cpp` file) so GCC emits one strong vtable and `_ZTI*` RTTI record in `.rodata`.
 4. **Apps link with `agy-shlib/examples/crt0_agy.c`** (runs `.init_array`, `main(argc, argv)`, `.fini_array`). Libraries omit `crt0_agy.c`; `agy::reloc` invokes their `.init_array` in topological dependency order (`libbroker` before `libcompute`).
 5. **Extended virtual memory:** Any app or library can call `agy_vmalloc(size)` / `agy_vfree(ptr)` (declared in `agy-shlib/examples/agy_rt.h`) to allocate megabytes of virtual data in the `libtlb_smmu` window (32 MB on Pico 2, 256 MB with PSRAM).
+6. **A library never uses a variable or the type information of an app.** Only calls can go through an SRAM veneer. The loader refuses such an app (`data_import`, with the symbol's name). Let the app give the value through a function, and define the key function of a base class that the library derives from or casts to in the library (`-fno-rtti` modules need no type information).
+7. **File names:** up to 23 characters, ending in `-arm.lib` / `-riscv.lib` for libraries. The loader looks at up to 64 libraries of its ISA on the card.
 
 ## 8.2 Exact Standalone Compile Commands
 
@@ -405,7 +427,7 @@ The exact same `Agy-ShLib` source architecture runs on both base Pico 2 boards (
 | Capability | Without PSRAM (`agy-arm` / `agy-riscv`) | With 8 MB QMI PSRAM (`cortex-m33-pico2-smp-8.x` / `agy-psram-arm`) |
 |---|---|---|
 | **Virtual memory window (`libtlb_smmu`)** | **32 MB** (`0x60000000`–`0x61FFFFFF`) | **256 MB** (`0x60000000`–`0x6FFFFFFF`) |
-| **Free dynamic internal SRAM arena** | **268 KB** ARM / **244 KB** RISC-V | **396 KB** ARM / **372 KB** RISC-V (+128 KB freed!) |
+| **Free dynamic internal SRAM arena** | **248 KB** ARM / **220 KB** RISC-V | **372 KB** ARM / **348 KB** RISC-V (+128 KB freed!) |
 | **L2 page tables & swap bitmap** | Internal SRAM (96 KB + 32 KB) | PSRAM (`0x11000000` 512 KB + `0x117F8000` 32 KB) |
 | **Tier 1 dynamic pool (linker/cache/spill)** | Internal SRAM (8-sector / 4 KB FAT LRU) | **1 MB PSRAM** (`0x11080000`, 16-sector / 8 KB FAT LRU) |
 | **Swap backend & latency** | Direct microSD Partition 2 (~1.2–2.0 ms) | **~6.47 MB PSRAM DMA Tier-1 (~130 µs)** → 1 GB SD Tier-2 |
@@ -420,7 +442,8 @@ The exact same `Agy-ShLib` source architecture runs on both base Pico 2 boards (
 
 - **`agy-shared-lib.md` / `agy-shared-lib.pdf`** — Full architectural specification, diagrams (`docs/figures/agy_shared_lib/01..05*.svg`), and deep analysis of `libtlb_smmu`, `agy::reloc`, Adaptive SRAM Veneers, and 5-layer caching.
 - **`agy-shlib/README.md`** — Short developer quick-reference inside the implementation directory.
-- **Sibling PSRAM repository (`cortex-m33-pico2-smp-8.x`):** Also includes **`aby-summary.md` / `aby-summary.pdf`**, a plain-English walkthrough comparing both with-PSRAM and without-PSRAM designs.
+- **`aby-summary.md` / `aby-summary.pdf`** — Plain-English explanation of why, how and how to use it, with and without PSRAM, and the board results.
+- **Sibling PSRAM repository (`cortex-m33-pico2-smp-8.x`):** the same documents for the RP2350-PiZero.
 
 ## Regenerating This PDF
 
@@ -435,3 +458,5 @@ pandoc readme-agy-shared.md -o readme-agy-shared.pdf --from=markdown \
 - **CMake error during `scripts/clone-deps.sh`:** Check network access, or if you had an older pre-`smp-8.1` `build/xpacks`, delete `build/xpacks` and re-run `./scripts/clone-deps.sh`.
 - **`warning: no FAT32 card detected` on UART0:** Verify SPI0 wiring (`GP16`–`GP19`), 3.3 V power, and that Partition 1 was formatted with `scripts/format-sdcard.sh`.
 - **OpenOCD cannot attach to a stuck board:** Always run Step 1 (`set RESCUE 1`) before Step 2 (`program ... verify`).
+- **`load '...' failed: data_import <symbol>`:** a library uses a variable or the type information of the app: see rule 6 in section 8.1.
+- **`load '...' failed: symbol_not_found`:** the `.lib` that has the symbol is not on the card, its name is longer than 23 characters, or there are more than 64 libraries of this ISA on the card.

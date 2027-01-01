@@ -61,13 +61,13 @@
 <text x="480.0" y="265.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">How Adaptive SRAM Veneers Let ONE Flash Copy of libdsp.lib Call Into ANY App (app_alpha OR app_beta)</text>
 <rect x="36.0" y="286.0" width="240.0" height="122.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.4"/>
 <text x="156.0" y="322.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="bold" fill="#12263A">libdsp-arm.lib in Flash (ONCE!)</text>
-<text x="156.0" y="333.4" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">0x10310000: .text + .rodata</text>
+<text x="156.0" y="333.4" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">0x10082000: .text + .rodata</text>
 <text x="156.0" y="344.4" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">vtable _ZTV10DspMonitor:</text>
 <text x="156.0" y="355.3" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">  slot[2] = 0x20008021 (Veneer #2)</text>
 <text x="156.0" y="366.2" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">call Pipeline::app_bias():</text>
 <text x="156.0" y="377.2" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.1" text-anchor="middle" font-weight="normal" fill="#12263A">  blx 0x20008011 (Veneer #1)</text>
 <rect x="310.0" y="286.0" width="320.0" height="122.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.4"/>
-<text x="470.0" y="318.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="bold" fill="#6A4C93">Adaptive SRAM Veneer Slot[k] (12–16 B each)</text>
+<text x="470.0" y="318.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="bold" fill="#6A4C93">Adaptive SRAM Veneer Slot[k] (16 B each)</text>
 <rect x="322.0" y="326.0" width="296.0" height="34.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.0"/>
 <text x="470.0" y="340.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#2E7D32">Single-App Fast Path (~12 ns, 0 traps):</text>
 <text x="470.0" y="351.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#2E7D32">ldr pc, [pc, #0] ; .word app_alpha::target</text>
@@ -75,10 +75,10 @@
 <text x="470.0" y="380.5" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="middle" font-weight="normal" fill="#2F6690">Multi-App Concurrent Path (ASID-safe, 0 Flash edit):</text>
 <text x="470.0" y="390.8" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="7.6" text-anchor="middle" font-weight="normal" fill="#2F6690">ldr r12, =0x61B00000+k*4 ; ldr r12,[r12] ; bx r12</text>
 <rect x="666.0" y="286.0" width="258.0" height="56.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.4"/>
-<text x="795.0" y="311.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">app_alpha-arm.elf (ASID 1 @ 0x10330000)</text>
+<text x="795.0" y="311.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">app_alpha-arm.elf (ASID 1 @ 0x10085000)</text>
 <text x="795.0" y="322.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">app_bias() = +1.5f · log_tag() = &quot;ALPHA&quot;</text>
 <rect x="666.0" y="352.0" width="258.0" height="56.0" rx="6" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
-<text x="795.0" y="377.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">app_beta-arm.elf (ASID 2 @ 0x10340000)</text>
+<text x="795.0" y="377.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">app_beta-arm.elf (ASID 2 @ 0x10088000)</text>
 <text x="795.0" y="388.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">app_bias() = -2.0f · log_tag() = &quot;BETA&quot;</text>
 <line x1="276.0" y1="345.0" x2="310.0" y2="345.0" stroke="#2E7D32" stroke-width="2.0" marker-end="url(#arr_2E7D32)"/>
 <line x1="630.0" y1="336.0" x2="666.0" y2="316.0" stroke="#2F6690" stroke-width="1.8" marker-end="url(#arr_2F6690)"/>

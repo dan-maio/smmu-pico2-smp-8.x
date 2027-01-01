@@ -9,7 +9,7 @@ date: "1 January 2027"
 This document presents (1) a focused engineering analysis of the existing **RP2350-UnixMixt** repository (`mmu-pico2-smp-8.x`, combining `libtlb_smmu`, `scl::reloc`, FAT32 microSD storage, and a Unix-like OS on Raspberry Pi Pico 2), and (2) the complete architectural specification for a **much simpler, minimal project (`Agy-ShLib`)** built on the same proven hardware principles while lifting the existing loader's key shared-library limitations.
 
 > **Hardware note — Internal SRAM vs. External PSRAM (and SDRAM terminology).**
-> The Raspberry Pi Pico 2 (**RP2350A**) and WeAct **RP2350B** have **520 KB of internal SRAM** (`0x20000000`–`0x20081FFF`) and **no hardware SDRAM controller**; expanded RP2350B boards (such as Pimoroni Pico Plus 2 or Waveshare RP2350B) add **8 MB of external QMI QSPI PSRAM** (`0x11000000` cached / `0x15000000` uncached). Throughout this design, the dynamic memory allocator manages **Tier 0 = internal SRAM** as the primary dynamic working RAM and supports a clean runtime plug-in for **Tier 1 = external PSRAM** (and uses the exact same `mem_tier_t` interface if ported to an MCU with external SDRAM).
+> The Raspberry Pi Pico 2 (**RP2350A**) and WeAct **RP2350B** have **520 KB of internal SRAM** (`0x20000000`–`0x20081FFF`) and **no hardware SDRAM controller**; expanded RP2350B boards (such as Pimoroni Pico Plus 2 or Waveshare RP2350B) add **8 MB of external QMI QSPI PSRAM** (`0x11000000` cached / `0x15000000` uncached). Throughout this design, the dynamic memory allocator manages **Tier 0 = internal SRAM** as the primary dynamic working RAM and supports a clean runtime plug-in for **Tier 1 = external PSRAM** (and uses the exact same `mem_tier` interface if ported to an MCU with external SDRAM).
 
 ## Requirements-to-Architecture Matrix
 
@@ -18,7 +18,7 @@ This document presents (1) a focused engineering analysis of the existing **RP23
 | **Extended data usage via `tlb-smmu`** | Reuse `libtlb_smmu` (ARMv8-M MPU / RISC-V PMP trap window, 2-level page tables, 32-entry per-core ASID Soft-TLB, `tlb_vmalloc`/`tlb_mmap`, raw SD swap Partition 2). Provides **32 MB VRAM** on base Pico 2 and **256 MB VRAM** when PSRAM is present. |
 | **Pure relocation build only** | All apps (`.elf`) and shared libraries (`.lib`) remain standard `-fno-pic -r` relocatable ELF objects (`ET_REL`) — **no `-fPIC`, no `-shared`, no GOT/PLT, no `r10` reservation**. Works uniformly on ARM Cortex-M33 (`SHT_REL`) and RISC-V Hazard3 (`SHT_RELA`). |
 | **Shared libs loaded ONE time in ONE place** | Every `.lib` is linked **once** into **one** persistent QSPI Flash XIP extent (`FK_SHLIB`). Code and `.rodata` (including C++ vtables) execute directly in place from that single copy for every app. Writable library globals live at a fixed VA (`0x61B01000+`) mapped Copy-on-Write per app ASID. |
-| **All apps and libs use external symbols of each other** | New loader **`agy::reloc`** (evolved from `scl::reloc`) adds a **Unified Hashed Symbol Index** (with `STB_GLOBAL > STB_WEAK` C++ ODR rules) plus **Adaptive SRAM Import Veneers**: unresolved app-provided symbols inside a single-copy library bind through tiny 12–16 B SRAM trampolines that run at ~12 ns (single-app) or per-ASID (concurrent multi-app) without rewriting Flash. |
+| **All apps and libs use external symbols of each other** | New loader **`agy::reloc`** (evolved from `scl::reloc`) adds a **Unified Hashed Symbol Index** (with `STB_GLOBAL > STB_WEAK` C++ ODR rules) plus **Adaptive SRAM Import Veneers**: unresolved app-provided symbols inside a single-copy library bind through tiny 16 B SRAM trampolines that run at ~12 ns (single-app) or per-ASID (concurrent multi-app) without rewriting Flash. |
 | **Reciprocal C++ virtual classes (Lib ↔ App)** | Full Itanium C++ ABI support in both directions: a library defines virtual base classes overridden or method-implemented by the main app, **and** the main app defines virtual base classes subclassed/implemented by the library — while multiple apps share the **same single Flash copy** of the library. |
 | **Caches for speed-up** | 5-layer caching stack: (C1) 16 KB QMI Hardware XIP Cache, (C2) Per-Core Soft-TLB, (C3) Unified Hashed Symbol Index + Flash Export Tables, (C4) FAT32 Cluster & Sector LRU Cache, (C5) Persistent Flash Linked-Image Store + Tiered Swap. |
 | **SD card storage** | microSD over SPI0 holds all `.elf` apps and `.lib` libraries on FAT32 Partition 1 (`RP2350DATA`) and optional raw 4 KB swap on Partition 2. |
@@ -67,12 +67,12 @@ A direct audit of the repository's source code (`tlb_smmu/`, `tests/rp2350-unix-
 
 # 3. Minimal System Architecture (`Agy-ShLib`)
 
-`Agy-ShLib` trims the host firmware down to **five cohesive components (~2.5–3.5k LOC total** excluding `libtlb_smmu` and the header-only relocation appliers):
+`Agy-ShLib` trims the host firmware down to **five cohesive components (about 5,700 lines in total** excluding `libtlb_smmu` and the header-only relocation appliers):
 
 1. **`mem_mgr` (Unified Dynamic Memory Manager):** Owns all free internal SRAM as one dynamic 4 KB-page-backed pool (with elastic TLB frame lending) and seamlessly activates Tier 1 external PSRAM if detected at boot.
 2. **`tlb_smmu` (Extended Virtual Data & Isolated Library Globals):** Supplies 32 MB (SRAM-only) or 256 MB (PSRAM-extended) virtual memory per app (`tlb_vmalloc`/`tlb_mmap`), plus the fixed virtual window (`0x61B00000`–`0x61EFFFFF`) that gives single-copy shared libraries isolated per-app writable globals.
-3. **`sd_store` (FAT32 + Sector/Cluster Cache):** Minimal read-only FAT32 reader for Partition 1 (`/apps/*.elf`, `/libs/*.lib`) with a dynamic 4–8 KB sector & cluster-chain LRU cache, sharing SPI0 cleanly with Partition 2 raw swap under a single lock (`SIO spinlock 30`).
-4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (~128–256 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
+3. **`sd_fat_cache` (FAT32 + Sector Cache):** Reads `.elf` and `.lib` files from the main folder of Partition 1 (subfolders are not searched) through a dynamic 4–8 KB sector LRU cache, and shares the card with the raw swap of Partition 2 under one lock (`SIO spinlock 30`). The shell can list and delete files.
+4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (184–224 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
    - **`FK_SHLIB`** — **one single linked copy** per shared library (`.text` + `.rodata` + sorted `.ARM.exidx` + hashed export table + external-import veneer list + 4 KB-aligned `.data`/`.bss` template).
    - **`FK_APP`** — one linked copy per main app (`.text` + `.rodata` + sorted `.ARM.exidx` + export table + initial globals template).
 5. **`agy::reloc` (New Bidirectional Single-Copy Loader + Minimal C++ Runtime):** Extends `scl::reloc` with the Unified Hashed Symbol Index, ODR strong/weak resolution, Adaptive SRAM Veneers, and a minimal exported C/C++ runtime (`malloc`/`free`, `operator new`/`delete`, `__cxa_pure_virtual`, `__cxa_atexit`, `__cxa_guard_*`, optional EHABI/DWARF unwinder, `tlb_*`, `printf`).
@@ -98,30 +98,38 @@ Both apps and shared libraries use the exact `-fno-pic -r` partial-link toolchai
 
 | Target | Required Compiler & Partial-Link Flags | Post-Link Step |
 |---|---|---|
-| **ARM Cortex-M33** | `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls -Os -ffreestanding -nostdlib -fno-pic -r -Wl,--force-group-allocation -T app_elf.ld` | `objcopy --strip-unneeded -R .comment -R .ARM.attributes` (+ `--localize-symbols=loc-arm.txt` for `.lib`) |
-| **RISC-V Hazard3** | `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0 -Os -ffreestanding -nostdlib -fno-pic -r -Wl,--force-group-allocation -T app_elf.ld` | `objcopy --strip-unneeded -R .comment -R .riscv.attributes` (+ `--localize-symbols=loc-rv.txt` for `.lib`) |
-| **C++ Virtuals (lean)** | `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics` (minimal footprint; vtables & virtual dispatch work in full) | Same; add `-fexceptions -frtti` (and `app_elf_eh.ld` + `crtbegin`/`crtend` on RV32) if exceptions/RTTI are desired |
+| **ARM Cortex-M33** | `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls -Os -ffreestanding -nostdlib -fno-pic -r -Wl,--force-group-allocation -T agy-shlib/ld/agy_et_rel.ld` | `objcopy --strip-unneeded -R .comment -R .ARM.attributes` |
+| **RISC-V Hazard3** | `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0 -Os -ffreestanding -nostdlib -fno-pic -r -Wl,--force-group-allocation -T agy-shlib/ld/agy_et_rel.ld` | `objcopy --strip-unneeded -R .comment -R .riscv.attributes` |
+| **C++ Virtuals (lean)** | `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics` (minimal footprint; vtables & virtual dispatch work in full) | Same; use `-fexceptions -frtti` instead if exceptions/RTTI are wanted (on RISC-V, leave out `-fno-unwind-tables`) |
 
 - **`-mlong-calls` (ARM)** ensures every cross-module call compiles to a 32-bit `R_ARM_ABS32` literal load + `blx` (or `MOVW`/`MOVT`), reaching freely between Flash (`0x10xxxxxx`), SRAM veneers (`0x20xxxxxx`), and VRAM (`0x61xxxxxx`).
 - **`-mcmodel=medany -mno-relax` (RISC-V)** ensures every cross-module reference uses `auipc` + `addi`/`jalr` (±2 GB range) without linker relaxation.
-- **`app_elf.ld` + `--force-group-allocation`** collapses C++ COMDAT/template sections well under `MAX_SECTIONS = 64`.
+- **`agy_et_rel.ld` + `--force-group-allocation`** collapses C++ COMDAT/template sections well under `MAX_SECTIONS = 64`.
 
 ## 4.2 Upgrade 1: Unified Hashed Symbol Index & C++ ODR Rules
 
-Unlike `scl::reloc` (which scans `.symtab` linearly per external relocation and ignores `STB_WEAK`), `agy::reloc` builds a compact open-addressed **Symbol Index (`sym_index_t`)** in temporary dynamic SRAM before applying any relocation:
+Unlike `scl::reloc` (which scans `.symtab` linearly per external relocation and ignores `STB_WEAK`), `agy::reloc` builds a compact open-addressed **Symbol Index (`sym_index`)** in temporary dynamic SRAM before applying any relocation:
 
 ```cpp
 namespace agy::reloc {
 
-enum class sym_bind : uint8_t { global = 1, weak = 2, veneer = 3 };
-
-struct sym_entry {
-    uint32_t hash;        // FNV-1a 32-bit hash of mangled symbol name (0 = empty slot)
-    uint32_t addr;        // Final run address (Thumb bit 0 preserved on ARM!)
-    uint16_t mod_id;      // 0 = runtime, 1..K = loaded FK_SHLIB, K+1.. = active link set
-    uint8_t  bind;        // sym_bind: global > weak; veneer = late-bound app import
-    uint8_t  name_len;    // Quick length check before byte comparison
-    uint32_t name_off;    // Offset into Flash export string table or source .strtab
+class sym_index {
+public:
+    enum class bind_t : uint8_t { global = 1, weak = 2, veneer = 3 };
+    status insert(std::string_view name, uint32_t addr, bind_t bind,
+                  bool allow_override = false) noexcept;
+    bool   find(std::string_view name, uint32_t& out_addr,
+                bind_t* out_bind = nullptr) const noexcept;
+private:
+    struct slot_t {
+        uint32_t hash;      // FNV-1a hash of the mangled name
+        uint32_t addr;      // Final run address (Thumb bit 0 preserved on ARM!)
+        uint32_t name_off;  // Offset in the index's own copy of the names
+        uint16_t name_len;
+        uint8_t  bind;      // global > weak; veneer = late-bound app import
+        uint8_t  used;
+    };
+    // ...
 };
 
 } // namespace agy::reloc
@@ -129,19 +137,19 @@ struct sym_entry {
 
 **Insertion & Precedence Rules (Pass 1 — $O(S)$ total across all modules):**
 
-1. **Runtime exports** (OS C/C++ runtime, `tlb_*`, `malloc`/`new`, `__cxa_pure_virtual`, `printf`) are inserted as `sym_bind::global`.
+1. **Runtime exports** (OS C/C++ runtime, `tlb_*`, `malloc`/`new`, `__cxa_pure_virtual`, `printf`) are inserted as `bind_t::global`.
 2. **Already-loaded `FK_SHLIB` Flash export tables** are inserted directly from Flash XIP (zero SD reads!).
 3. **Current link set's defined symbols** (`shndx != SHN_UNDEF` and `ELF32_ST_BIND(st_info) != STB_LOCAL`) are inserted:
    - `STB_GLOBAL` vs. existing `STB_WEAK` → **strong overwrites weak** (key-function vtable/RTTI wins).
-   - `STB_GLOBAL` vs. existing `STB_GLOBAL` → returns `error::DUPLICATE_SYMBOL` (unless explicitly overridden by a user `-l` selection).
+   - `STB_GLOBAL` vs. existing `STB_GLOBAL` → returns `status::duplicate_symbol` (unless the caller sets `allow_override`).
    - `STB_WEAK` vs. existing `STB_GLOBAL` or `STB_WEAK` → **keep existing canonical address** (guarantees single-vtable and single-`_ZTI` pointer identity across all modules!).
-4. **Lookup (Pass 2 — $O(1)$ average, 1–2 probes):** Every relocation in `.text`, `.rodata` (vtables!), `.data`, and `.init_array` queries `sym_index_t::find(name)` in constant time.
+4. **Lookup (Pass 2 — $O(1)$ average, 1–2 probes):** Every relocation in `.text`, `.rodata` (vtables!), `.data`, and `.init_array` queries `sym_index::find(name)` in constant time.
 
 ## 4.3 Upgrade 2: Single-Copy Shared Library Placement (`FK_SHLIB`)
 
 Every `.lib` file on the SD card is treated as a **single-copy shared library** by default (no opt-in `.unix_share` pragma required, and no per-app duplication):
 
-1. **One Flash XIP Code Extent (`code_run`):** `agy::reloc` measures the library (or a mutually cyclic group of libraries `LibA ↔ LibB` linked together as one `FK_SHLIB` unit) and streams `.text`, `.rodata` (including all C++ vtables `_ZTV*`), sorted `.ARM.exidx`, and a **compact sorted/hashed export table** into one permanent 4 KB-aligned Flash extent.
+1. **One Flash XIP Code Extent (`code_run`):** `agy::reloc` measures the library (one library per `FK_SHLIB` extent; its dependencies are linked first) and streams `.text`, `.rodata` (including all C++ vtables `_ZTV*`), sorted `.ARM.exidx`, and a **compact sorted/hashed export table** into one permanent 4 KB-aligned Flash extent.
 2. **One Fixed Virtual Data Address (`VA_data_k`):** Writable sections (`.data`, `.bss`, `.init_array`, `.fini_array`) are relocated once to a unique page-aligned address in `0x61B01000`–`0x61EFFFFF` (the `tlb-smmu` fixed shared-lib window), and their initial image is saved as a read-only 4 KB-aligned template inside the same `FK_SHLIB` extent.
 3. **Per-App Isolation via CoW:** When any app (`app_alpha` with ASID 1, `app_beta` with ASID 2) attaches to `Lib_k`, the loader maps `VA_data_k` with `TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_DIRECT | TLB_MAP_LIB` from the Flash template. Each app sees its own fresh, isolated `.data`/`.bss` pages in 4 KB SRAM frames — while executing the **exact same Flash XIP instructions**!
 
@@ -165,14 +173,14 @@ When `agy::reloc` links `Lib` into Flash once and encounters an undefined symbol
 | ISA | Machine Code Written Into 16-Byte SRAM Veneer `sram_veneers[k]` | Cost & ABI Safety |
 |---|---|---|
 | **ARM Cortex-M33** | `ldr pc, [pc, #0]` (`0xF8DF 0xF000`) followed by `.word target_addr` (8 bytes!) | **~12 ns (3 cycles), 0 traps.** Clobbers **zero** registers (`r0–r3`, `s0–s15`, `r4–r12`, `sp`, `lr`, stack args all 100% preserved!). |
-| **RISC-V Hazard3** | `lui t0, %hi(target)` ; `addi t0, t0, %lo(target)` ; `jr t0` (12 bytes!) | **~12 ns (3 cycles), 0 traps.** Uses only ABI scratch `t0` (`x5`); `a0–a7`, `ra`, `sp`, stack args 100% preserved! |
+| **RISC-V Hazard3** | `lui t0, %hi(target)` ; `jalr x0, %lo(target)(t0)` (8 bytes!) | **~12 ns (3 cycles), 0 traps.** Uses only ABI scratch `t0` (`x5`); `a0–a7`, `ra`, `sp`, stack args 100% preserved! |
 
 ### Mode B — Concurrent Multi-App Path (2+ apps running simultaneously with different targets for slot `k`)
 
 | ISA | Machine Code Written Into 16-Byte SRAM Veneer `sram_veneers[k]` | Cost & ABI Safety |
 |---|---|---|
-| **ARM Cortex-M33** | `ldr r12, [pc, #4]` ; `ldr r12, [r12]` ; `bx r12` ; `.word (0x61B00000 + k*4)` (12 bytes!) | **~2.1 µs (1 Soft-TLB hit per `Lib→App` call), 0 Flash writes, SMP-safe.** Clobbers only AAPCS intra-procedure scratch `r12` (`IP`); preserves `r0–r3`, hard-float `s0–s15`, `sp`, `lr`, and 5th+ stack args! |
-| **RISC-V Hazard3** | `lui t0, 0xD0000` (`SIO_CPUID`); `lw t0, 0(t0)`; `slli t0, t0, 2`; `lui t1, %hi(g_cpu_symvec)`; `add t1, t1, t0`; `lw t1, %lo(g_cpu_symvec)(t1)`; `lw t0, (k*4)(t1)`; `jr t0` (32 B or 16 B via `0x61B00000+k*4`) | **Zero traps (~25 ns) via `SIO->CPUID` + per-core `g_cpu_symvec`**, or **~2.1 µs** via `0x61B00000 + k*4` (16 B uniform). |
+| **ARM Cortex-M33** | `ldr.w r12, [pc, #8]` ; `ldr.w r12, [r12]` ; `bx r12` ; `nop` ; `.word (0x61B00000 + k*4)` (16 bytes) | **~2.1 µs (1 Soft-TLB hit per `Lib→App` call), 0 Flash writes, SMP-safe.** Clobbers only AAPCS intra-procedure scratch `r12` (`IP`); preserves `r0–r3`, hard-float `s0–s15`, `sp`, `lr`, and 5th+ stack args! |
+| **RISC-V Hazard3** | `lui t0, %hi(0x61B00000 + k*4)` ; `lw t0, %lo(...)(t0)` ; `jalr x0, 0(t0)` (12 bytes) | **~2.1 µs (1 Soft-TLB hit per `Lib→App` call), 0 Flash writes, SMP-safe.** Uses only the scratch register `t0` (`x5`). |
 
 > **Why this works seamlessly for C++ vtables (`_ZTV*`)!**
 > Because `V_k` is a real executable function address (with bit 0 = 1 on Thumb), storing `V_k` inside a single-copy Flash library's `.rodata` vtable means a virtual call `obj->base_method()` loads `V_k` from the vtable and jumps directly into `sram_veneers[k]`, which tail-jumps straight to the active app's implementation with `this` (`r0`/`a0`) and all parameters untouched!
@@ -181,66 +189,84 @@ When `agy::reloc` links `Lib` into Flash once and encounters an undefined symbol
 
 Because every shared library is loaded **one time in one Flash extent (`FK_SHLIB`)** and shared by **many apps** both sequentially and concurrently, `agy::reloc` enforces four lightweight lifecycle invariants:
 
-1. **Zero re-linking for Apps 2..N:** When `App_1` loads `libdsp-arm.lib`, it links once into Flash (`0x10310000`). When `App_2`, `App_3`, ..., `App_N` launch (either later or simultaneously), they attach directly to the same `shlib_handle` in microseconds — zero SD library copy, zero relocation, zero Flash writes.
+1. **Zero re-linking for Apps 2..N:** When `App_1` loads `libdsp-arm.lib`, it links once into Flash (`0x10082000`). When `App_2`, `App_3`, ..., `App_N` launch (either later or simultaneously), they attach to the same copy: no relocation and no Flash writes. A library no running app uses is read once from the card to check its CRC-32; one in use is not read at all.
 2. **Automatic Mode A ↔ Mode B veneer transitions:** `shlib_handle::refcount` tracks active attached apps. At `refcount == 1`, veneers run in **Mode A** (~12 ns direct jump). As soon as a second concurrent app (`refcount >= 2`) binds a different target for slot `k`, the loader atomically switches `sram_veneers[k]` to **Mode B** (per-ASID `0x61B00000 + k*4`) with `DSB`/`ISB` — without pausing running threads or modifying Flash. When concurrency drops back to 1, slots collapse back to Mode A.
 3. **Partial-subset / guarded binding for unrelated apps:** If `App_3` uses `libdsp`'s `IFilter` API without implementing `app::IHostService` (needed only by `DspMonitor`), `agy::reloc` binds `App_3`'s unused veneer entries to a safe `__agy_unresolved_trap` stub instead of failing load. Thus many different apps with different subsets of callbacks can safely share the **exact same single library image**.
-4. **Compact dynamic SRAM footprint:** The per-ASID table at `0x61B00000` (one 4 KB VRAM page) holds up to **1,024** cross-module external symbol slots, while physical SRAM veneers are allocated dynamically in tiny **256-byte slabs** (16 veneers × 16 B) only as needed. When all apps exit (`refcount == 0`), `FK_SHLIB` remains cached in Flash for instant reuse across reboots.
+4. **Small SRAM footprint:** The per-ASID table (one 4 KB VRAM page) has room for 1,024 slots; the firmware keeps 128 veneers (`kMaxVeneerSlots`) in one fixed 2 KB SRAM block, whose address is part of `runtime_abi_id()`. When all apps exit (`refcount == 0`), `FK_SHLIB` remains in the Flash for reuse, also after a restart.
+
+### When a Linked Copy Is Used Again, and When It Is Linked Again
+
+A copy in the Flash holds absolute addresses, so it may be used again only if everything it points to is still in the same place:
+
+| What changed | How the loader sees it | What happens |
+|---|---|---|
+| The firmware | `runtime_abi_id()`: a hash of the name and address of every exported function, the trap address and the veneer base, kept as `build_id` | Every library and app is linked again at its next start |
+| A `.lib` or `.elf` on the card | File size and CRC-32 | That file is linked again |
+| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY2"`) | The library that uses it is linked again too |
+| A library while an app uses it | `refcount > 0` | The copy in use stays until the last app ends |
+
+The loader looks at up to 64 `.lib` files of the ISA on the card (`kMaxCardLibs`).
 
 ### Complete Cross-Module Symbol Direction Summary
 
 | Call / Reference Direction | Resolution Mechanism in `agy::reloc` | Library Duplicated? | Runtime Overhead |
 |---|---|---|---|
 | **App → Shared Lib** (function, ctor, method, vtable) | Direct absolute relocation to `FK_SHLIB` Flash XIP | **No (1 copy)** | **0 ns (native XIP)** |
-| **Lib A → Lib B** (and cyclic `Lib A ↔ Lib B`) | Direct absolute relocation between `FK_SHLIB` extents (cycles linked as 1 unit) | **No (1 copy)** | **0 ns (native XIP)** |
+| **Lib A → Lib B** | Direct absolute relocation between `FK_SHLIB` extents | **No (1 copy)** | **0 ns (native XIP)** |
+| **Lib A ↔ Lib B** (cyclic) | The library linked first reaches the other one through an SRAM veneer: functions only, no data or RTTI | **No (1 copy)** | **0 ns** one way, **~12 ns** / **~2.1 µs** the other |
 | **Lib → App via C++ virtual override** (App subclasses Lib's class) | Standard C++ `vptr` dispatch into App's Flash XIP vtable | **No (1 copy)** | **0 ns (native XIP)** |
 | **Lib → App direct call / split class method / App base class** | **Adaptive SRAM Veneer** (`sram_veneers[k]`) bound on app launch | **No (1 copy)** | **~12 ns** (1 app) / **~2.1 µs** (concurrent) |
 | **App A ↔ App B** (optional resident service app) | Registered in Unified Symbol Index (`FK_APP` exports); bound via direct reloc or veneer | **No** | **0 ns / ~12 ns** |
-| **Lib → App writable data global** (`extern int app_var;`) | *Explicit design rule:* expose cross-boundary mutable state via a getter/virtual method, or place shared interface structs in a fixed-VA import page (`0x61B00800+`). Avoid raw `R_ARM_ABS32` data-variable imports into single-copy Flash libs. | **No (1 copy)** | Clean, zero-ambiguity ABI |
+| **Lib → App writable data global** (`extern int app_var;`) | *Explicit design rule:* expose cross-boundary mutable state via a getter/virtual method, not through a raw data import. The loader refuses an app whose variable, vtable or type information (`_ZTI*`) a library imports: `status::data_import`, with the symbol in `last_symbol()`. | — | Load fails with a clear message |
 
 ## 4.5 Clean `agy::reloc` Public C++ API
+
+The main parts of `loader/agy_reloc.hpp` (every call returns a `status`, nothing is thrown):
 
 ```cpp
 namespace agy::reloc {
 
 struct shlib_handle {
-    uint32_t extent_off;      // Flash store offset (0x10xxxxxx - store_base)
-    uint32_t code_run;        // Permanent Flash XIP address
-    uint32_t export_off;      // Hashed export table in Flash
-    uint32_t export_count;
-    uint32_t import_off;      // Late-bound external app-symbol table in Flash
-    uint32_t import_count;
-    uint32_t share_va;        // Fixed VA in 0x61B01000..0x61EFFFFF
-    uint32_t share_bytes;     // Page-aligned size of CoW template
-    uint32_t template_off;    // Flash offset of initial data template
-    uint32_t exidx_base, exidx_count;
-    uint16_t refcount;        // Active apps attached (pins Flash extent & veneers)
+    char             name[24];
+    uint16_t         machine;
+    uint16_t         refcount;       // Running apps that use this copy
+    uint32_t         extent_off;     // Offset in the Flash store
+    uint32_t         generation;
+    flash_obj_header hdr;            // Addresses, export/import tables, dependencies
+    uint32_t         epoch;          // Load during which it was last checked
+    bool             in_use;
 };
 
 struct app_instance {
-    uint32_t     code_run;
-    uint32_t     entry_addr;
-    tlb_space_t  space;                  // Private ASID (VRAM data + CoW lib globals)
-    void*        sram_globals;           // Dynamic SRAM block (freed on exit!)
-    void*        sram_heap;              // Dynamic SRAM heap (can spill to PSRAM)
-    void*        sram_stack;             // Dynamic SRAM stack
-    shlib_handle* libs[16];              // Attached single-copy shared libraries
-    uint8_t      nlibs;
+    char             name[24];
+    uint16_t         machine, asid_slot;
+    uint32_t         extent_off;
+    flash_obj_header hdr;
+    void*            sram_globals;   // Freed when the app ends
+    void*            sram_heap;
+    void*            sram_stack;
+    shlib_handle*    libs[kMaxAttachedLibs];
+    uint32_t         nlibs;
+    void*            tlb_space;      // Private ASID: VRAM data + CoW library globals
+    bool             active, cache_hit;
 };
 
-// 1. Load (or reuse cached) single-copy shared lib from SD into Flash XIP once.
-loader::result<shlib_handle*> ensure_shlib(std::string_view lib_name) noexcept;
-
-// 2. Load (or reuse cached) app from SD, resolve all shlibs recursively,
-//    bind Adaptive SRAM Veneers for every Lib -> App external symbol,
-//    map CoW library globals in app.space, run ctors in dep order.
-loader::result<app_instance*> load_app(std::string_view app_name) noexcept;
-
-// 3. Execute app_entry(), run dtors in reverse, release SRAM/veneers/ASID
-//    (leaving FK_SHLIB intact in Flash for all future apps!).
-int run_and_unload(app_instance* app, int argc, char** argv) noexcept;
+class loader_engine {
+public:
+    bool   init(const loader_config& cfg) noexcept;
+    status ensure_shlib(const char* lib_name, shlib_handle*& out) noexcept;
+    status load_app(const char* app_name, app_instance*& out,
+                    uint32_t heap_bytes = 8192u, uint32_t stack_bytes = 8192u) noexcept;
+    void   unload_app(app_instance* app) noexcept;  // Libraries stay in the Flash
+    const char*  last_symbol() const noexcept;      // Symbol of a data_import error
+    loader_stats stats() const noexcept;
+    // ...
+};
 
 } // namespace agy::reloc
 ```
+
+Limits: 8 apps at a time, 16 libraries per app, 128 veneers, 64 sections per file, 64 `.lib` files per ISA on the card.
 
 ---
 
@@ -326,12 +352,12 @@ float Pipeline::run(IFilter* filter, float* vram_buf, std::size_t count) {
 // ── Reciprocal: Lib subclasses APP's virtual base class app::IHostService! ──
 class DspMonitor final : public app::IHostService {
 public:
-    explicit DspMonitor(uint32_t ch) : channel_(ch), seen_(0) {} // -> Veneer #1 (C2)
-    ~DspMonitor() override = default;                            // -> Veneer #2 (D2)
+    explicit DspMonitor(uint32_t ch) : channel_(ch), seen_(0) {} // Base ctor is inline
+    ~DspMonitor() override = default;                            // -> Veneer #1 (D2)
 
     void on_batch(float avg) override {
         ++seen_;
-        // Calls APP's inherited virtual method log_tag() via Veneer #3!
+        // Calls APP's inherited virtual method log_tag() via Veneer #2!
         std::printf("[%s] DspMonitor(ch=%lu, #%lu) avg=%.2f\n",
                     this->log_tag(), (unsigned long)channel_,
                     (unsigned long)seen_, avg);
@@ -400,43 +426,48 @@ int main() {
 
 **Main App 2 (`app_beta.cpp` → `app_beta-arm.elf`)** is structurally identical except it defines `log_tag() { return "BETA"; }`, `Pipeline::app_bias() { return -2.0f; }`, and `BetaFilter` (`scale = 0.5f`). When `app_beta` runs (sequentially OR concurrently alongside `app_alpha`!), **`libdsp-arm.lib` is NOT re-linked and NOT copied again**:
 
-- `app_beta` executes the **exact same Flash XIP instructions at `0x10310000`**,
-- `app_beta` binds its own targets into SRAM Veneers `#0..#3` (switching automatically to Mode B per-ASID dispatch if `app_alpha` is still running),
+- `app_beta` executes the **exact same Flash XIP instructions at `0x10082000`**,
+- `app_beta` binds its own targets into SRAM Veneers `#0..#2` (switching automatically to Mode B per-ASID dispatch if `app_alpha` is still running),
 - `app_beta` sees its own private `g_batches_done == 1` at `0x61B01000` (ASID 2) while `app_alpha` sees its own `g_batches_done == 1` (ASID 1),
 - Output from `app_beta`: `[BETA] DspMonitor(ch=2, #1) avg=-1.00` and `BETA batches=1`.
+
+> **The example in `agy-shlib/examples/`** is the same program with a smaller buffer: 4,096 samples (16 KB), allocated with `agy_vmalloc()`. The addresses in this section are examples.
 
 ## 5.4 Exact Symbol & Relocation Trace (Itanium C++ ABI, ARM Cortex-M33)
 
 | Module | Symbol (Itanium ABI Mangled) | ELF Kind | Reloc Type | How `agy::reloc` Resolves It |
 |---|---|---|---|---|
-| `libdsp-arm.lib` | `_ZTVN3dsp7IFilterE` | Export (`V`/`R`) | internal | Placed once in `FK_SHLIB` `.rodata` (`0x10310xxx`) |
+| `libdsp-arm.lib` | `_ZTVN3dsp7IFilterE` | Export (`V`/`R`) | internal | Placed once in `FK_SHLIB` `.rodata` (`0x10082xxx`) |
 | `libdsp-arm.lib` | `_ZNK3dsp8Pipeline8app_biasEv` | **Import (`U`)** | `R_ARM_ABS32` (in `_ZTVN3dsp8PipelineE` + `.text`) | Assigned **SRAM Veneer #0** (`0x20008001`); patched to `app_alpha` or `app_beta` at launch |
-| `libdsp-arm.lib` | `_ZN3app12IHostServiceC2Ev` / `D2Ev` | **Import (`U`)** | `R_ARM_ABS32` (in `DspMonitor` ctor/dtor) | Assigned **SRAM Veneers #1, #2** (`0x20008011`, `0x20008021`) |
-| `libdsp-arm.lib` | `_ZNK3app12IHostService7log_tagEv` | **Import (`U`)** | `R_ARM_ABS32` (in `_ZTVN3dsp10DspMonitorE`) | Assigned **SRAM Veneer #3** (`0x20008031`) — vtable points to veneer! |
+| `libdsp-arm.lib` | `_ZN3app12IHostServiceD2Ev` | **Import (`U`)** | `R_ARM_ABS32` (in the `DspMonitor` destructor) | Assigned **SRAM Veneer #1** (`0x20008011`); the base constructor is inline, so it needs none |
+| `libdsp-arm.lib` | `_ZNK3app12IHostService7log_tagEv` | **Import (`U`)** | `R_ARM_ABS32` (in `_ZTVN3dsp10DspMonitorE`) | Assigned **SRAM Veneer #2** (`0x20008021`) — vtable points to veneer! |
 | `libdsp-arm.lib` | `g_batches_done` | Local (`.bss`) | `R_ARM_ABS32` | Relocated once to fixed VA **`0x61B01000`** (CoW per ASID) |
-| `app_alpha-arm.elf` | `_ZNK3dsp7IFilter4gainEv` | **Import (`U`)** | `R_ARM_ABS32` (in `_ZTV11AlphaFilter` + `.text`) | Direct Flash XIP address inside **`libdsp`** (`0x10310xxx`) — **0 traps, 0 veneer!** |
-| `app_alpha-arm.elf` | `_ZN3dsp8Pipeline3runEPNS_7IFilterEPfj` | **Import (`U`)** | `R_ARM_ABS32` | Direct Flash XIP address inside **`libdsp`** (`0x10310xxx`) |
-| `app_alpha-arm.elf` | `_ZN3dsp18create_dsp_monitorEm` | **Import (`U`)** | `R_ARM_ABS32` | Direct Flash XIP address inside **`libdsp`** (`0x10310xxx`) |
+| `app_alpha-arm.elf` | `_ZNK3dsp7IFilter4gainEv` | **Import (`U`)** | `R_ARM_ABS32` (in `_ZTV11AlphaFilter` + `.text`) | Direct Flash XIP address inside **`libdsp`** (`0x10082xxx`) — **0 traps, 0 veneer!** |
+| `app_alpha-arm.elf` | `_ZN3dsp8Pipeline3runEPNS_7IFilterEPfj` | **Import (`U`)** | `R_ARM_ABS32` | Direct Flash XIP address inside **`libdsp`** (`0x10082xxx`) |
+| `app_alpha-arm.elf` | `_ZN3dsp18create_dsp_monitorEm` | **Import (`U`)** | `R_ARM_ABS32` | Direct Flash XIP address inside **`libdsp`** (`0x10082xxx`) |
 | `app_alpha-arm.elf` | `_ZTV11AlphaFilter` | Local (`.rodata`) | `R_ARM_ABS32` | Points to `AlphaFilter::process` (App Flash) and `IFilter::gain` (Lib Flash) |
 
 ## 5.5 Exact Build Commands (Relocation Only)
 
+CMake builds the examples with the firmware. By hand, from the main folder of the repository:
+
 ```sh
+export PATH="$PWD/xpacks/.bin:$PATH"
+EX=agy-shlib/examples
 ARM_FLAGS="-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
   -Os -ffreestanding -nostdlib -fno-pic -std=gnu++20 -fno-exceptions -fno-rtti \
-  -fno-threadsafe-statics -r -Wl,--force-group-allocation -T app_elf.ld"
+  -fno-threadsafe-statics -r -Wl,--force-group-allocation -T agy-shlib/ld/agy_et_rel.ld -I $EX"
+STRIP="--strip-unneeded -R .comment -R .ARM.attributes"
 
-# 1. Build single-copy shared library (NO crt0, localize helper runtime symbols)
-arm-none-eabi-g++ $ARM_FLAGS libdsp.cpp librt-stub-arm.a libgcc-app-arm.a -o libdsp.full
-arm-none-eabi-objcopy --strip-unneeded -R .comment -R .ARM.attributes \
-  --localize-symbols=loc-arm.txt libdsp.full libdsp-arm.lib
+# 1. The library: no crt0
+arm-none-eabi-g++ $ARM_FLAGS $EX/libdsp.cpp -o libdsp.full
+arm-none-eabi-objcopy $STRIP libdsp.full libdsp-arm.lib
 
-# 2. Build main apps independently (NO -ldsp flag! Discovered by undefined symbols!)
-arm-none-eabi-g++ $ARM_FLAGS app_alpha.cpp crt0-arm.o librt-stub-arm.a libgcc-app-arm.a -o alpha.full
-arm-none-eabi-objcopy --strip-unneeded -R .comment -R .ARM.attributes alpha.full app_alpha-arm.elf
-
-arm-none-eabi-g++ $ARM_FLAGS app_beta.cpp  crt0-arm.o librt-stub-arm.a libgcc-app-arm.a -o beta.full
-arm-none-eabi-objcopy --strip-unneeded -R .comment -R .ARM.attributes beta.full  app_beta-arm.elf
+# 2. The apps, each on its own: no -ldsp, the library is found by its symbols
+for a in app_alpha app_beta; do
+  arm-none-eabi-g++ $ARM_FLAGS -x c++ $EX/crt0_agy.c $EX/$a.cpp -o $a.full
+  arm-none-eabi-objcopy $STRIP $a.full $a-arm.elf
+done
 ```
 
 Copy `libdsp-arm.lib`, `app_alpha-arm.elf`, and `app_beta-arm.elf` onto the microSD FAT32 partition — no firmware reflash is ever needed to add, update, or swap apps or shared libraries!
@@ -453,7 +484,7 @@ Copy `libdsp-arm.lib`, `app_alpha-arm.elf`, and `app_beta-arm.elf` onto the micr
 - **Zero-IPI SMP Safety:** Each core maintains its own 32-entry 2-way ASID-tagged Soft-TLB in SRAM; page-table updates and cross-core invalidations run under RP2350 hardware `SIO spinlock 31`.
 - **Practical Usage Pattern for Apps & Libraries:**
   - Keep **stacks, control structs, C++ object headers (`this`), and hot loop accumulators** in physical SRAM (`new` / `malloc` / stack) → **nanosecond native access, 0 traps**.
-  - Place **large arrays, images, DSP buffers, lookup matrices, and datasets (> 8 KB)** in VRAM via `tlb_vmalloc()` / `tlb_mmap()` (or automatic large-allocation routing in `operator new[]` above a configurable threshold, e.g. 8 KB) → transparent access up to tens/hundreds of megabytes, with automatic 4 KB guard pages catching buffer overflows.
+  - Place **large arrays, images, DSP buffers, lookup matrices, and datasets (> 8 KB)** in VRAM via `tlb_vmalloc()` / `tlb_mmap()` (`new` does this by itself from 8 KB up) → transparent access up to tens/hundreds of megabytes, with automatic 4 KB guard pages catching buffer overflows.
   - Use `tlb_madvise(ptr, len, TLB_MADV_DONTNEED)` after finishing a large scratch buffer to release SRAM frames and swap slots immediately with zero write-back I/O.
 
 ---
@@ -481,42 +512,59 @@ Because microSD (SPI0) reads take milliseconds and Flash programming takes ~81 m
 
 ## 8.1 Unified Dynamic SRAM Manager (`mem_mgr`, Tier 0)
 
-Instead of carving 520 KB SRAM into five rigid `.bss` arrays at compile time, `Agy-ShLib` initializes one **Unified Dynamic Memory Manager (`mem_mgr`)** right after kernel `.data`/`.bss` and boot stack (~44 KB total, vs. ~446 KB in UnixMixt!):
+Instead of carving 520 KB SRAM into five rigid `.bss` arrays at compile time, `Agy-ShLib` initializes one **Unified Dynamic Memory Manager (`mem_mgr`)** right after kernel `.data`/`.bss` and boot stack (about 136–140 KB on ARM without the L2 tables and the bitmap, 12 KB of it the main stack; ~446 KB in UnixMixt):
 
-- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **`~340 KB` of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
+- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **248 KB (ARM) or 220 KB (RISC-V) of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
   - **Bottom-up allocations (short-lived & variable-size):** App heaps, stacks, C++ objects, Adaptive SRAM Veneer slabs, temporary linker symbol hash table, FAT32 sector cache.
-  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to ~80 frames = 320 KB!)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
+  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 62 frames = 248 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
 - **No moving blocks, low fragmentation:** Because RP2350 SRAM has no hardware remapping, opposing-ends placement (small/long-lived veneer & runtime allocations at one end, 4 KB TLB frames & large app blocks at the other) avoids heap fragmentation without needing compaction.
 
 ![Unified dynamic memory manager: Pico 2 SRAM-only vs. RP2350B + 8 MB PSRAM](docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
 
 ## 8.2 Automatic Runtime Extension to PSRAM Boards (Tier 1)
 
-At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks for external 8 MB QSPI PSRAM (`0x11000000` cached / `0x15000000` uncached). **The exact same firmware binary and loader API automatically unlock five upgrades when PSRAM is present:**
+At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks for external 8 MB QSPI PSRAM (`0x11000000` cached / `0x15000000` uncached). The probe is only in a build with `PICO2_NO_PSRAM=OFF` (preset `agy-psram-arm`; the Pico 2 and WeAct presets leave it out). **With such a build, the same loader API and the same modules get these upgrades:**
 
 | Resource | Base Pico 2 (SRAM Only) | Extended RP2350B (SRAM + 8 MB PSRAM) |
 |---|---|---|
 | **L2 / L1 / VMA Page Tables** | 48 × 2 KB = **96 KB SRAM** (32 MB VRAM) | 256 × 2 KB = **512 KB PSRAM @ `0x11000000`** → **256 MB VRAM** & **+96 KB SRAM freed!** |
 | **Swap Bitmap** | 32 KB in SRAM (or partition-sized) | **32 KB in PSRAM** → **+32 KB SRAM freed!** |
-| **Dynamic SRAM Arena (Tier 0)** | **~340 KB** (up to ~80 elastic TLB frames) | **~468 KB** (up to ~100 hot SRAM TLB frames!) |
+| **Dynamic SRAM Arena (Tier 0)** | **248 KB** ARM (62 elastic TLB frames) / **220 KB** RISC-V (55) | **372 KB** ARM (93 elastic TLB frames) / **348 KB** RISC-V (87), on the RP2350-PiZero |
 | **Swap Backend** | Tier-2 only: SPI0 microSD (~1.2–2.0 ms) | **2-Tier (`tlb_backend_tiered_init`)**: ~6.5 MB PSRAM Tier-1 (~130 µs DMA) → 1 GB SD Tier-2 |
-| **Spill Heap & Linker Workspace** | SRAM only | Tier 0 SRAM first, transparently spills to **Tier 1 PSRAM** (`MEM_TIER_ANY`) |
-| **Shared-Lib Writable Globals** | Fixed-VA CoW in `tlb-smmu` (`0x61B01000+`) | Fixed-VA CoW **OR** optional **direct-PSRAM per-app data windows** (zero traps for hot stateful libs!) |
+| **Spill Heap & Linker Workspace** | SRAM only | Tier 0 SRAM first, transparently spills to **Tier 1 PSRAM** (`mem_tier::any`) |
+| **Shared-Lib Writable Globals** | Fixed-VA CoW in `tlb-smmu` (`0x61B01000+`) | Fixed-VA CoW in `tlb-smmu` (`0x6F001000+`) |
 
-## 8.3 Minimal Tiered Allocator API (`mem_mgr.h`)
+### Measured Build & Verification Results (`mmu-pico2-smp-8.x`)
+
+| Target / Verification Suite | Measured Result |
+|---|---|
+| **Pico 2 ARM (`agy-arm`)** | **183.9 KB** Flash (`__flash_image_end = 0x1002DF78`), **248 KB** SRAM arena (62 frames) |
+| **Pico 2 RISC-V (`agy-riscv`)** | **222.2 KB** Flash (`__flash_image_end = 0x100378F0`), **220 KB** SRAM arena (55 frames) |
+| **PC test suite (`make -C agy-shlib/tests test`)** | **371 passed, 0 failed** |
+| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **24 passed, 0 failed** (SRAM only), **26 passed, 0 failed** (8 MB PSRAM) |
+| **Pico 2 and WeAct RP2350B board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | Each **22 passed, 0 failed** on the first start and **23 passed, 0 failed** after a restart; main stack (12,288 B) never used: 8,140 B on ARM, at least 5,392 B on RISC-V |
+
+## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 
 ```cpp
-enum mem_tier_t : uint8_t {
-    MEM_TIER_SRAM_ONLY = 0, // Must live in Tier 0 SRAM (stacks, veneers, hot structs, TLB frames)
-    MEM_TIER_ANY       = 1, // Prefer Tier 0 SRAM; spill to Tier 1 PSRAM (or SDRAM) when available
-    MEM_TIER_EXT_PREF  = 2, // Prefer Tier 1 PSRAM/SDRAM (large linker buffers, caches, big heaps)
+enum class mem_tier : uint8_t {
+    sram_only = 0, // Tier 0 SRAM only (stacks, veneers, Flash program buffer)
+    any       = 1, // Tier 0 SRAM first, then Tier 1 PSRAM when there is one
+    ext_pref  = 2, // Tier 1 PSRAM first (large linker buffers, caches)
 };
 
-void  mem_mgr_init(uintptr_t sram_lo, uintptr_t sram_hi,
-                   uintptr_t psram_lo, size_t psram_size); // psram_size = 0 on base Pico 2
-void* mem_alloc(size_t bytes, size_t align, mem_tier_t tier);
-void  mem_free(void* ptr);
-bool  mem_has_ext_ram(); // true on PSRAM/SDRAM boards
+class mem_mgr {
+public:
+    bool  init(void* sram_base, uint32_t sram_bytes, uint32_t tlb_floor_kb,
+               void* ext_base, uint32_t ext_bytes,      // 0, 0 without PSRAM
+               const mem_tlb_hooks& hooks = {}) noexcept;
+    void* alloc(size_t bytes, size_t align = 8, mem_tier tier = mem_tier::any) noexcept;
+    void  free(void* ptr) noexcept;
+    bool  has_ext_ram() const noexcept;
+    mem_stats_t stats() const noexcept;
+};
+
+mem_mgr& global_mem() noexcept;
 ```
 
 If ported in the future to an MCU with **external SDRAM** (e.g., STM32H7/RP-next with FMC SDRAM), the board port simply passes `(sdram_base, sdram_size)` as Tier 1 — zero changes to `agy::reloc`, `flash_store`, or `libtlb_smmu`!
@@ -525,37 +573,38 @@ If ported in the future to an MCU with **external SDRAM** (e.g., STM32H7/RP-next
 
 # 9. Minimal Project Structure & Bring-Up Roadmap
 
-## 9.1 Clean Repository Layout (~2.5–3.5k LOC Core)
+## 9.1 Repository Layout (about 5,700 Lines)
 
 ```text
-agy-shared-lib/
-├── CMakeLists.txt                # Single-ISA build (PICO2_ARM or PICO2_RV); auto PSRAM probe
+agy-shlib/
+├── CMakeLists.txt, CMakePresets.json   # One ISA per build: agy-arm or agy-riscv
 ├── core/
-│   ├── main.cpp                  # Minimal boot + serial launcher (~250 LOC)
-│   ├── mem_mgr.{hpp,cpp}         # Unified dynamic SRAM + optional PSRAM tier (~350 LOC)
-│   ├── flash_store.{hpp,cpp}     # Dual-directory FK_SHLIB / FK_APP XIP store (~550 LOC)
-│   ├── sd_fat_cache.{hpp,cpp}    # Minimal FAT32 reader + 4-8 KB sector LRU (~450 LOC)
-│   └── cpp_runtime.{hpp,cpp}     # Exported new/delete, __cxa_*, unwind hooks (~300 LOC)
+│   ├── main.cpp                  # Boot, board hooks, app launcher (~580 lines)
+│   ├── agy_shell.{hpp,cpp}       # UART0 shell (~590)
+│   ├── mem_mgr.{hpp,cpp}         # Dynamic SRAM + optional PSRAM tier (~360)
+│   ├── flash_store.{hpp,cpp}     # Dual-directory FK_SHLIB / FK_APP XIP store (~530)
+│   ├── sd_fat_cache.{hpp,cpp}    # Sector LRU cache over fat32.cpp (~230)
+│   └── cpp_runtime.{hpp,cpp}     # Exported new/delete, __cxa_*, unwind hooks (~850)
 ├── loader/
-│   ├── agy_reloc.{hpp,cpp}       # Symbol index + stream + SRAM veneers (~850 LOC)
-│   └── reloc_appliers/           # Reused header-only ARM/RV32 appliers from SCL-shared-new
-├── third_party/
-│   └── tlb_smmu/                 # Reused directly from mmu-pico2-smp-8.x/tlb_smmu
-├── examples/
-│   ├── dsp_iface.hpp             # Shared reciprocal C++ virtual class interfaces
-│   ├── libdsp.cpp                # Single-copy shared lib (builds libdsp-arm.lib)
-│   ├── app_alpha.cpp             # Main app 1 (builds app_alpha-arm.elf)
-│   └── app_beta.cpp              # Main app 2 sharing the SAME libdsp Flash copy
-└── host_test/
-    └── Makefile                  # Native Linux .so + -rdynamic verification gate
+│   ├── agy_reloc.{hpp,cpp}       # Symbol index, linking, caches, attachment
+│   └── veneer_emit.hpp           # SRAM veneer code (loader/ in all: ~2,600)
+├── ld/                           # Linker scripts of the firmware and the modules
+├── examples/                     # libdsp, libbroker, libcompute and the five apps
+└── tests/
+    ├── test_agy_loader.cpp       # PC tests with real ARM and RISC-V modules
+    ├── qemu/                     # Cortex-M33 tests in QEMU
+    ├── board/                    # Board test (-DAGY_BOARD_TEST=ON)
+    └── modules/                  # Apps and libraries of the regression tests
 ```
+
+`tlb_smmu/` and `tests/rp2350-unix-lite/fat32.cpp` of this repository, and the relocation appliers of `SCL-shared-new`, are used as they are.
 
 ## 9.2 Five-Phase Implementation & Verification Plan
 
 | Phase | Milestone | Verification Gate |
 |---|---|---|
 | **1. Host Linux Prototype** | Build `dsp_iface.hpp`, `libdsp.so`, `app_alpha` (`-rdynamic`), and `app_beta` (`-rdynamic`) natively on Linux. | Both apps pass reciprocal virtual dispatch (`IFilter::process`, `Pipeline::app_bias`, `DspMonitor::on_batch`, `IHostService::log_tag`) with `0` failures. |
-| **2. `mem_mgr` + `tlb_smmu` Bring-Up** | Boot minimal kernel on Pico 2 (~44 KB SRAM static), initialize `mem_mgr` + elastic TLB frames + SD swap + optional QMI PSRAM probe. | `tlb_vmalloc(2 MB)` read/write checksum passes; `tlb_frames_check() == 0`; PSRAM board auto-switches to 256 MB VRAM + Tier-1 swap. |
-| **3. `agy::reloc` Symbol Index & Single-Copy `FK_SHLIB`** | Implement `sym_index_t` (`STB_GLOBAL > STB_WEAK`), chunked 4 KB Flash streaming, and Flash hashed export tables. | Link `libdsp-arm.lib` **once** (`FK_SHLIB` count = 1); verify $O(1)$ lookup count and CRC32 warm-cache hit across power cycle. |
+| **2. `mem_mgr` + `tlb_smmu` Bring-Up** | Boot minimal kernel on Pico 2 (about 136 KB SRAM static, L2 tables and bitmap not counted), initialize `mem_mgr` + elastic TLB frames + SD swap + optional QMI PSRAM probe. | `tlb_vmalloc(2 MB)` read/write checksum passes; `tlb_frames_check() == 0`; PSRAM board auto-switches to 256 MB VRAM + Tier-1 swap. |
+| **3. `agy::reloc` Symbol Index & Single-Copy `FK_SHLIB`** | Implement `sym_index` (`STB_GLOBAL > STB_WEAK`), chunked 4 KB Flash streaming, and Flash hashed export tables. | Link `libdsp-arm.lib` **once** (`FK_SHLIB` count = 1); verify $O(1)$ lookup count and CRC32 warm-cache hit across power cycle. |
 | **4. Adaptive SRAM Veneers (`Lib ↔ App`)** | Implement 16 B SRAM veneer allocator with Mode A (direct ~12 ns) and Mode B (per-ASID `0x61B00000+k*4`). | Run `app_alpha-arm.elf` then `app_beta-arm.elf` (sequentially in Mode A, then concurrently in Mode B) against the **exact same Flash copy** of `libdsp-arm.lib`; verify isolated `g_batches_done` and 0 Flash rewrites! |
 | **5. Caches & Benchmarks** | Enable FAT32 sector LRU cache (C4) and benchmark cold link vs. warm cached launch vs. PSRAM-extended run. | Measure cold link time, warm launch time (< 50 ms), single-app veneer latency (~12 ns), and 2 MB VRAM DSP throughput on both base Pico 2 and PSRAM RP2350B. |

@@ -17,11 +17,11 @@
 <path d="M 26.0,64.0 H 459.0 Q 465.0,64.0 465.0,70.0 V 90.0 H 20.0 V 70.0 Q 20.0,64.0 26.0,64.0 Z" fill="#2F6690"/>
 <text x="242.5" y="80.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Base Board: Pico 2 (520 KB SRAM, No PSRAM)</text>
 <rect x="38.0" y="100.0" width="409.0" height="36.0" rx="5" fill="#F2F4F7" stroke="#7B8A99" stroke-width="1.4"/>
-<text x="242.0" y="121.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#12263A">Kernel .data/.bss + Boot Stack (~44 KB)</text>
+<text x="242.0" y="121.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#12263A">Kernel .data/.bss + Main Stack (136 KB, ARM)</text>
 <rect x="38.0" y="144.0" width="409.0" height="46.0" rx="5" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
 <text x="242.0" y="170.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#12263A">Soft-TLB Tables: 48 × 2 KB L2 (96 KB) + Swap Bitmap (32 KB) → 32 MB VRAM</text>
 <rect x="38.0" y="198.0" width="409.0" height="132.0" rx="5" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.4"/>
-<text x="242.0" y="214.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#0E7C86">UNIFIED DYNAMIC SRAM ARENA (~340 KB, 4 KB page-granular)</text>
+<text x="242.0" y="214.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#0E7C86">UNIFIED DYNAMIC SRAM ARENA (248 KB ARM, 220 KB RISC-V)</text>
 <rect x="50.0" y="224.0" width="188.0" height="94.0" rx="4" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.4"/>
 <text x="144.0" y="252.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="bold" fill="#12263A">Bottom-Up: Dynamic App Pool</text>
 <text x="144.0" y="263.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• App heaps, stacks, C++ objects</text>
@@ -31,7 +31,7 @@
 <rect x="250.0" y="224.0" width="185.0" height="94.0" rx="4" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
 <text x="342.0" y="252.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="bold" fill="#12263A">Top-Down: Elastic TLB Frames</text>
 <text x="342.0" y="263.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Floor: 16 frames (64 KB)</text>
-<text x="342.0" y="273.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Idle max: up to ~80 frames!</text>
+<text x="342.0" y="273.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Idle max: 62 frames (ARM)</text>
 <text x="342.0" y="284.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• tlb_frames_lend / return</text>
 <text x="342.0" y="294.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="7.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Cold spill → SD Raw Swap</text>
 <line x1="238.0" y1="263.0" x2="250.0" y2="263.0" stroke="#6A4C93" stroke-width="1.5" marker-end="url(#arr_6A4C93)"/>
@@ -44,12 +44,12 @@
 <path d="M 501.0,64.0 H 934.0 Q 940.0,64.0 940.0,70.0 V 90.0 H 495.0 V 70.0 Q 495.0,64.0 501.0,64.0 Z" fill="#2E7D32"/>
 <text x="717.5" y="80.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.0" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Extended Board: RP2350B (520 KB SRAM + 8 MB QMI PSRAM)</text>
 <rect x="513.0" y="100.0" width="409.0" height="34.0" rx="5" fill="#F2F4F7" stroke="#7B8A99" stroke-width="1.4"/>
-<text x="717.0" y="120.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="bold" fill="#12263A">Tier 0 SRAM — Kernel .data/.bss + Stack (~44 KB)</text>
+<text x="717.0" y="120.5" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="bold" fill="#12263A">Tier 0 SRAM — Kernel .data/.bss + Main Stack (140 KB, ARM)</text>
 <rect x="513.0" y="142.0" width="409.0" height="86.0" rx="5" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.4"/>
-<text x="717.0" y="171.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">Tier 0 SRAM — HUGE Unified Dynamic Arena (~468 KB!)</text>
+<text x="717.0" y="171.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="bold" fill="#12263A">Tier 0 SRAM — Unified Dynamic Arena (372 KB ARM, 348 KB RISC-V)</text>
 <text x="717.0" y="182.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">+128 KB reclaimed because L2 tables &amp; Swap Bitmap moved to PSRAM!</text>
 <text x="717.0" y="193.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Hot C++ objects, stacks, SRAM Veneers, Linker Hash Cache</text>
-<text x="717.0" y="204.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Elastic TLB Frames: up to ~100 hot 4 KB SRAM frames!</text>
+<text x="717.0" y="204.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Elastic TLB Frames: 93 on ARM, 87 on RISC-V</text>
 <rect x="513.0" y="238.0" width="409.0" height="174.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.5"/>
 <path d="M 519.0,238.0 H 916.0 Q 922.0,238.0 922.0,244.0 V 260.0 H 513.0 V 244.0 Q 513.0,238.0 519.0,238.0 Z" fill="#2E7D32"/>
 <text x="717.5" y="252.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.7" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Tier 1 External QMI PSRAM (8 MB @ 0x11000000 Cached / 0x15000000 DMA)</text>

@@ -2,6 +2,7 @@
 #include "app_heap.hpp"
 #include "rt_memory.hpp"
 #include "atomic_rt.hpp"
+#include "wait_list.hpp"
 #include "mem_mgr.hpp"
 #include "../loader/agy_reloc.hpp"
 
@@ -694,6 +695,10 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_thread_create",    agy_thread_create),
     AGY_EXP("agy_thread_join",      agy_thread_join),
     AGY_EXP("agy_thread_detach", agy_thread_detach),
+    AGY_EXP("agy_wait_begin", agy_wait_begin),
+    AGY_EXP("agy_wait_cancel", agy_wait_cancel),
+    AGY_EXP("agy_wait_sleep", agy_wait_sleep),
+    AGY_EXP("agy_wake", agy_wake),
     AGY_EXP("agy_thread_self", agy_thread_self),
     AGY_EXP("agy_mutex_create_recursive", agy_mutex_create_recursive),
     AGY_EXP("agy_cond_timed_wait", agy_cond_timed_wait),
@@ -754,6 +759,10 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_thread_create",    agy_host_stub),
     AGY_EXP("agy_thread_join",      agy_host_stub),
     AGY_EXP("agy_thread_detach", agy_host_stub),
+    AGY_EXP("agy_wait_begin", agy_host_stub),
+    AGY_EXP("agy_wait_cancel", agy_host_stub),
+    AGY_EXP("agy_wait_sleep", agy_host_stub),
+    AGY_EXP("agy_wake", agy_host_stub),
     AGY_EXP("agy_thread_self", agy_host_stub),
     AGY_EXP("agy_mutex_create_recursive", agy_host_stub),
     AGY_EXP("agy_cond_timed_wait", agy_host_stub),

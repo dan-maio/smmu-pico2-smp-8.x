@@ -49,7 +49,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 208,612 B text, 236 KB arena (59 frames); RISC-V 249,896 B, 208 KB (52).
+Sizes on 1 January 2027: Arm 209,132 B text, 236 KB arena (59 frames); RISC-V 250,440 B, 208 KB (52).
 
 ## The standard C++ library (`libcxx`)
 
@@ -69,9 +69,12 @@ Sizes on 1 January 2027: Arm 208,612 B text, 236 KB arena (59 frames); RISC-V 24
   `os::rtos::hrclock` on RISC-V: on core 1 it can go back by one tick.
 - `std::thread`, `std::mutex` ...: `libcxx/include/agy_gthr.h` (functions for the headers),
   `bits/c++config.h` (switches them on), `mutex` (own `call_once`), `glue.cpp` (the library's
-  part). `bits/version.h` keeps `std::atomic::wait`, semaphore, latch, barrier, `jthread` off:
-  their waiting lists would be one per module. `std::thread` has 8 KB of stack.
-  An app waits for its detached threads (`end_detached` in `cpp_runtime.cpp`, and in QEMU).
+  part). `std::thread` has 8 KB of stack. `<future>` is not there yet.
+- `std::atomic::wait`, semaphore, latch, barrier, `jthread`: one waiting list in the firmware,
+  `core/wait_list.cpp` (QEMU uses the same file). Own headers `bits/atomic_wait.h`,
+  `bits/semaphore_base.h`, `latch`, `barrier`; `stop_token` changes the compiler's one:
+  look at it again with a new compiler. Counting goes through `agy_count_*` (PSRAM).
+- An app waits for its detached threads (`end_detached` in `cpp_runtime.cpp`, and in QEMU).
 - `libcxx/include` (`-isystem`, before the compiler's headers) says "there are threads":
   `std::shared_ptr` then counts with `agy_count_add`/`agy_count_cas` (`atomic_rt.cpp`),
   right in the PSRAM too. `bits/shared_ptr_base.h` there changes one inline
@@ -107,7 +110,7 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 40 / 0, then 41 / 0 | 39 / 0, then 40 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 41 / 0, then 42 / 0 | 40 / 0, then 41 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 *(prior)* | 27 / 0, then 28 / 0 *(prior)* |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that

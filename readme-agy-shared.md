@@ -157,8 +157,8 @@ It writes the example modules and 14 test modules to the main folder of the card
 
 | Board | ISA | First start | After a restart | Main stack never used (of 12,288 B) |
 |---|---|---|---|---:|
-| Pico 2 | ARM | 40 passed, 0 failed | 41 passed, 0 failed | 7,556 B |
-| Pico 2 | RISC-V | 39 passed, 0 failed | 40 passed, 0 failed | 5,296 B |
+| Pico 2 | ARM | 41 passed, 0 failed | 42 passed, 0 failed | 7,468 B |
+| Pico 2 | RISC-V | 40 passed, 0 failed | 41 passed, 0 failed | 5,264 B |
 | WeAct RP2350B *(prior suite)* | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
 | WeAct RP2350B *(prior suite)* | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
@@ -219,9 +219,9 @@ Each build produces **both** the bootable RP2350 firmware `.elf` **and** the SD-
 
 | Preset | Firmware ELF | SD-Card Folder (`*.lib`, `*.elf`) | `.text` Size | Dynamic SRAM Arena |
 |---|---|---|---:|---:|
-| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 208,612 B | **236 KB** (59 frames) |
-| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 249,896 B | **208 KB** (52 frames) |
-| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 208,612 B | **236 KB** (59 frames) |
+| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 209,132 B | **236 KB** (59 frames) |
+| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 250,440 B | **208 KB** (52 frames) |
+| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 209,132 B | **236 KB** (59 frames) |
 | `agy-psram-arm` | `build/agy-psram-arm/agy-shlib-arm.elf` | `build/agy-psram-arm/sdcard/` | 189,308 B | **340 KB** (85 frames) + 8 MB PSRAM |
 
 Each `sdcard/` directory contains **eight** pure-relocation (`ET_REL`) files (where `<arch>` is `arm` or `riscv`):
@@ -378,7 +378,7 @@ You can build your own shared libraries and applications without modifying the f
 6. **Lib → App variables & App RTTI (`extern int app_var;`, `_ZTI*`):** Supported natively via per-ASID `tlb-smmu` data pages (up to 32 variables in total, 16 per app, and 128 pages of 4 KB for all together) when the app is built with `-fdata-sections -T agy-shlib/ld/agy_app_rel.ld` (default for all `.elf` apps). Two concurrent apps sharing one `.lib` stay fully isolated at the same virtual address. Apps built without `-fdata-sections` are still refused cleanly with `data_import` and the symbol's name. For hot values, a getter function or library-owned base class is still faster than a ~2 µs virtual-memory trap.
 7. **File names:** up to 23 characters, ending in `-arm.lib` / `-riscv.lib` for libraries. The loader looks at up to 64 libraries of its ISA on the card.
 8. **Only the functions that somebody gives:** a module can use what is in the `AGY_EXP` list of `agy-shlib/core/cpp_runtime.cpp`, in `agy-shlib/libcxx/symbols.txt`, and what other modules export. If an app needs another function, the loader refuses it (`symbol_not_found`, with the name). If a library does, the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
-9. **The standard C++ library** (`std::vector`, `std::string`, `std::map`, `std::function`, `std::thread`, `std::mutex`, ...) works with `libcxx-arm.lib` / `libcxx-riscv.lib` on the card. The build makes it in `sdcard/`. Compile with `-fexceptions -frtti -fno-builtin-printf` and without `-ffreestanding`. There is one copy for all apps, and each app has its own heap. Not there: `<iostream>`, `<sstream>`, `std::format`, `std::async`, `std::counting_semaphore`, `thread_local`, and a date (the clocks count from the start of the board) (full list: `cpp-agy.md`, section 5.5). **Add `-isystem agy-shlib/libcxx/include`:** it gives `std::thread` and `std::mutex`, and makes `std::shared_ptr` safe between threads, and all modules that hand one to each other must be built with it. On RISC-V do not add `-Wl,--gc-sections` to a module with exceptions: with `-r` the GNU linker damages the unwind table, and the first exception ends in a trap.
+9. **The standard C++ library** (`std::vector`, `std::string`, `std::map`, `std::function`, `std::thread`, `std::mutex`, `std::counting_semaphore`, ...) works with `libcxx-arm.lib` / `libcxx-riscv.lib` on the card. The build makes it in `sdcard/`. Compile with `-fexceptions -frtti -fno-builtin-printf` and without `-ffreestanding`. There is one copy for all apps, and each app has its own heap. Not there: `<iostream>`, `<sstream>`, `std::format`, `std::async`, `thread_local`, and a date (the clocks count from the start of the board) (full list: `cpp-agy.md`, section 5.5). **Add `-isystem agy-shlib/libcxx/include`:** it gives `std::thread` and `std::mutex`, and makes `std::shared_ptr` safe between threads, and all modules that hand one to each other must be built with it. On RISC-V do not add `-Wl,--gc-sections` to a module with exceptions: with `-r` the GNU linker damages the unwind table, and the first exception ends in a trap.
 10. **Small stacks:** 8 KB for an app, 6 KB for an `agy::rtos::Thread` unless it asks for more. Put big data in `agy_vmalloc()`.
 
 11. **`std::atomic`** works between threads on both cores, in apps and libraries: 1, 2 and 4 bytes with the processor's instructions, 8 bytes and more with a mutex in the firmware (never in an interrupt). In a library each access is a trap, so it is slow. Memory in the PSRAM is not safe for it: use a global variable or the stack.

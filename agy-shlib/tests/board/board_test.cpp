@@ -7,6 +7,7 @@
 #include "core/atomic_rt.hpp"
 #include "core/mem_mgr.hpp"
 #include "core/sd_fat_cache.hpp"
+#include "core/wait_list.hpp"
 #include "fat32.h"
 
 #include <cmsis-plus/rtos/os.h>
@@ -134,6 +135,51 @@ bool counters_all() noexcept {
     return ok;
 }
 
+// Two threads, one on each core, wake each other 2000 times. A wake-up that is
+// lost costs 2 s here, and the check fails.
+bool wake_both(volatile int* turn) noexcept {
+    if (!turn) return false;
+    *turn = 0;
+    struct side { volatile int* turn; int me; bool ok; } s[2] = {{turn, 0, false}, {turn, 1, false}};
+    auto work = [](void* q) -> void* {
+        auto&       x = *static_cast<side*>(q);
+        const void* p = const_cast<int*>(x.turn);
+        for (int i = x.me; i < 4000; i += 2) {
+            const uint64_t t0 = agy_time_us();
+            while (*x.turn != i) {
+                const uint32_t key = agy_wait_begin(p);
+                if (*x.turn == i) agy_wait_cancel(p);
+                else              agy_wait_sleep(p, key, 2000u);
+                if (agy_time_us() - t0 > 1000000u) return nullptr;
+            }
+            (void)agy_count_add(x.turn, 1);
+            agy_wake(p);
+        }
+        x.ok = true;
+        return nullptr;
+    };
+    os::rtos::thread::attributes a0, a1;
+    a0.th_cpu_affinity     = 1u;
+    a1.th_cpu_affinity     = 2u;
+    a0.th_stack_size_bytes = a1.th_stack_size_bytes = 2048u;
+    {
+        os::rtos::thread t0{"wake0", work, &s[0], a0}, t1{"wake1", work, &s[1], a1};
+        (void)t0.join();
+        (void)t1.join();
+    }
+    return s[0].ok && s[1].ok && *turn == 4000;
+}
+bool wake_all() noexcept {
+    static int in_sram;
+    bool       ok = wake_both(&in_sram);
+#if AGY_BT_PSRAM
+    auto* in_psram = static_cast<int*>(global_mem().alloc(64u, 8u, mem_tier::ext_pref));
+    ok = ok && reinterpret_cast<uintptr_t>(in_psram) >> 24 == 0x11u && wake_both(in_psram);
+    global_mem().free(in_psram);
+#endif
+    return ok;
+}
+
 #if defined(__arm__)
 uint32_t load_ex(volatile uint32_t* p) { uint32_t v; __asm__ volatile("ldrex %0, [%1]" : "=r"(v) : "r"(p) : "memory"); return v; }
 bool store_ex(volatile uint32_t* p, uint32_t v) { uint32_t r; __asm__ volatile("strex %0, %2, [%1]" : "=&r"(r) : "r"(p), "r"(v) : "memory"); return r == 0u; }
@@ -214,6 +260,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(clock_never_back(1u), "clock never goes back, core 1");
 
     check(counters_all(), "the counters of shared_ptr, changed by both cores");
+    check(wake_all(), "two cores wake each other, no wake-up lost");
 
     const auto s0 = env.loader->stats();
     const auto m0 = global_mem().stats();

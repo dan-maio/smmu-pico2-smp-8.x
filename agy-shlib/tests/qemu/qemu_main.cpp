@@ -17,6 +17,7 @@
 #include "../../core/app_heap.hpp"
 #include "../../core/rt_memory.hpp"
 #include "../../core/atomic_rt.hpp"
+#include "../../core/wait_list.hpp"
 #include "../../core/flash_store.hpp"
 #include "../../core/mem_mgr.hpp"
 #include "../../core/sd_fat_cache.hpp"
@@ -772,6 +773,8 @@ static const exp_ent kQemuExports[] = {
     QE("agy_sem_post", agy_sem_post), QE("agy_sem_wait", agy_sem_wait),
     QE("agy_sem_try_wait", agy_sem_try_wait),
     QE("agy_mutex_create_recursive", agy_mutex_create_recursive), QE("agy_cond_timed_wait", agy_cond_timed_wait),
+    QE("agy_wait_begin", agy_wait_begin), QE("agy_wait_cancel", agy_wait_cancel),
+    QE("agy_wait_sleep", agy_wait_sleep), QE("agy_wake", agy_wake),
     QE("agy_thread_detach", agy_thread_detach), QE("agy_thread_self", agy_thread_self),
     QE("agy_thread_create", agy_thread_create), QE("agy_thread_join", agy_thread_join),
     QE("agy_thread_yield", agy_thread_yield), QE("agy_sleep_ms", agy_sleep_ms),
@@ -1095,6 +1098,7 @@ void* qemu_test_thread(void*) {
     agy::atomic_set_lock([]() { (void)agy_mutex_lock(&s_atomic_mtx); }, []() { (void)agy_mutex_unlock(&s_atomic_mtx); });
     QCHECK(agy::global_mem().init(reinterpret_cast<void*>(alo), asz, 64u, psram_p, psram_sz, mh),
            "mem_mgr init");
+    if (!agy::wait_list_init()) qemu_exit(1);
 
     // Configure real libtlb_smmu + ARMv8-M MPU!
     tlb_config_t tc{};

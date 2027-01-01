@@ -1,0 +1,74 @@
+// Instead of the compiler's own file, which is made for computers with many cores and
+// takes 64 bytes for each two threads. This one counts with the firmware, so it can
+// be anywhere, also in the PSRAM.
+#ifndef _GLIBCXX_BARRIER
+#define _GLIBCXX_BARRIER 1
+#pragma GCC system_header
+#define __glibcxx_want_barrier
+#include <bits/version.h>
+#ifdef __cpp_lib_barrier
+#include <bits/atomic_base.h>
+#include <bits/move.h>
+
+namespace std {
+struct __empty_completion {
+    void operator()() noexcept {}
+};
+
+template <typename Completion = __empty_completion>
+class barrier {
+public:
+    class arrival_token final {
+    public:
+        arrival_token(arrival_token&&) = default;
+        arrival_token& operator=(arrival_token&&) = default;
+        ~arrival_token() = default;
+
+    private:
+        friend class barrier;
+        explicit arrival_token(int phase) noexcept : _M_phase(phase) {}
+        int _M_phase;
+    };
+
+    static constexpr ptrdiff_t max() noexcept { return __INT_MAX__; }
+    explicit barrier(ptrdiff_t n, Completion completion = Completion())
+        : _M_expected(static_cast<int>(n)), _M_left(static_cast<int>(n)), _M_completion(std::move(completion)) {
+        __glibcxx_assert(n >= 0 && n <= max());
+    }
+    barrier(const barrier&) = delete;
+    barrier& operator=(const barrier&) = delete;
+
+    [[nodiscard]] arrival_token arrive(ptrdiff_t n = 1) {
+        // The phase cannot end before this thread is counted.
+        const int phase = __atomic_load_n(&_M_phase, __ATOMIC_ACQUIRE);
+        if (agy_count_add(&_M_left, -static_cast<int>(n)) == n) {
+            // The last one: all others wait, or are ready.
+            _M_completion();
+            _M_expected -= __atomic_load_n(&_M_dropped, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&_M_dropped, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&_M_left, _M_expected, __ATOMIC_RELAXED);
+            (void)agy_count_add(&_M_phase, 1);
+            agy_wake(&_M_phase);
+        }
+        return arrival_token(phase);
+    }
+    void wait(arrival_token&& token) const {
+        auto over = [this, old = token._M_phase] { return __atomic_load_n(&_M_phase, __ATOMIC_ACQUIRE) != old; };
+        __detail::__agy_wait(&_M_phase, over);
+    }
+    void arrive_and_wait() { wait(arrive()); }
+    void arrive_and_drop() {
+        (void)agy_count_add(&_M_dropped, 1);
+        (void)arrive();
+    }
+
+private:
+    int        _M_expected;
+    int        _M_left;
+    int        _M_dropped = 0;
+    int        _M_phase   = 0;
+    Completion _M_completion;
+};
+}
+#endif
+#endif

@@ -39,6 +39,15 @@ namespace __cxxabiv1 {
 __forced_unwind::~__forced_unwind() noexcept {}
 }
 
+// Is this thread on its way from a throw to a catch? The firmware keeps the count.
+namespace std {
+int uncaught_exceptions() noexcept {
+    struct globals { void* caught; unsigned uncaught; }; // the start of the compiler's own struct
+    return static_cast<int>(reinterpret_cast<const globals*>(__cxxabiv1::__cxa_get_globals())->uncaught);
+}
+bool uncaught_exception() noexcept { return uncaught_exceptions() != 0; }
+}
+
 // std::atomic_load, atomic_store ... of a std::shared_ptr: one lock for all of them
 // in an app. (The compiler's own ones need its threads.)
 namespace {

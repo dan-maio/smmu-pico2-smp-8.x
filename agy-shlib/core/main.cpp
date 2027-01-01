@@ -9,6 +9,7 @@
 #include "cpp_runtime.hpp"
 #include "flash_store.hpp"
 #include "mem_mgr.hpp"
+#include "wait_list.hpp"
 #include "sd_fat_cache.hpp"
 #include "../loader/agy_reloc.hpp"
 #if defined(AGY_BOARD_TEST)
@@ -486,6 +487,7 @@ int os_main(int, char**) {
     mhooks.unlock        = []() { s_mem_mtx.unlock(); };
     agy::global_mem().init(reinterpret_cast<void*>(arena_lo), arena_sz, 64u,
                            psram_base, psram_sz, mhooks);
+    if (!agy::wait_list_init()) std::printf("!!! no memory for the list of waiting threads\n");
 
     tlb_uos_smp_launch_core1();
 

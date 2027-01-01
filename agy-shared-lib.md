@@ -104,6 +104,7 @@ Both apps and shared libraries use the exact `-fno-pic -r` partial-link toolchai
 
 - **The standard C++ library** is one more shared library, `libcxx-{arm,riscv}.lib`, which `agy-shlib/libcxx/mk_libcxx.py` takes from the compiler's `libstdc++`, `libc` and `libm` (list: `symbols.txt`). It never has a second copy of what the firmware exports. Modules that use it are built without `-ffreestanding`. Each app has its own heap (`core/app_heap.*`), which the loader gives back with the app. Rules: `readme-agy-shared.md`, section 8.1.
 - **`std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`**: the same header folder gives the compiler's headers a thread interface over the `agy_*` functions; what they expect from a library with threads is in `libcxx/glue.cpp`. Each object holds a handle; the kernel's part is in the SRAM. `run_loaded_app` waits for the detached threads of an app before it destroys its static objects.
+- **`std::atomic::wait`, `std::counting_semaphore`, `std::latch`, `std::barrier`, `std::jthread`**: one list of waiting threads for all modules, in `core/wait_list.cpp`, with the address of the variable as the key. Semaphore, latch, barrier and stop token have their own headers in `libcxx/include`: they count with `agy_count_add`, so they work in the PSRAM too.
 - **`std::shared_ptr`** between threads: `agy-shlib/libcxx/include` comes before the compiler's headers and tells them that there are threads. Each change of a counter is a call of the firmware (`agy_count_add`, `agy_count_cas` in `core/atomic_rt.*`): the processor's instructions in the SRAM and in virtual memory, the lock of both cores in the PSRAM.
 - **`std::atomic`** in modules: what the compiler does not do inline is a call to the firmware (`core/atomic_rt.*`). On ARM, `tlb_mpu_install()` marks the SRAM shareable, or the inline `LDREX`/`STREX` of one core would not see the other core. Limits: `cpp-agy.md`, section 5.6.
 - **`-mlong-calls` (ARM)** ensures every cross-module call compiles to a 32-bit `R_ARM_ABS32` literal load + `blx` (or `MOVW`/`MOVT`), reaching freely between Flash (`0x10xxxxxx`), SRAM veneers (`0x20xxxxxx`), and VRAM (`0x61xxxxxx`).
@@ -548,7 +549,7 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 | **Pico 2 RISC-V (`agy-riscv`)** | **242.9 KB** Flash (`__flash_image_end = 0x1003CBA0`), **208 KB** SRAM arena (52 frames) |
 | **PC test suite (`make -C agy-shlib/tests test`)** | **485 passed, 0 failed** |
 | **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **41 passed, 0 failed** (SRAM only), **43 passed, 0 failed** (8 MB PSRAM) |
-| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **40 passed, 0 failed** on the first start and **41 passed, 0 failed** after a restart, RISC-V **39** and **40**; main stack (12,288 B) never used: 7,556 B on ARM, 5,296 B on RISC-V |
+| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **41 passed, 0 failed** on the first start and **42 passed, 0 failed** after a restart, RISC-V **40** and **41**; main stack (12,288 B) never used: 7,468 B on ARM, 5,264 B on RISC-V |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

@@ -233,7 +233,7 @@ QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
                $(REPO_ROOT)/tlb_smmu/src/backends/backend_tiered.c
 QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
 QEMU_CXX_SRCS := qemu/qemu_main.cpp \
-                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/sd_fat_cache.cpp \
+                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp \
                  ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \

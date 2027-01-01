@@ -1,0 +1,39 @@
+// Instead of the compiler's own file: it counts with the firmware, so it can be
+// anywhere, also in the PSRAM.
+#ifndef _GLIBCXX_LATCH
+#define _GLIBCXX_LATCH 1
+#pragma GCC system_header
+#define __glibcxx_want_latch
+#include <bits/version.h>
+#ifdef __cpp_lib_latch
+#include <bits/atomic_base.h>
+
+namespace std {
+class latch {
+public:
+    static constexpr ptrdiff_t max() noexcept { return __INT_MAX__; }
+    constexpr explicit latch(ptrdiff_t n) noexcept : _M_left(static_cast<int>(n)) { __glibcxx_assert(n >= 0 && n <= max()); }
+    latch(const latch&) = delete;
+    latch& operator=(const latch&) = delete;
+
+    void count_down(ptrdiff_t n = 1) {
+        const int old = agy_count_add(&_M_left, -static_cast<int>(n));
+        __glibcxx_assert(n >= 0 && n <= old);
+        if (old == n) agy_wake(&_M_left);
+    }
+    bool try_wait() const noexcept { return __atomic_load_n(&_M_left, __ATOMIC_ACQUIRE) == 0; }
+    void wait() const noexcept {
+        auto done = [this] { return try_wait(); };
+        __detail::__agy_wait(&_M_left, done);
+    }
+    void arrive_and_wait(ptrdiff_t n = 1) {
+        count_down(n);
+        wait();
+    }
+
+private:
+    int _M_left;
+};
+}
+#endif
+#endif

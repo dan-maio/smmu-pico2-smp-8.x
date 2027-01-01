@@ -20,4 +20,16 @@ static std::atomic<long long> s_hits;        // in virtual memory, as all variab
 static std::atomic<int>       s_hits32;
 long long hit() { return ++s_hits; }
 int hit32() { return ++s_hits32; }
+
+void done(std::counting_semaphore<8>& s) { s.release(); }
+void wait_for(std::atomic<int>& a, int old) { a.wait(old); }
+static std::atomic<int> s_passed{0};
+void pass(int n) {
+    s_passed.store(n);
+    s_passed.notify_all();
+}
+int wait_passed(int old) {
+    s_passed.wait(old);
+    return s_passed.load();
+}
 }

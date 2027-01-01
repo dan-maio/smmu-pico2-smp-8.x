@@ -37,6 +37,13 @@ uint64_t agy_time_us(void);
 int   __cxa_guard_acquire(uint64_t*); ///< Uses the first 2 bytes only
 void  __cxa_guard_release(uint64_t*);
 void  __cxa_guard_abort(uint64_t*);
+/// The threads that wait for a change of a variable (core/wait_list.hpp).
+uint32_t agy_wait_begin(const void* p);
+void  agy_wait_cancel(const void* p);
+void  agy_wait_sleep(const void* p, uint32_t key, uint32_t ms);
+void  agy_wake(const void* p);
+/// *count += by; gives the value before. In the firmware.
+int   agy_count_add(volatile int* count, int by);
 /// If *count is *expected, make it want; else *expected = *count. In the firmware.
 bool  agy_count_cas(volatile int* count, int* expected, int want);
 }

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <any>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cerrno>
 #include <cmath>
@@ -15,13 +16,16 @@
 #include <cstring>
 #include <cstdlib>
 #include <functional>
+#include <latch>
 #include <list>
 #include <memory>
 #include <memory_resource>
 #include <mutex>
 #include <numeric>
+#include <semaphore>
 #include <set>
 #include <shared_mutex>
+#include <stop_token>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -318,6 +322,197 @@ inline int std_thread_checks(int seed) {
     return 0;
 }
 
+// Semaphores and what else waits without a mutex. Gives 0 or the number of the check.
+inline int semaphore_checks() {
+    using namespace std::chrono_literals;
+    using clock = std::chrono::steady_clock;
+
+    // A queue with 4 places, two threads at each end
+    {
+        std::counting_semaphore<4> room(4), ready(0);
+        std::binary_semaphore      one(1);
+        int                        queue[4], in = 0, out = 0;
+        std::atomic<int>           inside{0}, bad{0};
+        long                       sum = 0;
+        auto put = [&](int from) {
+            for (int i = 0; i < 500; ++i) {
+                room.acquire();
+                one.acquire();
+                bad += ++inside != 1;
+                queue[in++ % 4] = from + i;
+                --inside;
+                one.release();
+                ready.release();
+            }
+        };
+        auto get = [&] {
+            for (int i = 0; i < 500; ++i) {
+                ready.acquire();
+                one.acquire();
+                bad += ++inside != 1;
+                sum += queue[out++ % 4];
+                --inside;
+                one.release();
+                room.release();
+            }
+        };
+        std::thread a(put, 0), b(put, 500), c(get);
+        get();
+        a.join();
+        b.join();
+        c.join();
+        if (sum != 999 * 1000 / 2 || bad != 0) return 49;
+        if (ready.try_acquire() || !room.try_acquire()) return 50;
+    }
+
+    // Waits with a limit: one that ends by the time, one that ends by release
+    {
+        std::counting_semaphore<8> s(0);
+        auto t0 = clock::now();
+        if (s.try_acquire_for(20ms) || clock::now() - t0 < 20ms || clock::now() - t0 > 2s) return 51;
+        std::thread late([&] {
+            std::this_thread::sleep_for(10ms);
+            s.release(3);
+        });
+        t0 = clock::now();
+        const bool got = s.try_acquire_until(t0 + 5s) && clock::now() - t0 < 2s;
+        late.join();
+        if (!got || !s.try_acquire() || !s.try_acquire() || s.try_acquire()) return 52;
+    }
+
+    // Between the app and the library, each waking the other, and inside the library
+    {
+        std::counting_semaphore<8> s(0);
+        std::atomic<int>           turn{0};
+        std::thread                lib([&] {
+            for (int i = 0; i < 100; ++i) {
+                words::wait_for(turn, i);
+                words::done(s);
+            }
+        });
+        for (int i = 0; i < 100; ++i) {
+            ++turn;
+            turn.notify_one();
+            s.acquire();
+        }
+        lib.join();
+        if (s.try_acquire()) return 53;
+        words::pass(0);
+        std::thread waits([&] { turn = words::wait_passed(0); });
+        std::this_thread::sleep_for(3ms);
+        words::pass(7);
+        waits.join();
+        if (turn != 7) return 54;
+    }
+
+    // std::atomic::wait for 1 and 8 bytes, a struct and a shared_ptr: to and fro
+    {
+        std::atomic<bool>                 b{false};
+        std::atomic<long long>            l{0};
+        std::atomic<Pair>                 p{Pair{0, 0, 0}};
+        std::atomic_flag                  f = ATOMIC_FLAG_INIT;
+        std::atomic<std::shared_ptr<int>> sp;
+        std::thread                       t([&] {
+            for (int i = 0; i < 50; ++i) {
+                b.wait(i % 2 != 0);
+                l = l + 0x100000000ll; // only the upper half changes
+                l.notify_all();
+            }
+            p.wait(Pair{0, 0, 0});
+            f.test_and_set();
+            f.notify_one();
+            sp.store(std::make_shared<int>(9));
+            sp.notify_all();
+        });
+        for (int i = 0; i < 50; ++i) {
+            b = i % 2 == 0;
+            b.notify_all();
+            l.wait(i * 0x100000000ll);
+        }
+        p = Pair{0, 0, 1};
+        p.notify_one();
+        f.wait(false);
+        sp.wait(nullptr);
+        t.join();
+        if (l != 50 * 0x100000000ll || *sp.load() != 9) return 55;
+    }
+
+    // std::latch and std::barrier
+    {
+        std::latch       start(1), ready(3);
+        std::atomic<int> ran{0}, early{0};
+        int              rounds = 0, in_round = 0;
+        auto             end_of_round = [&]() noexcept {
+            ++rounds;
+            early += in_round != 0; // all have been counted
+            in_round = rounds < 61 ? 3 : 2; // c leaves in round 61
+        };
+        in_round = 3;
+        std::atomic_ref<int> here(in_round);
+        std::barrier         meet(3, end_of_round);
+        auto work = [&](int n) {
+            ready.count_down();
+            start.wait();
+            ++ran;
+            for (int i = 0; i < n; ++i) {
+                --here;
+                meet.arrive_and_wait();
+            }
+            --here;
+            meet.arrive_and_drop();
+        };
+        std::thread a(work, 100), b(work, 100), c(work, 60);
+        ready.wait();
+        const bool held = ran == 0;
+        start.count_down();
+        a.join();
+        b.join();
+        c.join();
+        if (!held || ran != 3) return 56;
+        if (rounds != 101 || early != 0) return 57;
+    }
+
+    // std::jthread and std::stop_token
+    {
+        std::atomic<int>      turns{0}, told{0};
+        std::binary_semaphore stopped(0);
+        {
+            std::jthread t([&](std::stop_token st) {
+                const std::stop_callback tell(st, [&] { ++told; stopped.release(); });
+                while (!st.stop_requested()) {
+                    ++turns;
+                    std::this_thread::sleep_for(1ms);
+                }
+                stopped.acquire();
+            });
+            while (turns < 3) std::this_thread::yield();
+        } // asks it to stop, and joins
+        if (told != 1 || turns < 3) return 58;
+        std::mutex                  m;
+        std::condition_variable_any cv;
+        bool                        ended = false;
+        {
+            std::jthread t([&](std::stop_token st) {
+                std::unique_lock lock(m);
+                ended = !cv.wait(lock, st, [] { return false; });
+            });
+            std::this_thread::sleep_for(3ms);
+        }
+        if (!ended) return 59;
+    }
+
+    // A wake-up that comes after "I will wait" and before the sleep is not lost
+    {
+        int            x  = 0;
+        const auto     t0 = clock::now();
+        const uint32_t key = agy_wait_begin(&x);
+        agy_wake(&x);
+        agy_wait_sleep(&x, key, 3000);
+        if (clock::now() - t0 > 1s) return 60;
+    }
+    return 0;
+}
+
 struct alignas(32) Wide { char b[32]; };
 struct alignas(256) Page { char b[4096]; };
 
@@ -481,6 +676,9 @@ inline int cxx_checks(int seed, const char* name) {
     }
     if (Counted::alive != 0) return 35;
 
-    // 14. std::thread, std::mutex and the others
+    // 14. Semaphores, std::atomic::wait, latch, barrier, jthread
+    if (const int bad = semaphore_checks()) return bad;
+
+    // 15. ... and last, std::thread: it leaves a thread that still runs when main ends
     return std_thread_checks(seed);
 }

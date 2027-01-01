@@ -53,6 +53,7 @@ bool agy_count_cas(volatile int* count, int* expected, int want);
 #define AGY_COUNT_SYMS(X)                                                      \
     X("_ZN9__gnu_cxx18__exchange_and_addEPVii", agy_count_add)                 \
     X("_ZN9__gnu_cxx12__atomic_addEPVii",       agy_count_add)                 \
+    X("agy_count_add",                          agy_count_add)                 \
     X("agy_count_cas",                          agy_count_cas)
 
 // The list for the firmware's table; libcxx/mk_libcxx.py reads it too.

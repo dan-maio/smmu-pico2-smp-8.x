@@ -1401,6 +1401,23 @@ void atomics() {
     bool flag = false;
     CHECK(!agy__atomic_test_and_set(&flag, 0) && agy__atomic_test_and_set(&flag, 0), "flag");
     agy::atomic_set_lock(nullptr, nullptr);
+
+    int                      count = 1, by_cas = 0;
+    std::vector<std::thread> th;
+    for (int me = 0; me < 4; ++me) {
+        th.emplace_back([&]() {
+            for (int k = 0; k < 50000; ++k) {
+                (void)agy_count_add(&count, 2);
+                (void)agy_count_add(&count, -1);
+                int old = 0;
+                while (!agy_count_cas(&by_cas, &old, old + 1)) {}
+            }
+        });
+    }
+    for (auto& t : th) t.join();
+    int seen = 5;
+    CHECK(count == 200001 && by_cas == 200000, "the counters of shared_ptr");
+    CHECK(agy_count_add(&count, 1) == 200001 && !agy_count_cas(&count, &seen, 9) && seen == 200002, "they give the value before");
 }
 
 struct firmware { std::set<std::string> names; uint32_t thumb; };

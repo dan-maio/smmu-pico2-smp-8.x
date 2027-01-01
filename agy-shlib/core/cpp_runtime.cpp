@@ -652,6 +652,9 @@ static const export_ent kRuntimeExports[] = {
 #define AGY_ATOMIC_EXP(s) { #s, reinterpret_cast<uintptr_t>(&agy##s) },
     AGY_ATOMIC_SYMS(AGY_ATOMIC_EXP)
 #undef AGY_ATOMIC_EXP
+#define AGY_COUNT_EXP(s, f) { s, reinterpret_cast<uintptr_t>(&f) },
+    AGY_COUNT_SYMS(AGY_COUNT_EXP)
+#undef AGY_COUNT_EXP
 #if defined(__arm__)
     AGY_EXP("__aeabi_memcpy",       __aeabi_memcpy),
     AGY_EXP("__aeabi_memcpy4",      __aeabi_memcpy4),

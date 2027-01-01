@@ -50,6 +50,7 @@ def firmware_exports(paths, isa):
             stack.pop()
         elif all(stack):
             names |= set(re.findall(r'AGY_EXP\("([^"]+)"', s))
+            names |= set(re.findall(r'\bX\("([^"]+)",', s))
             if not s.startswith("#define AGY_C") or "_SYMS" in s or "_ISA_" in s:
                 names |= {n for n in re.findall(r"\bX\((\w+)\)", s) if n != "X"}
     if "malloc" not in names or "__cxa_throw" not in names:
@@ -196,7 +197,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         glue = os.path.join(tmp, "glue.o")
-        run(a.cxx, *a.flags, "-fno-builtin", "-ffunction-sections", "-c", os.path.join(HERE, "glue.cpp"), "-o", glue)
+        run(a.cxx, *a.flags, "-isystem", os.path.join(HERE, "include"),
+            "-fno-builtin", "-ffunction-sections", "-c", os.path.join(HERE, "glue.cpp"), "-o", glue)
         have, need = set(), []
         for line in run(tool("nm"), glue).splitlines():
             f = line.split()

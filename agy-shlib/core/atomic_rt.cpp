@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-#if defined(AGY_HW_BUILD) && defined(__riscv)
+#if defined(AGY_HW_BUILD)
 extern "C" {
 #include <tlb_smmu/port.h>
 #include <tlb_smmu/tlb_smmu.h>
@@ -96,6 +96,18 @@ T rmw(volatile void* p, F f) noexcept {
 }
 #endif
 
+#if defined(AGY_HW_BUILD) && defined(__arm__)
+// The processor's instructions do not work between the cores in the PSRAM.
+template <class F>
+bool in_psram(volatile int* p, F change) noexcept {
+    if (reinterpret_cast<uintptr_t>(p) - 0x11000000u >= 0x01000000u) return false;
+    const uint32_t s = tlb_port_lock();
+    change();
+    tlb_port_unlock(s);
+    return true;
+}
+#endif
+
 } // namespace
 
 void agy::atomic_set_lock(void (*lock)(), void (*unlock)()) noexcept {
@@ -157,6 +169,33 @@ bool agy__atomic_compare_exchange(size_t n, volatile void* p, void* expected, co
     return false;
 }
 bool agy__atomic_is_lock_free(size_t n, const volatile void*) { return n == 1u || n == 2u || n == 4u; }
+
+int agy_count_add(volatile int* p, int by) {
+#if defined(__arm__)
+#if defined(AGY_HW_BUILD)
+    int old = 0;
+    if (in_psram(p, [&]() { old = *p; *p = old + by; })) return old;
+#endif
+    return __atomic_fetch_add(p, by, __ATOMIC_SEQ_CST);
+#else
+    return static_cast<int>(agy__atomic_fetch_add_4(p, static_cast<uint32_t>(by), 0));
+#endif
+}
+bool agy_count_cas(volatile int* p, int* expected, int want) {
+#if defined(__arm__)
+#if defined(AGY_HW_BUILD)
+    bool same = false;
+    if (in_psram(p, [&]() {
+            const int old = *p;
+            same = old == *expected;
+            if (same) *p = want; else *expected = old;
+        })) return same;
+#endif
+    return __atomic_compare_exchange_n(p, expected, want, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+#else
+    return agy__atomic_compare_exchange_4(p, expected, static_cast<uint32_t>(want), 0, 0);
+#endif
+}
 
 #if !defined(__arm__)
 AGY_ATOMIC_OPS(1, uint8_t, rmw<uint8_t>)

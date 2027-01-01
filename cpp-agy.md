@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 483 passed, 0 failed) |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 485 passed, 0 failed) |
 | QEMU, Arm, without PSRAM | 41 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 43 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 39 passed, 0 failed; after a restart 40 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 38 passed, 0 failed; after a restart 39 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 40 passed, 0 failed; after a restart 41 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 39 passed, 0 failed; after a restart 40 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -168,7 +168,7 @@ The reasons are in section 5.
 - **Use only functions that somebody gives:** the firmware (the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`), the C++ library `libcxx` (the list `agy-shlib/libcxx/symbols.txt`), or your own libraries. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
 - **Share a variable between threads with `std::atomic` or a mutex,** never with a plain variable or `volatile`. Section 5.6 has the limits.
 - **`std::vector`, `std::string`, `std::map` and many others work,** if the file `libcxx-arm.lib` or `libcxx-riscv.lib` is on the card. Build the module without `-ffreestanding`, as the tests do. Section 5.5 says what is there and what is not.
-- **Protect a `std::shared_ptr` that two threads use** with an `agy::rtos::Mutex`, also when they only copy it. Its counter is not safe between threads here.
+- **Build with `-isystem agy-shlib/libcxx/include`** if the module uses the C++ library: it makes `std::shared_ptr` safe between threads (section 5.5).
 - **For threads and locks use `agy::rtos`,** not `std::thread` or `std::mutex`, which this compiler does not have.
 - **Put big data in `agy_vmalloc()`,** not on the stack. An app has 8 KB of stack, a thread 6 KB unless you ask for more.
 - **Free everything.** What an app forgets comes back when it ends, but until then the memory is missing. The board test checks that no SRAM is lost.
@@ -243,7 +243,11 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 
 **If the loader says `symbol_not_found <name>`:** add that name to `agy-shlib/libcxx/symbols.txt`, build, and copy the new `libcxx` to the card. If the compiler's library has the function, this is all.
 
-> **Be careful with `std::shared_ptr` and threads.** It counts its users, and this compiler counts without protection, because it believes that there is only one thread. If two threads copy or drop the same `shared_ptr` at the same moment, the count can be wrong, and the object is freed too early or never. Put an `agy::rtos::Mutex` around it; `std::atomic` inside the object does not help. `std::unique_ptr` has no counter and no such problem.
+**`std::shared_ptr` and threads.** Two threads may copy, drop and lock (`weak_ptr::lock`) pointers to the same object at the same moment, on both cores. The object is destroyed once, when the last one is gone. The compiler's own version cannot do this, because the compiler believes that there is only one thread; the folder `agy-shlib/libcxx/include` changes that, and the firmware does the counting, also when the object is in the PSRAM. Three rules stay, as on a PC:
+
+- **One pointer variable that one thread changes while another reads it** needs `std::atomic<std::shared_ptr<T>>`, or a mutex. Two threads with a pointer variable each need nothing.
+- **Only the counter is protected, not the object.** If two threads change the object itself, use an `agy::rtos::Mutex`.
+- **Build every module that hands a `shared_ptr` to another one with `-isystem agy-shlib/libcxx/include`.** The projects do this already. A module with `agy_rtos.hpp` that forgets it stops with an error when it is built. Modules from before 1 January 2027 must be built again.
 
 **Numbers with a point.** `printf`, `snprintf` and `to_string` of a `float` or `double` use memory that all threads share, so the firmware lets only one thread at a time do it. Other texts do not wait. `stod`, `stof` and `strtod` are our own: exact, without any memory from the heap.
 
@@ -308,7 +312,6 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | No `iostream`, `std::thread`, `thread_local` | Size; the compiler has no threads | Use `printf` and `agy::rtos` |
 | No date | The board has no such clock | Yes, if something tells it the time |
 | `std::atomic`: slow in a library, not in the PSRAM, 8 bytes not in interrupts | How the chip works | No |
-| `shared_ptr` needs a lock | The compiler's library counts for one thread only | Only with another compiler library |
 | Stack size | Little SRAM | Yes, but it costs SRAM |
 | Names, number of libraries | Fixed tables | Yes, easily |
 
@@ -381,7 +384,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`, the Lib→App variable/RTTI checks, and the four checks of the C++ library: **Arm 39 passed on a first start, 40 after a restart; RISC-V 38, then 39**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
+With `app_work`, the Lib→App variable/RTTI checks, and the four checks of the C++ library: **Arm 40 passed on a first start, 41 after a restart; RISC-V 39, then 40**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -449,7 +452,7 @@ Each app returns 0 if all is well.
 | `app_static` | none | Static objects made inside one another, and wanted by three threads at once | no | no | yes |
 | `app_vram` | none | 1 MB of virtual memory, more than the SRAM: written and read back | no | no | yes |
 | `app_work` | `libwork` | The example of this guide: virtual call, exception, own counter, two threads, 1 MB | by hand | yes | yes |
-| `app_cxx1` | `libwords`, `libcxx` | 31 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
+| `app_cxx1` | `libwords`, `libcxx` | 35 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `std::shared_ptr` between threads, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
 | `app_cxx2` | `libwords`, `libcxx` | The same checks with other data: it would see the data of `app_cxx1` if the two were mixed | yes | yes | yes |
 
 On the PC, the real Arm and RISC-V files are linked and checked, but their code does not run; `app_alpha`, `app_beta` and the two `app_mt_cpp` are also built for the PC itself and run there. `app_work` runs there by hand, as section 6 shows. QEMU runs the Arm code on one core. Only a board runs both kinds on two cores.
@@ -464,6 +467,7 @@ On the PC, the real Arm and RISC-V files are linked and checked, but their code 
 | `app_alpha` alone, twice, alone | Nothing is linked again |
 | A changed `libbroker` on the card (board and PC) | It is linked again, and `libcompute` too, because it uses it |
 | The clock, read for one second on each core (board) | Time never goes back |
+| The counters of `shared_ptr`, changed by both cores (board) | No count is lost in the SRAM, in virtual memory and in the PSRAM |
 | A reservation in virtual memory (board, Arm) | An atomic change of one thread is not taken for that of another |
 | The SRAM and the main stack at the end | Nothing is lost, and 1 KB or more of the stack was never used |
 
@@ -480,7 +484,7 @@ You do not build them by hand: `make -C agy-shlib/tests` and CMake do it. Every 
 | Kind of module | Options | Which ones |
 |---|---|---|
 | Small C++ | `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics` | `libdsp`, `app_alpha`, `app_beta`, `app_gamma` |
-| Full C++ | `-fexceptions -frtti -fno-builtin-printf` | All the others |
+| Full C++ | `-fexceptions -frtti -fno-builtin-printf -isystem libcxx/include` | All the others |
 | The C++ library | `libcxx/mk_libcxx.py`, which takes the parts of the compiler's own library | `libcxx` |
 
 | Processor | Options |

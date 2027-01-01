@@ -27,10 +27,10 @@ ARM_APP_FLAGS    := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 
                     -Os -ffreestanding -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fno-exceptions -fno-rtti \
                     -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(APP_LD)
 ARM_ET_EH_FLAGS  := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
-                    -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
+                    -Os -fno-builtin-printf -isystem ../libcxx/include -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
                     -r -Wl,--force-group-allocation -T $(ET_LD)
 ARM_APP_EH_FLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls \
-                    -Os -fno-builtin-printf -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fexceptions -frtti \
+                    -Os -fno-builtin-printf -isystem ../libcxx/include -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fexceptions -frtti \
                     -r -Wl,--force-group-allocation -T $(APP_LD)
 
 RV_ET_FLAGS      := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
@@ -43,11 +43,11 @@ RV_APP_FLAGS     := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmod
                     -fno-threadsafe-statics -r -Wl,--force-group-allocation -T $(APP_LD)
 RV_ET_EH_FLAGS   := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
                     -mno-relax -msmall-data-limit=0 \
-                    -Os -fno-builtin-printf -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
+                    -Os -fno-builtin-printf -isystem ../libcxx/include -nostdlib -fno-pic -std=gnu++20 -fexceptions -frtti \
                     -r -Wl,--force-group-allocation -T $(ET_LD)
 RV_APP_EH_FLAGS  := -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany \
                     -mno-relax -msmall-data-limit=0 \
-                    -Os -fno-builtin-printf -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fexceptions -frtti \
+                    -Os -fno-builtin-printf -isystem ../libcxx/include -nostdlib -fno-pic -fdata-sections -std=gnu++20 -fexceptions -frtti \
                     -r -Wl,--force-group-allocation -T $(APP_LD)
 
 HOST_CXX   := g++
@@ -161,14 +161,15 @@ $(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf 
 	rm -f $@.full
 
 # ---- The standard C++ library, and two apps and a library that use it
-LIBCXX_SRC := ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../core/cpp_runtime.cpp ../core/atomic_rt.hpp $(ET_LD)
+GTHR := ../libcxx/include/agy_gthr.h ../libcxx/include/bits/gthr-default.h ../libcxx/include/bits/shared_ptr_base.h
+LIBCXX_SRC := $(GTHR) ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../core/cpp_runtime.cpp ../core/atomic_rt.hpp $(ET_LD)
 $(OUT)/libcxx-arm.lib: $(LIBCXX_SRC) | $(OUT)
 	python3 ../libcxx/mk_libcxx.py --cxx $(ARM_CXX) --isa arm --out $@ --exports $(OUT)/firmware-arm.txt -- $(filter -m%,$(ARM_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti
 
 $(OUT)/libcxx-riscv.lib: $(LIBCXX_SRC) | $(OUT)
 	python3 ../libcxx/mk_libcxx.py --cxx $(RV_CXX) --isa riscv --out $@ --exports $(OUT)/firmware-riscv.txt -- $(filter -m%,$(RV_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti
 
-CXX_DEPS := modules/words_iface.hpp modules/cxx_checks.hpp ../examples/agy_rt.h ../examples/agy_rtos.hpp $(ET_LD)
+CXX_DEPS := $(GTHR) modules/words_iface.hpp modules/cxx_checks.hpp ../examples/agy_rt.h ../examples/agy_rtos.hpp $(ET_LD)
 $(OUT)/libwords-arm.lib: modules/libwords.cpp $(CXX_DEPS) | $(OUT)
 	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -Wall -Wextra $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@

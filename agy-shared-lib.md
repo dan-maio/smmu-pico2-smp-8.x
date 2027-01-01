@@ -103,6 +103,7 @@ Both apps and shared libraries use the exact `-fno-pic -r` partial-link toolchai
 | **C++ Virtuals (lean)** | `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics` (minimal footprint; vtables & virtual dispatch work in full) | Same; use `-fexceptions -frtti` instead if exceptions/RTTI are wanted (on RISC-V, leave out `-fno-unwind-tables`) |
 
 - **The standard C++ library** is one more shared library, `libcxx-{arm,riscv}.lib`, which `agy-shlib/libcxx/mk_libcxx.py` takes from the compiler's `libstdc++`, `libc` and `libm` (list: `symbols.txt`). It never has a second copy of what the firmware exports. Modules that use it are built without `-ffreestanding`. Each app has its own heap (`core/app_heap.*`), which the loader gives back with the app. Rules: `readme-agy-shared.md`, section 8.1.
+- **`std::shared_ptr`** between threads: `agy-shlib/libcxx/include` comes before the compiler's headers and tells them that there are threads. Each change of a counter is a call of the firmware (`agy_count_add`, `agy_count_cas` in `core/atomic_rt.*`): the processor's instructions in the SRAM and in virtual memory, the lock of both cores in the PSRAM.
 - **`std::atomic`** in modules: what the compiler does not do inline is a call to the firmware (`core/atomic_rt.*`). On ARM, `tlb_mpu_install()` marks the SRAM shareable, or the inline `LDREX`/`STREX` of one core would not see the other core. Limits: `cpp-agy.md`, section 5.6.
 - **`-mlong-calls` (ARM)** ensures every cross-module call compiles to a 32-bit `R_ARM_ABS32` literal load + `blx` (or `MOVW`/`MOVT`), reaching freely between Flash (`0x10xxxxxx`), SRAM veneers (`0x20xxxxxx`), and VRAM (`0x61xxxxxx`).
 - **`-mcmodel=medany -mno-relax` (RISC-V)** ensures every cross-module reference uses `auipc` + `addi`/`jalr` (±2 GB range) without linker relaxation.
@@ -544,9 +545,9 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 |---|---|
 | **Pico 2 ARM (`agy-arm`)** | **202.3 KB** Flash (`__flash_image_end = 0x10032960`), **236 KB** SRAM arena (59 frames) |
 | **Pico 2 RISC-V (`agy-riscv`)** | **242.9 KB** Flash (`__flash_image_end = 0x1003CBA0`), **208 KB** SRAM arena (52 frames) |
-| **PC test suite (`make -C agy-shlib/tests test`)** | **483 passed, 0 failed** |
+| **PC test suite (`make -C agy-shlib/tests test`)** | **485 passed, 0 failed** |
 | **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **41 passed, 0 failed** (SRAM only), **43 passed, 0 failed** (8 MB PSRAM) |
-| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **39 passed, 0 failed** on the first start and **40 passed, 0 failed** after a restart, RISC-V **38** and **39**; main stack (12,288 B) never used: 7,556 B on ARM, 5,392 B on RISC-V |
+| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **40 passed, 0 failed** on the first start and **41 passed, 0 failed** after a restart, RISC-V **39** and **40**; main stack (12,288 B) never used: 7,556 B on ARM, 5,312 B on RISC-V |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

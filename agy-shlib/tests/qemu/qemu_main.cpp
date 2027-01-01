@@ -591,9 +591,20 @@ void   q_pure_virt()                   { std::printf("[qemu] FATAL: pure virtual
 void   q_unres_trap()                  { std::printf("[qemu] FATAL: unbound veneer trap!\n"); qemu_exit(1); }
 int    q_atexit(void (*fn)(void*), void* o, void*) { return agy::app_heap_atexit(q_app(), fn, o) ? 0 : -1; }
 int    q_aeabi_atexit(void* o, void (*fn)(void*), void*) { return agy::app_heap_atexit(q_app(), fn, o) ? 0 : -1; }
-int    q_guard_acq(uint64_t* g)        { return (*reinterpret_cast<volatile uint8_t*>(g) == 0u) ? 1 : 0; }
-void   q_guard_rel(uint64_t* g)        { *reinterpret_cast<volatile uint8_t*>(g) = 1u; }
-void   q_guard_abt(uint64_t*)          {}
+// As on the board: one thread makes the object, the others wait for it.
+int q_guard_acq(uint64_t* g) {
+    auto* b = reinterpret_cast<volatile uint8_t*>(g);
+    for (;;) {
+        const uint32_t pm   = irq_save();
+        const bool     made = b[0] != 0u, mine = !made && b[1] == 0u;
+        if (mine) b[1] = 1u;
+        irq_restore(pm);
+        if (made || mine) return mine ? 1 : 0;
+        agy_thread_yield();
+    }
+}
+void q_guard_rel(uint64_t* g) { auto* b = reinterpret_cast<volatile uint8_t*>(g); b[0] = 1u; b[1] = 0u; }
+void q_guard_abt(uint64_t* g) { reinterpret_cast<volatile uint8_t*>(g)[1] = 0u; }
 q_mutex s_double_mtx{}; // As on the board: one thread at a time turns a double into text.
 struct q_double {
     explicit q_double(const char* fmt) : on(s_cur_thr >= 0 && agy::prints_double(fmt)) { if (on) agy_mutex_lock(&s_double_mtx); }
@@ -709,6 +720,9 @@ static const exp_ent kQemuExports[] = {
 #define Q_ATOMIC(s) { #s, reinterpret_cast<uintptr_t>(&agy##s) },
     AGY_ATOMIC_SYMS(Q_ATOMIC)
 #undef Q_ATOMIC
+#define Q_COUNT(s, f) { s, reinterpret_cast<uintptr_t>(&f) },
+    AGY_COUNT_SYMS(Q_COUNT)
+#undef Q_COUNT
 #undef Q_EXP
 };
 #undef QE

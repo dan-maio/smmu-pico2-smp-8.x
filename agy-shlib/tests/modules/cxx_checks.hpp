@@ -122,6 +122,48 @@ static void* double_worker(void* p) {
     return nullptr;
 }
 
+// std::shared_ptr: two threads copy, drop and lock the same one. Counted wrongly,
+// the object would be destroyed too early, twice or never.
+struct Counted {
+    static inline std::atomic<int> alive{0}, made{0};
+    int a = 7, b = -7;
+    Counted() { ++alive; ++made; }
+    ~Counted() { a = b = 0; --alive; }
+    bool good() const { return a == 7 && b == -7; }
+};
+struct Shared {
+    std::shared_ptr<Counted>              one = std::make_shared<Counted>();
+    std::shared_ptr<Counted>              swapped = std::make_shared<Counted>(); // std::atomic_store, atomic_load
+    std::atomic<std::shared_ptr<Counted>> box{std::make_shared<Counted>()};
+    std::atomic<int>                      bad{0}, ready{0};
+};
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations" // atomic_store, atomic_load
+static void* shared_worker(void* p) {
+    auto& s = *static_cast<Shared*>(p);
+    ++s.ready;
+    while (s.ready < 2) agy::rtos::yield(); // both at the same time
+    int bad = 0;
+    std::weak_ptr<Counted> weak = s.one;
+    for (int i = 0; i < 20000; ++i) {
+        std::shared_ptr<Counted> x = s.one, y = x;
+        const auto z = weak.lock();
+        bad += !z || !z->good() || y.get() != z.get();
+    }
+    for (int i = 0; i < 300; ++i) {
+        // The two threads drop the last two owners of one object at about the same time.
+        s.box.store(std::make_shared<Counted>());
+        const auto x = s.box.load();
+        bad += !x || !x->good();
+        std::atomic_store(&s.swapped, std::make_shared<Counted>());
+        const auto y = std::atomic_load(&s.swapped);
+        bad += !y || !y->good();
+    }
+    s.bad += bad;
+    return nullptr;
+}
+#pragma GCC diagnostic pop
+
 struct alignas(32) Wide { char b[32]; };
 struct alignas(256) Page { char b[4096]; };
 
@@ -270,5 +312,19 @@ inline int cxx_checks(int seed, const char* name) {
         if (plain[99] != 99 || words_in.size() != 40 || words_in.back().size() != 26 || at < room || at >= room + sizeof(room) ||
             m.size() != 100 || m.at(7) != 1) return 31;
     }
+
+    // 13. std::shared_ptr between two threads
+    {
+        Shared s;
+        {
+            agy::rtos::Thread a("s1", shared_worker, &s), b("s2", shared_worker, &s);
+        }
+        if (s.bad != 0) return 32;
+        if (s.one.use_count() != 1 || s.swapped.use_count() != 1 || Counted::alive != 3 || Counted::made != 3 + 4 * 300) return 33;
+        std::weak_ptr<Counted> weak = s.one;
+        s.one.reset();
+        if (Counted::alive != 2 || weak.lock() || !weak.expired()) return 34;
+    }
+    if (Counted::alive != 0) return 35;
     return 0;
 }

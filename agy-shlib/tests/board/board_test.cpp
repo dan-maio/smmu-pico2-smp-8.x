@@ -4,6 +4,7 @@
  *        The results are in memory, so that no serial port is needed.
  */
 #include "board_test.hpp"
+#include "core/atomic_rt.hpp"
 #include "core/mem_mgr.hpp"
 #include "core/sd_fat_cache.hpp"
 #include "fat32.h"
@@ -12,6 +13,7 @@
 #include <tlb_smmu/posix.h>
 #include <tlb_smmu/uos_smp.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -88,6 +90,49 @@ bool clock_never_back(uint32_t core) noexcept {
     return ok;
 }
 
+// The counters of std::shared_ptr: both cores change the same ones at the same
+// time, in the SRAM, in virtual memory and (if there is one) in the PSRAM.
+bool counters(volatile int* c) noexcept {
+    if (!c) return false;
+    c[0] = c[1] = 0;
+    static std::atomic<int> ready;
+    ready = 0;
+    auto work = [](void* q) -> void* {
+        auto* w = static_cast<volatile int*>(q);
+        ++ready;
+        while (ready < 2) os::rtos::this_thread::yield();
+        for (int i = 0; i < 20000; ++i) {
+            (void)agy_count_add(&w[0], 2);
+            (void)agy_count_add(&w[0], -1);
+            int old = w[1];
+            while (!agy_count_cas(&w[1], &old, old + 1)) {}
+        }
+        return nullptr;
+    };
+    os::rtos::thread::attributes a0, a1;
+    a0.th_cpu_affinity     = 1u;
+    a1.th_cpu_affinity     = 2u;
+    a0.th_stack_size_bytes = a1.th_stack_size_bytes = 2048u;
+    {
+        os::rtos::thread t0{"count0", work, const_cast<int*>(c), a0}, t1{"count1", work, const_cast<int*>(c), a1};
+        (void)t0.join();
+        (void)t1.join();
+    }
+    return c[0] == 40000 && c[1] == 40000;
+}
+bool counters_all() noexcept {
+    static int in_sram[2];
+    auto*      in_vm = static_cast<int*>(tlb_vmalloc_global(64u));
+    bool       ok    = counters(in_sram) && counters(in_vm);
+    tlb_vfree(in_vm);
+#if AGY_BT_PSRAM
+    auto* in_psram = static_cast<int*>(global_mem().alloc(64u, 8u, mem_tier::ext_pref));
+    ok = ok && reinterpret_cast<uintptr_t>(in_psram) >> 24 == 0x11u && counters(in_psram);
+    global_mem().free(in_psram);
+#endif
+    return ok;
+}
+
 #if defined(__arm__)
 uint32_t load_ex(volatile uint32_t* p) { uint32_t v; __asm__ volatile("ldrex %0, [%1]" : "=r"(v) : "r"(p) : "memory"); return v; }
 bool store_ex(volatile uint32_t* p, uint32_t v) { uint32_t r; __asm__ volatile("strex %0, %2, [%1]" : "=&r"(r) : "r"(p), "r"(v) : "memory"); return r == 0u; }
@@ -158,6 +203,8 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
 
     check(clock_never_back(0u), "clock never goes back, core 0");
     check(clock_never_back(1u), "clock never goes back, core 1");
+
+    check(counters_all(), "the counters of shared_ptr, changed by both cores");
 
     const auto s0 = env.loader->stats();
     const auto m0 = global_mem().stats();

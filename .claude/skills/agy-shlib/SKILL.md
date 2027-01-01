@@ -38,7 +38,7 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Libâ†
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 483 passed, 0 failed
+make -C agy-shlib/tests test        # PC tests: 485 passed, 0 failed
 make -C agy-shlib/tests qemu-test   # QEMU: 41 / 0 (SRAM), 43 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
@@ -67,14 +67,18 @@ Sizes on 1 January 2027: Arm 207,156 B text, 236 KB arena (59 frames); RISC-V 24
   `s_double_mtx` in `cpp_runtime.cpp` lets one thread at a time do it.
 - `agy_time_us()` (both C++ clocks) reads a counter that both cores share. Not
   `os::rtos::hrclock` on RISC-V: on core 1 it can go back by one tick.
-- `std::shared_ptr` between threads needs an `agy::rtos::Mutex`: counter not atomic.
+- `libcxx/include` (`-isystem`, before the compiler's headers) says "there are threads":
+  `std::shared_ptr` then counts with `agy_count_add`/`agy_count_cas` (`atomic_rt.cpp`),
+  right in the PSRAM too. `bits/shared_ptr_base.h` there changes one inline
+  compare-and-exchange (`weak_ptr::lock`): look at it again with a new compiler.
+  All modules that share a `shared_ptr` must be built with this folder.
 - `std::atomic`: on Arm 1 to 4 bytes are inline `LDREX`/`STREX`, which see the other core
   only because `tlb_mpu_install()` marks the SRAM shareable (`shared_base`); on RISC-V
   every change is a call into `atomic_rt.cpp`; 8 bytes and more take a mutex on both.
   `lr.w`/`sc.w` in virtual memory never succeed (the trap ends the reservation): use
   `tlb_space_lr`/`tlb_space_sc`. QEMU has the same problem with `STREX`; the RP2350 has not.
   PSRAM: not safe between the cores. All limits: `cpp-agy.md` 5.5 and 5.6.
-- Modules that use it: no `-ffreestanding`, but `-fno-builtin-printf -fexceptions -frtti`.
+- Modules that use it: no `-ffreestanding`, but `-fno-builtin-printf -fexceptions -frtti -isystem agy-shlib/libcxx/include`.
 - A function new in `AGY_EXP` must also go into the list in `tests/qemu/qemu_main.cpp`.
 
 All tests in tables (libraries, apps, what each brings, build, use): `cpp-agy.md`,
@@ -98,7 +102,7 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 39 / 0, then 40 / 0 | 38 / 0, then 39 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 40 / 0, then 41 / 0 | 39 / 0, then 40 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 *(prior)* | 27 / 0, then 28 / 0 *(prior)* |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that

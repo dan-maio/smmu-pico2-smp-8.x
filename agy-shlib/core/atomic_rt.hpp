@@ -43,6 +43,18 @@ bool agy__atomic_test_and_set(volatile void*, int);
 #endif
 }
 
+// The counters of std::shared_ptr (libcxx/include/agy_gthr.h). Every change goes
+// through these two, so they are right in the PSRAM too.
+extern "C" {
+int  agy_count_add(volatile int* count, int by); ///< Gives the value before
+bool agy_count_cas(volatile int* count, int* expected, int want);
+}
+/// The names that the C++ headers call: __gnu_cxx::__exchange_and_add, __atomic_add.
+#define AGY_COUNT_SYMS(X)                                                      \
+    X("_ZN9__gnu_cxx18__exchange_and_addEPVii", agy_count_add)                 \
+    X("_ZN9__gnu_cxx12__atomic_addEPVii",       agy_count_add)                 \
+    X("agy_count_cas",                          agy_count_cas)
+
 // The list for the firmware's table; libcxx/mk_libcxx.py reads it too.
 #if defined(__riscv)
 #define AGY_ATOMIC_ISA_SYMS(X)                                                 \

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cxxabi.h>
 #include <exception>
+#include <memory>
 
 extern "C" {
 
@@ -29,6 +30,27 @@ uint64_t agy_time_us(void);
 // compiler's own part with it also holds std::exception, which the firmware has.
 namespace __cxxabiv1 {
 __forced_unwind::~__forced_unwind() noexcept {}
+}
+
+// std::atomic_load, atomic_store ... of a std::shared_ptr: one lock for all of them
+// in an app. (The compiler's own ones need its threads.)
+namespace {
+struct ptr_lock {
+    void* m = agy_mutex_create("shared_ptr");
+    ~ptr_lock() {
+        agy_mutex_destroy(m);
+        m = nullptr;
+    }
+};
+ptr_lock& the_ptr_lock() {
+    static ptr_lock l;
+    return l;
+}
+}
+namespace std {
+_Sp_locker::_Sp_locker(const void*) noexcept { (void)agy_mutex_lock(the_ptr_lock().m); }
+_Sp_locker::_Sp_locker(const void*, const void*) noexcept { (void)agy_mutex_lock(the_ptr_lock().m); }
+_Sp_locker::~_Sp_locker() { (void)agy_mutex_unlock(the_ptr_lock().m); }
 }
 
 // Both clocks count from the start of the board: it has no date.

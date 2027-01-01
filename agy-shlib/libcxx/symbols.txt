@@ -181,3 +181,8 @@ riscv:__unorddf2
 riscv:__eqsf2
 riscv:__nesf2
 riscv:__unordsf2
+
+# --- std::atomic_load, atomic_store ... of a std::shared_ptr: in glue.cpp
+_ZNSt10_Sp_lockerC1EPKv
+_ZNSt10_Sp_lockerC1EPKvS1_
+_ZNSt10_Sp_lockerD1Ev

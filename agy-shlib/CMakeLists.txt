@@ -250,10 +250,10 @@ set (MOD_APP_COMMON ${MOD_ARCH} -Os -ffreestanding -nostdlib -fno-pic -fdata-sec
 set (MOD_CXX_FLAGS -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics)
 
 # Full C++: the standard headers too (libcxx.lib on the card has their functions).
-set (MOD_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -nostdlib -fno-pic
+set (MOD_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -isystem "${PROJECT_SOURCE_DIR}/libcxx/include" -nostdlib -fno-pic
                    -Wall -Wextra -r -Wl,--force-group-allocation
                    -T "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld")
-set (MOD_APP_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -nostdlib -fno-pic -fdata-sections
+set (MOD_APP_COMMON_EH ${MOD_ARCH_EH} -Os -fno-builtin-printf -isystem "${PROJECT_SOURCE_DIR}/libcxx/include" -nostdlib -fno-pic -fdata-sections
                        -Wall -Wextra -r -Wl,--force-group-allocation
                        -T "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld")
 set (MOD_CXX_EH_FLAGS -std=gnu++20 -fexceptions -frtti)
@@ -305,6 +305,9 @@ add_custom_command (
   DEPENDS "${PROJECT_SOURCE_DIR}/libcxx/mk_libcxx.py"
           "${PROJECT_SOURCE_DIR}/libcxx/symbols.txt"
           "${PROJECT_SOURCE_DIR}/libcxx/glue.cpp"
+          "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
+          "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
+          "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
           "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
           "${PROJECT_SOURCE_DIR}/core/atomic_rt.hpp"
           "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
@@ -326,6 +329,9 @@ foreach (_lib IN ITEMS libbroker libcompute)
             "${PROJECT_SOURCE_DIR}/examples/broker_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/compute_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rtos.hpp"
+            "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
+            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
+            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
             "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
             "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
     COMMENT "Building C++20 exception/template shared library ${_lib}-${MOD_SUF}.lib"
@@ -348,6 +354,9 @@ foreach (_app IN ITEMS app_mt_cpp app_mt_cpp2)
             "${PROJECT_SOURCE_DIR}/examples/broker_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/compute_iface.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rtos.hpp"
+            "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
+            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
+            "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
             "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
             "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld"
     COMMENT "Building C++20 multithreaded exception app ${_app}-${MOD_SUF}.elf"
@@ -382,6 +391,9 @@ if (AGY_BOARD_TEST)
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
       DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp"
               "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" ${_crt}
+              "${PROJECT_SOURCE_DIR}/libcxx/include/agy_gthr.h"
+              "${PROJECT_SOURCE_DIR}/libcxx/include/bits/gthr-default.h"
+              "${PROJECT_SOURCE_DIR}/libcxx/include/bits/shared_ptr_base.h"
               "${_mld}"
       VERBATIM)
     list (APPEND BT_MODULES "${_o}")

@@ -18,6 +18,11 @@
 #include <mutex>
 #include <thread>
 #else
+// A module with threads and the standard C++ library: without this folder its
+// std::shared_ptr would count wrongly, and nothing would say so.
+#if __STDC_HOSTED__ && !__has_include(<agy_gthr.h>)
+#error "Add -isystem agy-shlib/libcxx/include (or -ffreestanding, without the C++ library)"
+#endif
 extern "C" {
 void*    agy_mutex_create(const char* name);
 void     agy_mutex_destroy(void* mtx);

@@ -3,27 +3,25 @@ title: "The patches: why, when, how"
 subtitle: "mmu-pico2 — the local patches to µOS++, SCL and common-elf-reader"
 ---
 
-# This tree: µOS++ 8.1, some patches applied, some merged (1 January 2027)
+# This tree: µOS++ 8.1, no patch applied (1 January 2027)
 
-mmu-pico2-smp-8.x builds on the `smp-development-8.1` branches of
-the kernel and the two ports, at the commits in the table. Since 31
-December 2026 those hold seven of this project's changes: these patches are
-in the `merged/` folders, kept as history, and not applied. The other six
-are not in µOS++, and `scripts/clone-deps.sh` applies them with `git am` on
-the local branch `tlb-smmu-local` (Section 2). The CMake configure runs
-`clone-deps.sh`, so the patches are applied at each build; a patch added to
-`patches/<repository>/` makes the next build configure again (a patch
-changed in place, same subject: delete `build/xpacks`). SCL and
-common-elf-reader are as below: upstream, their patches not applied.
+mmu-pico2-smp-8.x builds on the `smp-development-8.1` branches of the kernel and
+the two ports, at the commits in the table. They hold all thirteen of this
+project's changes: seven since 31 December 2026, the last six since 1 January
+2027. `scripts/clone-deps.sh` applies nothing; the patch files are in the
+`merged/` folders, kept as history. SCL and common-elf-reader are as below:
+upstream, their patches not applied. A `*.patch` file put directly in
+`patches/<repository>/`, to try a new change, is still applied at the next
+build (Section 2).
 
-| Repository | Branch, base | Applied (`patches/<repository>/`) | Merged, history (`.../merged/`) |
-|---|---|---|---|
-| `micro-os-plus-iii` | `smp-development-8.1`, `5ff90376` | 0007–0009 | 0001–0006 |
-| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `0d0ff0e` | 0001 | 0002 |
-| `micro-os-plus-iii-riscv` | `smp-development-8.1`, `f8b79200` | 0001–0002 | none |
-| `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301b` (no 8.1 branch) | none | none |
+| Repository | Branch, pinned commit | History (`patches/<repository>/merged/`) |
+|---|---|---|
+| `micro-os-plus-iii` | `smp-development-8.1`, `3bb1a342` | 0001–0009 |
+| `micro-os-plus-iii-cortexm` | `smp-development-8.1`, `734dcbe3` | 0001–0002 |
+| `micro-os-plus-iii-riscv` | `smp-development-8.1`, `a94c1336` | 0001–0002 |
+| `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301b` (no 8.1 branch) | none |
 
-The merged patches and their commits in µOS++:
+The patches and their commits in µOS++:
 
 | Patch | Commit |
 |---|---|
@@ -33,19 +31,28 @@ The merged patches and their commits in µOS++:
 | kernel 0004 (PSRAM, receive FIFO) | `5bce6b58` |
 | kernel 0005 (multicore, volatile counter) | `e96cc64d` |
 | kernel 0006 (mutex before the scheduler) | `1fd89038` |
+| kernel 0007 (hooks at a context switch) | `e5006d7f` |
+| kernel 0008 (Core 1's `mscratch`) | `0524c792` |
+| kernel 0009 (weak C++ exception globals) | `48298a25` |
+| Cortex-M port 0001 (save of a thread without privilege) | `734dcbe` |
 | Cortex-M port 0002 (`scheduler::locked ()`) | `0d0ff0e` |
+| RISC-V port 0001 (apps in U-mode) | `d8ee086` |
+| RISC-V port 0002 (frames off an M-mode thread's stack) | `a94c133` |
 
-The kernel of before (`1690a007` with 0001–0009) and the one of now
-(`5ff90376` with 0007–0009) have the same `include/` and `src/` folders and
-the same board files this project builds. The six images (PiZero, Pico 2 and
-WeAct, ARM and RISC-V), built with fresh clones, are byte for byte those of
-before, so the board results below hold for them. The PiZero ran its ARM image
-again on 1 January 2027: 471/0/1.
+The sources of before (the older pins with the last six patches applied) and
+those of now differ only in documents of the kernel. The six images (PiZero,
+Pico 2 and WeAct, ARM and RISC-V), built with fresh clones, are byte for byte
+those of before, so the board results hold for them. On 1 January 2027, with the
+same images: PiZero ARM 471/0/1, RISC-V 469/0/4; Pico 2 ARM 219/0, RISC-V
+219/0.
 
-Never move the pin back before these commits without moving the patches back
-from `merged/`: the two go together. A clone made before this change is not
-updated: `clone-deps.sh` warns "not built on the pinned commit"; delete
-`build/xpacks` and build again.
+µOS++'s own tests passed with the last six changes: 580 under QEMU, and ten
+boards (section 13.9 of the suite's `HOWTO.md`).
+
+Never move a pin back before these commits without moving the patches back from
+`merged/`: the two go together. A clone made before this change is not updated:
+`clone-deps.sh` warns "not built on the pinned commit"; delete `build/xpacks`
+and build again.
 
 What follows, to Section 0, is how the tree got here in December 2026.
 
@@ -216,7 +223,7 @@ This project does not clone the suite (it needs 4 of its packages): it
 clones those repositories at the commits the suite records, then adds
 its own patches.
 
-# 2. How they are applied (in this tree, at each build; in mmu-pico2 until 30 December 2026)
+# 2. How a patch is applied (in this tree only a new one, for a trial; in mmu-pico2 until 30 December 2026)
 
 In this tree this is about the patches directly in `patches/<repository>/`;
 those in the `merged/` folders are not applied (first section).

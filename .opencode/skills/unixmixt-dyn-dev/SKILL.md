@@ -64,9 +64,8 @@ sections; use their *as implemented* / *Implemented* notes.
 - Pinned xPacks (`package.json`): ARM GCC 15.2.1-1.1.1, RISC-V GCC
   15.2.0-1.1, OpenOCD 0.12.0-7.1. CMake rejects non-xPack compilers.
 - `scripts/clone-deps.sh` (run by the CMake configure: at each build)
-  clones the µOS++ 8.1 packages (`smp-development-8.1`) and applies their
-  patches on `tlb-smmu-local`: kernel 3, RISC-V port 2, Cortex-M
-  port 1 (`patches/*/merged/`: history, in µOS++ now).
+  clones the µOS++ 8.1 packages (`smp-development-8.1`) at pinned commits and
+  applies no patch (`patches/*/merged/`: history, in µOS++ now).
   SCL-shared-new and `common-elf-reader` hold their former patches (7 and
   1; 0007 = streamed split-set): history, not applied.
 - Hardware: WeAct RP2350B (16 MB flash, tested) and standard Pi Pico 2

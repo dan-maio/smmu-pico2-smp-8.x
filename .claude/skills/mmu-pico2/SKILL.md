@@ -56,18 +56,16 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
   test scripts (`mux.py`, `test-shell.py`), host tests (`host/`).
 
 - `cmake/os-config.cmake` turns the JSON profile into `gen/os_config.h`.
-- `patches/` — the local patches `scripts/clone-deps.sh` applies at each
-  build (the CMake configure runs it) on the µOS++ 8.1 branches:
-  kernel 3 (0007–0009), RISC-V port 2, Cortex-M port 1. The `merged/` folders
-  (kernel 0001–0006, Cortex-M port 0002) are history: the pinned commits hold
-  them, never apply them. SCL 7 and common-elf-reader 1 are history too (on
-  SCL's `master`). `patches/README.md` lists what is used, `patches.md` explains
-  each patch.
+- `patches/` — history, nothing is applied: the pinned commits of the µOS++ 8.1
+  branches hold all of them since 1 January 2027 (the `merged/` folders: kernel
+  0001–0009, RISC-V port 0001–0002, Cortex-M port 0001–0002). SCL 7 and common-elf-reader 1 are history too (on
+  SCL's `master`). `patches.md` explains each patch. A new local change can be tried as
+  `patches/<package>/<name>.patch`: `scripts/clone-deps.sh` applies it.
 
 ## µOS++ 8.1: pins and rules
 
-- `scripts/clone-deps.sh` pins the commits (kernel `5ff90376`, Cortex-M port
-  `0d0ff0e`, RISC-V port `f8b79200`), then applies `patches/<package>/*.patch`.
+- `scripts/clone-deps.sh` pins the commits (kernel `3bb1a342`, Cortex-M port
+  `734dcbe3`, RISC-V port `a94c1336`), those of the suite.
 - **A patch that µOS++ takes in** moves to `patches/<package>/merged/`, in the
   same commit as the pin that holds it: applied twice, or not at all, the build
   is wrong. Do not delete it. To check: the pinned commit's `include/`, `src/` and

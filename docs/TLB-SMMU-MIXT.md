@@ -307,14 +307,9 @@ the µOS++ tests:
 History (mmu-pico2, no longer used here): kernel `smp-2026-11-27`,
 ports `smp`.
 
-Then it commits the local patches of `patches/micro-os-plus-iii/` (3),
-`patches/micro-os-plus-iii-riscv/` (2) and `patches/micro-os-plus-iii-cortexm/`
-(1), on a branch named `tlb-smmu-local` in each clone (all of them:
-`patches.md`). The patches in the `merged/` folders are in µOS++ since 31
-December 2026: history, not applied. The CMake configure runs `clone-deps.sh`, so they are
-applied at each build; a patch added to `patches/` makes the next build
-configure again. (History: in mmu-pico2 they are on the dan-maio `smp`
-branches since 30 December 2026 and not applied; no longer so here.)
+It applies no patch: these branches hold all of this project's changes since 1
+January 2027, and the files in the `merged/` folders of `patches/` are history
+(`patches.md`). The CMake configure runs `clone-deps.sh`. These changes are:
 - `scheduler::cpu_online()`, CPU hot-plug: Core 1 leaves scheduling for a
   guest app and joins it again afterwards (Section 5);
 - wake placement (Section 5.4);
@@ -364,7 +359,7 @@ compiled into the one ELF, with its flags:
 
 | Target | Defined in | What |
 |---|---|---|
-| `micro-os-plus::iii` | the kernel clone | µOS++ IIIe SMP kernel (with the local patches) |
+| `micro-os-plus::iii` | the kernel clone | µOS++ IIIe SMP kernel |
 | `micro-os-plus::cortexm-rp2350`, `micro-os-plus::soc-rp2350` / `micro-os-plus::riscv` | the port clones | the port of each root |
 | `micro-os-plus::board` | `cmake/board-rp2350-arm.cmake` / `cmake/board-rp2350-riscv.cmake` | the kernel's `cortexm-pico2` / `riscv-pico2` files, pins, clock, CPU flags |
 | `tlb-smmu::tlb-smmu` | `tlb_smmu/CMakeLists.txt` | `libtlb_smmu` for the root's ISA and SD backend |
@@ -668,8 +663,7 @@ How it works (`tests/rp2350-unix-lite/user_mode.hpp`, the same code as in
   `svc` instruction. The handler gives privilege only to a thread that comes from that
   address. The call then runs on a separate 4 KB stack that the app cannot reach.
 - **System calls, RISC-V root:** the same, with `ecall`. Every trap from U-mode saves the
-  registers on the OS's stack of that thread (`RISCV_USER_MODE` in the port's `trap.S`,
-  `patches/micro-os-plus-iii-riscv/`), never on the app's. This code runs from SRAM
+  registers on the OS's stack of that thread (`RISCV_USER_MODE` in the port's `trap.S`), never on the app's. This code runs from SRAM
   (`root-rv/unix_rv.ld`), for speed.
 - **Pointers:** the OS checks each pointer it is given against the app's own memory, so an
   app cannot make the OS read or write for it what it may not touch itself.
@@ -1557,7 +1551,7 @@ For the detailed per-file component map and configure/build pipeline, see
 | `CMakeLists.txt`, `CMakePresets.json` | the CMake build: options, the OS image, presets `arm` / `riscv` / `weact-arm` / `weact-riscv` |
 | `cmake/` | toolchain files, `board-rp2350-arm.cmake` / `board-rp2350-riscv.cmake`, `guest-apps.cmake`, `seed-apps.py` |
 | `package.json`, `xpacks/.bin/` | the pinned xPack tools (`xpm install`; `xpacks/` not in git) |
-| `scripts/clone-deps.sh`, `patches/micro-os-plus-iii/` | fetching µOS++, the local kernel patches |
+| `scripts/clone-deps.sh`, `patches/micro-os-plus-iii/` | fetching µOS++; its former patches (history) |
 | `build/xpacks/@micro-os-plus/` | the µOS++ clones (not in git) |
 | `tests/rp2350-unix-lite/unix.ld`, `tests/rp2350-unix-mixt/root-rv/unix_rv.ld` | memory maps of the ARM and RISC-V roots |
 | `tests/rp2350-unix-mixt/root-rv/include/` | the RISC-V root's `os-app-config.h` |

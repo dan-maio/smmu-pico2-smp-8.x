@@ -1,22 +1,24 @@
 ---
-title: "patches/: which folders the build uses"
+title: "patches/: history, the build uses none of them"
 ---
 
-`scripts/clone-deps.sh`, run at each CMake configure, applies the `*.patch`
-files that are directly in the three `micro-os-plus-iii*` folders, and nothing
-else. The other files are kept as history, and are **never applied**: the
-commits that `clone-deps.sh` pins already hold them.
+**The build applies no patch.** Since 1 January 2027 the commits that
+`scripts/clone-deps.sh` pins hold all of these changes. The files stay here as
+history: do not delete them, and do not move them out of `merged/`, because then
+they would be applied a second time.
 
-| Folder | Applied at each build | History, not used by the build |
+| Folder | Files | Where the changes are |
 |---|---|---|
-| `micro-os-plus-iii/` | 0007, 0008, 0009 | `merged/`: 0001 to 0006, in the kernel's `smp-development-8.1` |
-| `micro-os-plus-iii-cortexm/` | 0001 | `merged/`: 0002, in the port's `smp-development-8.1` |
-| `micro-os-plus-iii-riscv/` | 0001, 0002 | none |
-| `SCL-shared-new/` | none | all 7, on SCL's `master` |
-| `elf32_read_parse-new/` | none | 0001, on its `master` |
+| `micro-os-plus-iii/merged/` | 0001 to 0009 | the kernel's `smp-development-8.1` |
+| `micro-os-plus-iii-cortexm/merged/` | 0001, 0002 | the port's `smp-development-8.1` |
+| `micro-os-plus-iii-riscv/merged/` | 0001, 0002 | the port's `smp-development-8.1` |
+| `SCL-shared-new/` | 0001 to 0007 | SCL's `master` |
+| `elf32_read_parse-new/` | 0001 | its `master` |
 
-When µOS++ takes in another patch, move its file to `merged/` in the same
-commit as the new pin in `clone-deps.sh`, then rename or delete
-`build/xpacks` so that the next build clones again. Do not delete the file.
+A new change to µOS++ can still be tried here first: a `*.patch` file put
+directly in one of the three `micro-os-plus-iii*` folders is applied at the next
+build. When µOS++ takes it in, move its file to `merged/` in the same commit as
+the new pin in `clone-deps.sh`, then rename or delete `build/xpacks` so that the
+next build clones again.
 
 What each patch does, why, and its commit in µOS++: `../patches.md`.

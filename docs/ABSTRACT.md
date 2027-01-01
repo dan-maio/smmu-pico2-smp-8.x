@@ -384,11 +384,10 @@ Everything builds with CMake. µOS++ IIIe SMP comes from
 `scripts/clone-deps.sh`: it clones, once, only the packages the two roots use
 from `github.com/dan-maio` into `build/xpacks/@micro-os-plus/`:
 - the kernel `micro-os-plus-iii` (branch `smp-development-8.1`), which holds
-  `cpu_online()`, the wake placement and the PSRAM, volatile and mutex fixes,
-  with the local patches of `patches/micro-os-plus-iii/` (switch hooks, Core 1's
-  `mscratch`, the weak C++ exception globals), applied at each build (the CMake configure runs `clone-deps.sh`);
-- `micro-os-plus-iii-cortexm` and `-riscv` (branch `smp-development-8.1`,
-  with `patches/micro-os-plus-iii-cortexm/` and `-riscv/`), and
+  `cpu_online()`, the wake placement, the PSRAM, volatile and mutex fixes, the
+  switch hooks, Core 1's `mscratch` and the weak C++ exception globals (the
+  CMake configure runs `clone-deps.sh`; no patch is applied);
+- `micro-os-plus-iii-cortexm` and `-riscv` (branch `smp-development-8.1`), and
   `-devices-rp2xxx` (branch `smp`, no 8.1 branch);
 - SCL (`SCL-shared-new`, branch `master`) into `build/xpacks/@dan-maio/`, with
   `patches/SCL-shared-new/` and, for its `common-elf-reader` submodule,

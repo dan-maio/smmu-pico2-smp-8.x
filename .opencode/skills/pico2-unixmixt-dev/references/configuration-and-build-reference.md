@@ -16,12 +16,11 @@ If code/config changes, update both this file and the corresponding docs.
   compiler/OpenOCD.
 - Host requirements: CMake ≥ 3.25 for `CMakePresets.json` (top-level
   `cmake_minimum_required` is 3.20), Ninja, Python 3, Git, xpm.
-- `scripts/clone-deps.sh` (run by the CMake configure, so at each build) clones under `build/xpacks/` at pinned commits and applies the patches below (µOS++ 8.1; history of mmu-pico2's `smp` setup: `patches.md`):
-  - `@micro-os-plus/micro-os-plus-iii` (`smp-development-8.1`) + 3 patches in
-    `patches/micro-os-plus-iii/` (local branch `tlb-smmu-local`)
-  - `@micro-os-plus/micro-os-plus-iii-cortexm` (`smp-development-8.1`, + 1 patch, ARM root)
+- `scripts/clone-deps.sh` (run by the CMake configure, so at each build) clones under `build/xpacks/` at pinned commits and applies no patch (µOS++ 8.1, which holds them all; history of mmu-pico2's `smp` setup: `patches.md`):
+  - `@micro-os-plus/micro-os-plus-iii` (`smp-development-8.1`)
+  - `@micro-os-plus/micro-os-plus-iii-cortexm` (`smp-development-8.1`, ARM root)
   - `@micro-os-plus/micro-os-plus-iii-devices-rp2xxx` (`smp`, no 8.1 branch, ARM root)
-  - `@micro-os-plus/micro-os-plus-iii-riscv` (`smp-development-8.1`, + 2 patches, RISC-V root)
+  - `@micro-os-plus/micro-os-plus-iii-riscv` (`smp-development-8.1`, RISC-V root)
   - `@dan-maio/SCL-shared-new` (`master`) + its submodule
     `common-elf-reader`, at a commit that holds the 7 patches in
     `patches/SCL-shared-new/` (0007 adds the streamed split-set loader) and
@@ -324,7 +323,7 @@ ISA flags:
 | `shell.sh` | build/flash/reset/test/push/pull/attach orchestration |
 | `scripts/clone-deps.sh` | clones + patches µOS++ + SCL + submodule |
 | `scripts/format-sdcard.sh` | MBR FAT32 + swap partition creation (removable whole disk, root; swap 16..1024 MiB) |
-| `patches/micro-os-plus-iii/`, `patches/micro-os-plus-iii-riscv/`, `patches/SCL-shared-new/`, `patches/elf32_read_parse-new/` | local dependency patches |
+| `patches/micro-os-plus-iii/`, `patches/micro-os-plus-iii-riscv/`, `patches/SCL-shared-new/`, `patches/elf32_read_parse-new/` | former dependency patches (history, not applied) |
 
 Build dependency notes: editing an app/library source rebuilds its
 `.ELF`/`.LIB`, then `gen/seed_apps*.h` via `DEPENDS ${SEED_BINS}`, then the

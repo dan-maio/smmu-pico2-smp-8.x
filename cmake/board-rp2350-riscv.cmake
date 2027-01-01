@@ -31,7 +31,7 @@ target_compile_definitions (
   INTERFACE "OS_USE_OS_APP_CONFIG_H"
             "PICO2_NO_PSRAM=1"
             "TRACE"
-            "RISCV_USER_MODE" # apps in U-mode: the port's trap entry (patches/micro-os-plus-iii-riscv)
+            "RISCV_USER_MODE" # apps in U-mode: the port's trap entry
             "SEMIHOST_TRAP_CHOSEN"
             "PICO2_UART_TX_PIN=${CFG_UART_TX_PIN}"
             "PICO2_UART_RX_PIN=${CFG_UART_RX_PIN}"

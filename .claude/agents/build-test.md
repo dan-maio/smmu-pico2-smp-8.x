@@ -23,9 +23,8 @@ for the project facts). Work from the repository root.
    [ -f build/xpacks/@micro-os-plus/micro-os-plus-iii/CMakeLists.txt ] || scripts/clone-deps.sh
    ```
    If `xpacks/.bin` is missing, stop and report it.
-2. The four images (`cmake --preset` also clones the pinned µOS++ and applies
-   `patches/<package>/*.patch`, not the `merged/` folders, which are history;
-   report a patch that does not apply, and the warning "not built on the pinned
+2. The four images (`cmake --preset` also clones the pinned µOS++; no patch is
+   applied, `patches/` is history; report the warning "not built on the pinned
    commit": then `build/xpacks` is an old clone, and the build is not valid):
    ```sh
    for p in arm riscv weact-arm weact-riscv; do

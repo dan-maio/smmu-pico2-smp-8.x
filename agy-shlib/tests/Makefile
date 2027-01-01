@@ -61,7 +61,7 @@ ET_MODS := \
 
 TEST_MODS := $(foreach i,arm riscv,$(OUT)/libvar-$(i).lib $(OUT)/librtti-$(i).lib \
              $(OUT)/app_var-$(i).elf $(OUT)/app_var2-$(i).elf $(OUT)/app_var_big-$(i).elf $(OUT)/app_var_sec-$(i).elf $(OUT)/app_rtti-$(i).elf)
-CXX_MODS  := $(foreach i,arm riscv,$(OUT)/libcxx-$(i).lib $(OUT)/libwords-$(i).lib $(OUT)/app_cxx1-$(i).elf $(OUT)/app_cxx2-$(i).elf)
+CXX_MODS  := $(foreach i,arm riscv,$(OUT)/libcxx-$(i).lib $(OUT)/libwords-$(i).lib $(OUT)/app_cxx1-$(i).elf $(OUT)/app_cxx2-$(i).elf $(OUT)/app_stdcpp-$(i).elf)
 
 NATIVE_BINS := \
     $(OUT)/libdsp.so $(OUT)/native_alpha $(OUT)/native_beta \
@@ -162,14 +162,14 @@ $(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf 
 
 # ---- The standard C++ library, and two apps and a library that use it
 GTHR := $(filter-out %/bits,$(wildcard ../libcxx/include/* ../libcxx/include/bits/*))
-LIBCXX_SRC := $(GTHR) ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../core/cpp_runtime.cpp ../core/atomic_rt.hpp $(ET_LD)
+LIBCXX_SRC := $(GTHR) ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../libcxx/tls.cpp ../libcxx/stdcpp.cpp $(wildcard ../stdcpp/stateos-stdc++/src/*.cc) ../core/cpp_runtime.cpp ../core/atomic_rt.hpp $(ET_LD)
 $(OUT)/libcxx-arm.lib: $(LIBCXX_SRC) | $(OUT)
 	python3 ../libcxx/mk_libcxx.py --cxx $(ARM_CXX) --isa arm --out $@ --exports $(OUT)/firmware-arm.txt -- $(filter -m%,$(ARM_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti
 
 $(OUT)/libcxx-riscv.lib: $(LIBCXX_SRC) | $(OUT)
 	python3 ../libcxx/mk_libcxx.py --cxx $(RV_CXX) --isa riscv --out $@ --exports $(OUT)/firmware-riscv.txt -- $(filter -m%,$(RV_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti
 
-CXX_DEPS := $(GTHR) modules/words_iface.hpp modules/cxx_checks.hpp ../examples/agy_rt.h ../examples/agy_rtos.hpp $(ET_LD)
+CXX_DEPS := $(GTHR) modules/words_iface.hpp modules/cxx_checks.hpp modules/mtp_board.hpp $(wildcard ../stdcpp/mtp-stdcpp/*.cpp) ../examples/agy_rt.h ../examples/agy_rtos.hpp $(ET_LD)
 $(OUT)/libwords-arm.lib: modules/libwords.cpp $(CXX_DEPS) | $(OUT)
 	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -Wall -Wextra $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
@@ -180,13 +180,13 @@ $(OUT)/libwords-riscv.lib: modules/libwords.cpp $(CXX_DEPS) | $(OUT)
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) $(APP_LD) | $(OUT)
-	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf $(OUT)/app_stdcpp-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) $(APP_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -Wall -Wextra -Imodules -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) $(APP_LD) | $(OUT)
-	$(RV_CXX) $(RV_APP_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+$(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf $(OUT)/app_stdcpp-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp ../examples/crt0_agy.c $(CXX_DEPS) $(APP_LD) | $(OUT)
+	$(RV_CXX) $(RV_APP_EH_FLAGS) -Wall -Wextra -Imodules -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
@@ -241,7 +241,7 @@ QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-
                  $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf \
                  $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf \
                  $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf \
-                 $(OUT)/libcxx-arm.lib $(OUT)/libwords-arm.lib $(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf
+                 $(OUT)/libcxx-arm.lib $(OUT)/libwords-arm.lib $(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf $(OUT)/app_stdcpp-arm.elf
 QEMU_LDFLAGS  := -nostartfiles --specs=nano.specs -u _printf_float -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
                  -T qemu/mps2_an505.ld
 

@@ -3,9 +3,11 @@
 #include "rt_memory.hpp"
 #include "atomic_rt.hpp"
 #include "wait_list.hpp"
+#include "timed_wait.hpp"
 #include "mem_mgr.hpp"
 #include "../loader/agy_reloc.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -54,6 +56,8 @@ constexpr uint32_t kMaxEhThreads = 24u;
 struct eh_thread_slot {
     void*    th;
     uint32_t globals[4]; // { caughtExceptions, uncaughtExceptions }
+    void*    data;       // agy_thread_set_data()
+    void (*end)(void*);
 };
 eh_thread_slot     s_eh_slots[kMaxEhThreads]{};
 uint32_t           s_eh_fallback[4]{};
@@ -64,8 +68,7 @@ void eh_release_thread_slot(void* th) noexcept {
     s_eh_slot_mtx.lock();
     for (auto& sl : s_eh_slots) {
         if (sl.th == th) {
-            sl.th = nullptr;
-            std::memset(sl.globals, 0, sizeof(sl.globals));
+            sl = eh_thread_slot{};
             break;
         }
     }
@@ -86,14 +89,44 @@ void* eh_get_thread_globals() noexcept {
     }
     for (auto& sl : s_eh_slots) {
         if (!sl.th) {
+            sl    = eh_thread_slot{};
             sl.th = cur;
-            std::memset(sl.globals, 0, sizeof(sl.globals));
             s_eh_slot_mtx.unlock();
             return sl.globals;
         }
     }
     s_eh_slot_mtx.unlock();
     return s_eh_fallback;
+}
+
+/// The place of the running thread, or nullptr.
+eh_thread_slot* my_slot() noexcept {
+    void* cur = &os::rtos::this_thread::thread();
+    for (auto& sl : s_eh_slots) if (sl.th == cur) return &sl;
+    return nullptr;
+}
+
+// Two cores can count the users of one exception, and the chip can do that only in the
+// SRAM. When the SRAM is full, a few places are left here; the PSRAM is the last choice.
+struct alignas(16) eh_place { uint8_t bytes[256]; };
+eh_place           s_eh_places[4];
+std::atomic<bool>  s_eh_taken[4]{};
+
+void* eh_alloc(size_t n) noexcept {
+    if (void* p = agy::global_mem().alloc(n, 16u, agy::mem_tier::sram_only)) return p;
+    if (n <= sizeof(eh_place)) {
+        for (uint32_t i = 0u; i < 4u; ++i) if (!s_eh_taken[i].exchange(true)) return &s_eh_places[i];
+    }
+    return agy::global_mem().alloc(n, 16u, agy::mem_tier::any);
+}
+void eh_free(void* p) noexcept {
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (p == &s_eh_places[i]) {
+            s_eh_taken[i] = false;
+            return;
+        }
+    }
+    agy::global_mem().free(p);
 }
 
 [[noreturn]] void agy_terminate_handler() {
@@ -115,16 +148,43 @@ extern "C" void* __cxa_get_globals_fast(void) {
     return eh_get_thread_globals();
 }
 
+// One pointer for each thread: libcxx.lib keeps its thread_local variables there.
+// @p end runs in the thread, after its function (of an app: after main).
+extern "C" void* agy_thread_data() {
+    const auto* sl = my_slot();
+    return sl ? sl->data : nullptr;
+}
+extern "C" int agy_thread_set_data(void* data, void (*end)(void*)) {
+    if (data) (void)eh_get_thread_globals(); // takes a place
+    auto* sl = my_slot();
+    if (!sl) return data ? -1 : 0;
+    sl->data = data;
+    sl->end  = end;
+    return 0;
+}
+static void end_thread_data() noexcept {
+    const auto* sl = my_slot();
+    if (sl && sl->data && sl->end) sl->end(sl->data);
+}
+
 extern "C" void* __cxa_allocate_exception(size_t thrown_size) {
-    void* p = agy::global_mem().alloc(sizeof(agy_cxa_header_t) + thrown_size, 16u, agy::mem_tier::any);
+    void* p = eh_alloc(sizeof(agy_cxa_header_t) + thrown_size);
     if (!p) agy_terminate_handler();
     std::memset(p, 0, sizeof(agy_cxa_header_t));
     return static_cast<uint8_t*>(p) + sizeof(agy_cxa_header_t);
 }
 
+// For std::rethrow_exception: one more header for the same exception, no longer than the first.
+extern "C" void* __cxa_allocate_dependent_exception() {
+    void* p = eh_alloc(sizeof(agy_cxa_header_t));
+    if (!p) agy_terminate_handler();
+    return std::memset(p, 0, sizeof(agy_cxa_header_t));
+}
+extern "C" void __cxa_free_dependent_exception(void* p) { eh_free(p); }
+
 extern "C" void __cxa_free_exception(void* obj) {
     if (!obj) return;
-    agy::global_mem().free(static_cast<uint8_t*>(obj) - sizeof(agy_cxa_header_t));
+    eh_free(static_cast<uint8_t*>(obj) - sizeof(agy_cxa_header_t));
 }
 
 #if defined(__riscv)
@@ -233,7 +293,13 @@ void __aeabi_memclr8(void*, size_t);
     X(_ZNSt9bad_allocD0Ev) X(_ZNSt9bad_allocD1Ev) X(_ZNSt9bad_allocD2Ev)       \
     X(_ZTISt8bad_cast) X(_ZTVSt8bad_cast) X(_ZNKSt8bad_cast4whatEv)            \
     X(_ZNSt8bad_castD0Ev) X(_ZNSt8bad_castD1Ev) X(_ZNSt8bad_castD2Ev)          \
-    X(_ZTISt10bad_typeid)
+    X(_ZTISt10bad_typeid)                                                      \
+    X(_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv) \
+    X(_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv) \
+    X(_ZNSt15__exception_ptr13exception_ptrC1EPv) \
+    X(_ZSt17current_exceptionv) \
+    X(_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE) \
+    X(__cxa_init_primary_exception)
 
 #define AGY_CXX_DECL(s) extern "C" const char agy_abi_##s __asm__(#s);
 AGY_CXX_ABI_SYMS(AGY_CXX_DECL)
@@ -435,6 +501,7 @@ static void* agy_thread_trampoline(void* raw) {
         tlb_activate(box->space);
     }
     void* res = box->fn(box->arg);
+    end_thread_data();
     if (box->space) {
         tlb_activate(tlb_global_space());
         tlb_uos_unbind_thread(self);
@@ -485,10 +552,14 @@ extern "C" int agy_cond_wait(void* cv, void* mtx) {
     return static_cast<int>(
         static_cast<os::rtos::condition_variable*>(cv)->wait(*static_cast<os::rtos::mutex*>(mtx)));
 }
+extern "C" uint64_t agy_time_us();
 extern "C" int agy_cond_timed_wait(void* cv, void* mtx, uint32_t ms) {
     if (!cv || !mtx) return -1;
-    return static_cast<int>(static_cast<os::rtos::condition_variable*>(cv)->timed_wait(
-        *static_cast<os::rtos::mutex*>(mtx), ms));
+    static_assert(os::rtos::clock_systick::frequency_hz == 1000u, "one tick is 1 ms");
+    return agy::wait_at_least_ms(ms, agy_time_us, [&](uint32_t ticks) {
+        return static_cast<int>(static_cast<os::rtos::condition_variable*>(cv)->timed_wait(
+            *static_cast<os::rtos::mutex*>(mtx), ticks));
+    });
 }
 extern "C" int agy_cond_signal(void* cv) {
     return cv ? static_cast<int>(static_cast<os::rtos::condition_variable*>(cv)->signal()) : -1;
@@ -700,6 +771,8 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_wait_sleep", agy_wait_sleep),
     AGY_EXP("agy_wake", agy_wake),
     AGY_EXP("agy_thread_self", agy_thread_self),
+    AGY_EXP("agy_thread_data", agy_thread_data),
+    AGY_EXP("agy_thread_set_data", agy_thread_set_data),
     AGY_EXP("agy_mutex_create_recursive", agy_mutex_create_recursive),
     AGY_EXP("agy_cond_timed_wait", agy_cond_timed_wait),
     AGY_EXP("agy_thread_yield",     agy_thread_yield),
@@ -764,6 +837,8 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_wait_sleep", agy_host_stub),
     AGY_EXP("agy_wake", agy_host_stub),
     AGY_EXP("agy_thread_self", agy_host_stub),
+    AGY_EXP("agy_thread_data", agy_host_stub),
+    AGY_EXP("agy_thread_set_data", agy_host_stub),
     AGY_EXP("agy_mutex_create_recursive", agy_host_stub),
     AGY_EXP("agy_cond_timed_wait", agy_host_stub),
     AGY_EXP("agy_thread_yield",     agy_host_stub),
@@ -783,6 +858,12 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("__cxa_current_exception_type", agy_host_stub),
     AGY_EXP("__cxa_call_unexpected",    agy_host_stub),
     AGY_EXP("__cxa_bad_cast",           agy_host_stub),
+    AGY_EXP("_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv", agy_host_stub),
+    AGY_EXP("_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv", agy_host_stub),
+    AGY_EXP("_ZNSt15__exception_ptr13exception_ptrC1EPv", agy_host_stub),
+    AGY_EXP("_ZSt17current_exceptionv", agy_host_stub),
+    AGY_EXP("_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE", agy_host_stub),
+    AGY_EXP("__cxa_init_primary_exception", agy_host_stub),
     AGY_EXP("__cxa_bad_typeid",         agy_host_stub),
     AGY_EXP("_ZSt9terminatev",          agy_host_stub),
     AGY_EXP("__cxa_get_globals",        agy_host_stub),
@@ -954,11 +1035,15 @@ int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexce
     const uint32_t exec_entry = (app.machine == reloc::kMachineArm) ? (raw_entry | 1u) : raw_entry;
     const int rc = reinterpret_cast<entry_fn_t>(static_cast<uintptr_t>(exec_entry))(argc, argv);
 
-    // 4. Wait for its detached threads, destroy static objects, run app's .fini_array, then shared libraries' .fini_array in reverse order.
+    // 4. End its thread_local objects, wait for its detached threads, destroy static objects, run app's .fini_array, then shared libraries' .fini_array in reverse order.
 #if defined(AGY_HW_BUILD)
+    end_thread_data();
     if (app.tlb_space) end_detached(static_cast<const tlb_space_t*>(app.tlb_space));
 #endif
     app_heap_run_atexit(app.tlb_space);
+#if defined(AGY_HW_BUILD)
+    (void)agy_thread_set_data(nullptr, nullptr); // This thread goes on without the app
+#endif
     run_array(app.hdr.fini_base, app.hdr.fini_count, true);
     for (uint32_t i = app.nlibs; i > 0u; --i) {
         if (app.libs[i - 1u]) {

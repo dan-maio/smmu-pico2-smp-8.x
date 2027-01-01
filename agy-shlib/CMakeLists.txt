@@ -43,12 +43,12 @@ else ()
   set (AGY_STORE_BYTES 3670016)  # 3.5 MB persistent XIP store!
 endif ()
 
-# The board test has all modules in its image; they need more than 512 KB, so in that
-# build (and only there) the store starts 512 KB later.
+# The board test has all modules in its image; they need more than 1 MB, so in that
+# build (and only there) the store starts 1 MB later.
 option (AGY_BOARD_TEST "Run the board test at start, then the shell" OFF)
 if (AGY_BOARD_TEST)
-  set (AGY_STORE_BASE 0x10100000)
-  math (EXPR AGY_STORE_BYTES "${AGY_STORE_BYTES} - 524288")
+  set (AGY_STORE_BASE 0x10180000)
+  math (EXPR AGY_STORE_BYTES "${AGY_STORE_BYTES} - 1048576")
 endif ()
 math (EXPR _store_end "${AGY_STORE_BASE} - 0x10000000 + ${AGY_STORE_BYTES}")
 if (NOT _store_end EQUAL AGY_FLASH_BYTES)
@@ -207,7 +207,8 @@ target_link_libraries (${FW_NAME} PRIVATE tlb-smmu::tlb-smmu agy-board m)
 # Link full libsupc++.a (newlib-nano's stub lacks unwind tables) for C++ exceptions & RTTI in ET_REL!
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   execute_process (
-    COMMAND "${CMAKE_CXX_COMPILER}" -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+    # The one with atomic instructions: both cores can hold the same exception (std::exception_ptr).
+    COMMAND "${CMAKE_CXX_COMPILER}" -march=rv32imac_zicsr_zifencei -mabi=ilp32
             -print-file-name=libsupc++.a
     OUTPUT_VARIABLE AGY_LIBSUPCXX OUTPUT_STRIP_TRAILING_WHITESPACE)
   target_link_libraries (${FW_NAME} PRIVATE "${AGY_LIBSUPCXX}")
@@ -311,6 +312,10 @@ add_custom_command (
   DEPENDS "${PROJECT_SOURCE_DIR}/libcxx/mk_libcxx.py"
           "${PROJECT_SOURCE_DIR}/libcxx/symbols.txt"
           "${PROJECT_SOURCE_DIR}/libcxx/glue.cpp"
+          "${PROJECT_SOURCE_DIR}/libcxx/tls.cpp"
+          "${PROJECT_SOURCE_DIR}/libcxx/stdcpp.cpp"
+          "${PROJECT_SOURCE_DIR}/stdcpp/stateos-stdc++/src/future.cc"
+          "${PROJECT_SOURCE_DIR}/stdcpp/stateos-stdc++/src/emutls.cc"
           ${CXX_HEADERS}
           "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
           "${PROJECT_SOURCE_DIR}/core/atomic_rt.hpp"
@@ -371,7 +376,8 @@ add_custom_target (agy-sd-modules ALL DEPENDS ${SD_MODULES})
 if (AGY_BOARD_TEST)
   set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
   set (BT_MODULES ${SD_MODULES})
-  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_static app_vram libwork app_work libwords app_cxx1 app_cxx2)
+  file (GLOB STDCPP_SUITES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/stdcpp/mtp-stdcpp/*.cpp")
+  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_static app_vram libwork app_work libwords app_cxx1 app_cxx2 app_stdcpp)
     if (_m MATCHES "^lib")
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
       set (_crt)
@@ -387,10 +393,10 @@ if (AGY_BOARD_TEST)
       OUTPUT "${_o}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/test-modules"
       COMMAND "${CMAKE_CXX_COMPILER}" ${_mflags} ${MOD_CXX_EH_FLAGS}
-              -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
+              "-I${BT_DIR}/modules" -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
       DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp"
-              "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" ${_crt}
+              "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" "${BT_DIR}/modules/mtp_board.hpp" ${STDCPP_SUITES} ${_crt}
               ${CXX_HEADERS}
               "${_mld}"
       VERBATIM)

@@ -66,6 +66,7 @@ typedef __gthread_mutex_t   __gthread_recursive_mutex_t;
 typedef struct { void* h; } __gthread_cond_t;
 typedef void*               __gthread_t;
 typedef int                 __gthread_once_t;
+typedef void*               __gthread_key_t;
 typedef struct { time_t tv_sec; long tv_nsec; } __gthread_time_t;
 
 #define __GTHREAD_MUTEX_INIT_FUNCTION           __gthread_mutex_init_function
@@ -103,6 +104,13 @@ static inline int __gthread_cond_timedwait(__gthread_cond_t* c, __gthread_mutex_
     const int64_t left = int64_t(t->tv_sec) * 1000000 + (t->tv_nsec + 999) / 1000 - int64_t(agy_time_us());
     if (left <= 0) return 1;
     return agy_cond_timed_wait(c->h, m->h, left < 3600000000ll ? uint32_t((left + 999) / 1000) : 3600000u);
+}
+
+// A value for each thread: in libcxx.lib (libcxx/tls.cpp).
+extern "C" {
+int   __gthread_key_create(__gthread_key_t* key, void (*end)(void*));
+void* __gthread_getspecific(__gthread_key_t key);
+int   __gthread_setspecific(__gthread_key_t key, const void* value);
 }
 
 /// true: this thread does the work, and then calls __agy_once_end.

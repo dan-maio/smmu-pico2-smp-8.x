@@ -38,8 +38,8 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Libâ†
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 485 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 41 / 0 (SRAM), 43 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 495 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 43 / 0 (SRAM), 45 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -49,7 +49,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 209,132 B text, 236 KB arena (59 frames); RISC-V 250,440 B, 208 KB (52).
+Sizes on 1 January 2027: Arm 210,248 B text, 232 KB arena (58 frames); RISC-V 251,772 B, 208 KB (52).
 
 ## The standard C++ library (`libcxx`)
 
@@ -69,7 +69,18 @@ Sizes on 1 January 2027: Arm 209,132 B text, 236 KB arena (59 frames); RISC-V 25
   `os::rtos::hrclock` on RISC-V: on core 1 it can go back by one tick.
 - `std::thread`, `std::mutex` ...: `libcxx/include/agy_gthr.h` (functions for the headers),
   `bits/c++config.h` (switches them on), `mutex` (own `call_once`), `glue.cpp` (the library's
-  part). `std::thread` has 8 KB of stack. `<future>` is not there yet.
+  part). `std::thread` has 8 KB of stack.
+- `std::future`, `std::async`, `thread_local`: `agy-shlib/stdcpp` is a full, unchanged copy of the
+  StateOS stdc++ package (from `micro-os-scaffold/templates/stdcpp`; never edit it here). Only
+  `future.cc` and `emutls.cc` are built (`libcxx/stdcpp.cpp`), on `libcxx/tls.cpp`. Its test suites
+  run unchanged in `app_stdcpp` (94 checks; `tests/modules/mtp_board.hpp` stands in for uTest++).
+- A kernel wait of n ticks lasts n-1 to n ms. `core/timed_wait.hpp` adds the missing tick, for the
+  firmware and for QEMU. QEMU's stand-ins must wait and count time as the chip does: a kinder one
+  hid this fault until the boards showed it.
+- Exceptions go between threads: on RISC-V the firmware must link the `rv32imac` `libsupc++.a`
+  (the `rv32imc` one counts without atomic instructions), and exceptions stay in the SRAM.
+- The loader's `sym_index` keeps two hashes, not the names: a large C++ app has 100 KB of names,
+  and did not link on a board without PSRAM.
 - `std::atomic::wait`, semaphore, latch, barrier, `jthread`: one waiting list in the firmware,
   `core/wait_list.cpp` (QEMU uses the same file). Own headers `bits/atomic_wait.h`,
   `bits/semaphore_base.h`, `latch`, `barrier`; `stop_token` changes the compiler's one:
@@ -94,8 +105,8 @@ section 12. A new test goes there too.
 
 ## Board test
 
-The test firmware is larger than 512 KB, so in that build the flash store
-starts at `0x10100000`.
+The test firmware is larger than 1 MB, so in that build the flash store
+starts at `0x10180000`.
 
 
 `-DAGY_BOARD_TEST=ON` puts the modules in the firmware. At boot it writes them to

@@ -1504,6 +1504,39 @@ void libcxx(const std::string& dir, uint16_t machine, const std::string& suf) {
           agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
 }
 
+// A large C++ app on a board without PSRAM: linked in the memory that the Pico 2 has.
+void large_app(const std::string& dir, uint16_t machine, const std::string& suf, uint32_t arena_kb) {
+    std::printf("[Test 12 - %s] app_stdcpp in %u KB\n", suf.c_str(), arena_kb);
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, arena_kb * 1024u, 64u, nullptr, 0u);
+    firmware      fw{{}, machine == kMachineArm ? 1u : 0u};
+    std::ifstream in(dir + "/firmware-" + suf + ".txt");
+    for (std::string s; in >> s;) fw.names.insert(s);
+    auto g = std::make_unique<regress::rig>();
+    for (const std::string& f : {"libcxx-" + suf + ".lib", "libwords-" + suf + ".lib", "app_stdcpp-" + suf + ".elf"}) {
+        CHECK(g->sd.add_disk_file(f, dir + "/" + f), f.c_str());
+    }
+    g->store.init(g->nor.ops(), 1024u * 1024u, 1u);
+    loader_config c{};
+    c.machine              = machine;
+    c.share_va_base        = 0x6F001000u;
+    c.share_va_end         = 0x6FF00000u;
+    c.asid_veneer_va       = 0x6F000000u;
+    c.unresolved_trap_addr = 0x10001234u | fw.thumb;
+    c.veneer_sram_buf      = g->veneers;
+    c.veneer_run_base      = 0x20008000u;
+    c.app_globals_run_base = 0x20010000u;
+    c.flash                = &g->store;
+    c.catalog              = g->sd.ops();
+    c.runtime              = runtime_resolver{fw_find, &fw};
+    c.tlb                  = g->tlb.hooks();
+    CHECK(g->eng.init(c), "loader");
+    app_instance* a = nullptr;
+    const auto   st = g->eng.load_app(("app_stdcpp-" + suf + ".elf").c_str(), a);
+    CHECK(st == status::ok, (std::string("a large C++ app: ") + status_name(st) + " " + g->eng.last_symbol()).c_str());
+    if (a) g->eng.unload_app(a);
+}
+
 } // namespace cxx
 
 int main(int argc, char** argv) {
@@ -1528,6 +1561,8 @@ int main(int argc, char** argv) {
     cxx::atomics();
     cxx::libcxx(mod_dir, agy::reloc::kMachineArm, "arm");
     cxx::libcxx(mod_dir, agy::reloc::kMachineRiscv, "riscv");
+    cxx::large_app(mod_dir, agy::reloc::kMachineArm, "arm", 232u);
+    cxx::large_app(mod_dir, agy::reloc::kMachineRiscv, "riscv", 208u);
 
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);

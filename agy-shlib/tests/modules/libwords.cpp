@@ -23,6 +23,14 @@ int hit32() { return ++s_hits32; }
 
 void done(std::counting_semaphore<8>& s) { s.release(); }
 void wait_for(std::atomic<int>& a, int old) { a.wait(old); }
+std::future<std::string> later(std::string w) {
+    return std::async(std::launch::async, [w] {
+        if (w.empty()) throw std::invalid_argument("empty word");
+        return w + "!";
+    });
+}
+static thread_local int t_own = 100;
+int& per_thread() { return t_own; }
 static std::atomic<int> s_passed{0};
 void pass(int n) {
     s_passed.store(n);

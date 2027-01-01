@@ -1,2 +1,32 @@
+// In front of the compiler's own file. The state of a std::future comes from new, so
+// it can be in the PSRAM: its flag becomes a counter of the firmware.
+#ifndef AGY_FUTURE
+#define AGY_FUTURE
 #pragma GCC system_header
-#error "agy: libcxx.lib has no std::future, std::promise and std::async; use std::thread"
+#if __cplusplus < 201103L
+#include_next <future>
+#else
+// What the file includes comes first, so that only the file itself is changed.
+#include <mutex>
+#include <condition_variable>
+#include <system_error>
+#include <atomic>
+#include <memory>
+#include <functional>
+#include <thread>
+#include <bits/allocated_ptr.h>
+#include <bits/atomic_futex.h>
+#include <bits/uses_allocator.h>
+#include <ext/aligned_buffer.h>
+
+namespace std {
+struct __agy_flag {
+    int  _M_n;
+    bool test_and_set() noexcept { return agy_count_add(&_M_n, 1) != 0; }
+};
+}
+#define atomic_flag __agy_flag
+#include_next <future>
+#undef atomic_flag
+#endif
+#endif

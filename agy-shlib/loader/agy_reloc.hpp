@@ -244,8 +244,7 @@ public:
     sym_index(const sym_index&) = delete;
     sym_index& operator=(const sym_index&) = delete;
 
-    /// @p name_bytes: for all names with their ends; 0 = 48 for each place.
-    bool   init(uint32_t capacity_pow2, uint32_t name_bytes = 0u) noexcept;
+    bool   init(uint32_t capacity_pow2) noexcept;
     void   destroy() noexcept;
 
     status insert(std::string_view name, uint32_t addr, bind_t bind,
@@ -258,20 +257,19 @@ public:
     uint32_t weak_overrides() const noexcept { return weak_overrides_; }
 
 private:
+    /// Without the name: with lambdas one can have 300 letters, and a large app has
+    /// 100 KB of them. Two different hashes and the length are enough to know it.
     struct slot_t {
         uint32_t hash;
         uint32_t addr;
-        uint32_t name_off;
+        uint32_t hash2;
         uint16_t name_len;
         uint8_t  bind;
         uint8_t  used;
     };
 
     slot_t*  slots_{nullptr};
-    char*    names_{nullptr};
     uint32_t cap_{0};
-    uint32_t name_cap_{0};
-    uint32_t name_used_{0};
     uint32_t count_{0};
     mutable uint32_t lookups_{0};
     mutable uint32_t probes_{0};

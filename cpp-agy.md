@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 485 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 41 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 43 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 41 passed, 0 failed; after a restart 42 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 40 passed, 0 failed; after a restart 41 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 495 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 43 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 45 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 43 passed, 0 failed; after a restart 44 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 42 passed, 0 failed; after a restart 43 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -224,8 +224,8 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 
 | | Arm | RISC-V |
 |---|---:|---:|
-| Code in the Flash, one time | 48 KB | 72 KB |
-| Variables, for each app | 124 bytes | 132 bytes |
+| Code in the Flash, one time | 51 KB | 76 KB |
+| Variables, for each app | 136 bytes | 144 bytes |
 
 **What works** (the tests use each of these): `vector`, `string`, `map`, `set`, `list`, `unordered_map`, `function`, `unique_ptr`, `shared_ptr`, `sort`, `to_string` (also of a `float` or `double`), `stoi`, `stod`, `stof`, the clocks of `<chrono>`, `std::any`, `std::pmr`, `new` of types with a large alignment (`alignas(32)`, `alignas(256)`), the standard error classes such as `std::out_of_range`, and the usual functions of `<cmath>`, `<cstring>` and `<cstdlib>`. `deque`, `queue`, `variant`, `optional`, `<random>` and simple coroutines also find all they need; no test runs them yet.
 
@@ -233,8 +233,6 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 
 | Not there | Why | Use instead |
 |---|---|---|
-| `std::async`, `std::future`, `std::promise` | Their part of the library is missing; `#include <future>` stops with an error that says so | `std::thread` and a `std::condition_variable` |
-| `thread_local` | The firmware keeps no such memory for each thread | A local variable, or one object for each thread |
 | `std::cout`, `<iostream>`, `<fstream>`, `<sstream>`, `<filesystem>`, `std::regex`, `std::format` | Very large | `printf`, `snprintf` |
 | The date and the time of day | The board does not know them: `steady_clock` and `system_clock` both count from its start | `steady_clock` for measuring |
 | C++17 (`-std=gnu++17`) with `std::string` | There, more of `std::string` must come from the library | `-std=gnu++20`, as the tests |
@@ -265,6 +263,7 @@ int sum_of_two() {
 
 What is different from a PC:
 
+- **A wait with a time limit never ends too early:** `wait_for(lock, 2ms)` takes 2 to 3 ms, because the kernel counts in steps of 1 ms. Only `agy::rtos::sleep_ms(n)` can be up to 1 ms shorter than `n`; `std::this_thread::sleep_for` is not.
 - **A `std::thread` has 8 KB of stack,** and C++ has no way to ask for another size. If you need one, use `agy::rtos::Thread`.
 - **If there is no memory for a thread or a mutex, you get a `std::system_error`:** from the constructor of `std::thread`, and from `lock()` of a mutex.
 - **The app ends only when its detached threads have ended.** They use its code and its data. A detached thread that never ends keeps the app there for ever.
@@ -296,6 +295,40 @@ int sum_from_other_thread() {
 ```
 
 A thread that waits really sleeps: it takes no time from the others. The app can wait for a library, and a library for the app, because all modules use one list of waiting threads in the firmware. Semaphores, latches, barriers and stop tokens may also be in the PSRAM.
+
+**`std::async` and `std::future`** give work to another thread and bring back its result. An exception comes back too: `get()` throws it in the thread that asks.
+
+```cpp
+#include <future>
+#include <stdexcept>
+
+int half(int n) {
+    if (n % 2) throw std::invalid_argument("odd");
+    return n / 2;
+}
+
+int two_at_once() {
+    std::future<int> a = std::async(std::launch::async, half, 40); // starts a thread
+    std::future<int> b = std::async(std::launch::async, half, 7);
+    int sum = a.get(); // waits for it: 20
+    try {
+        sum += b.get();
+    } catch (const std::invalid_argument&) {
+        sum += 1;
+    }
+    return sum; // 21
+}
+```
+
+`std::promise`, `std::packaged_task`, `std::shared_future`, `std::exception_ptr`, `set_value_at_thread_exit` and `std::notify_all_at_thread_exit` work too. A library may start the work and give the `std::future` to the app. Each `std::async` with `std::launch::async` makes a new thread with 8 KB of stack; for many small pieces of work, keep a few threads.
+
+**`thread_local`** gives each thread its own variable, in an app and in a library. It is made when the thread first uses it, and destroyed when the thread ends; those of the main thread when `main` ends. This is also so in an `agy::rtos::Thread`.
+
+- Each use is a function call, so copy the value to a local variable in a fast loop.
+- Do not share one between two modules with `extern thread_local`. Let the library give a reference to it from a function, as `words::per_thread()` in `libwords` does.
+- At most 24 threads in the whole system can use `thread_local` or throw exceptions at the same time. One more gets a `std::system_error`.
+
+These parts come from the StateOS stdc++ package for µOS++ III, which is complete in `agy-shlib/stdcpp`; its `README.md` says which files are used.
 
 **`std::shared_ptr` and threads.** Two threads may copy, drop and lock (`weak_ptr::lock`) pointers to the same object at the same moment, on both cores. The object is destroyed once, when the last one is gone. The compiler's own version cannot do this, because the compiler believes that there is only one thread; the folder `agy-shlib/libcxx/include` changes that, and the firmware does the counting, also when the object is in the PSRAM. Three rules stay, as on a PC:
 
@@ -363,7 +396,7 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | App variables / RTTI imported by a library: 512 KB for all together, app built with `-fdata-sections` + `agy_app_rel.ld` | Each imported object gets its own per-ASID `tlb-smmu` pages (no GOT) | Yes: the number of pages is a constant |
 | Destructor in the `.cpp` | How C++ compilers work | No |
 | Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Yes: add a name to `symbols.txt` |
-| No `iostream`, `thread_local`, `std::async` | Size; not written yet | Use `printf`, `std::thread` and `std::condition_variable` |
+| No `iostream`, `std::regex`, `std::format` | Size | Use `printf` |
 | No date | The board has no such clock | Yes, if something tells it the time |
 | `std::atomic`: slow in a library, not in the PSRAM, 8 bytes not in interrupts | How the chip works | No |
 | Stack size | Little SRAM | Yes, but it costs SRAM |
@@ -409,7 +442,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **41 and 43 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **43 and 45 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -438,7 +471,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`, the Lib→App variable/RTTI checks, and the four checks of the C++ library: **Arm 41 passed on a first start, 42 after a restart; RISC-V 40, then 41**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
+With `app_work`, the Lib→App variable/RTTI checks, and the six checks of the C++ library: **Arm 43 passed on a first start, 44 after a restart; RISC-V 42, then 43**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -481,11 +514,11 @@ Each one is linked once into the Flash, for all apps.
 | `libdsp` | example | Virtual base classes for filters, a pipeline | A virtual base class, and one function (`app_bias`) | `app_alpha`, `app_beta`, `app_gamma` |
 | `libbroker` | example | A job queue from templates, with a mutex and a condition variable; its own exception classes | One function that checks each job, and may throw | `app_mt_cpp`, `app_mt_cpp2`, `libcompute` |
 | `libcompute` | example | Tasks and statistics from templates | Nothing; it uses `libbroker` | `app_mt_cpp`, `app_mt_cpp2` |
-| `libcxx` | made by the build | The standard C++ library (section 5.5) | Nothing | `app_cxx1`, `app_cxx2`, `libwords` |
+| `libcxx` | made by the build | The standard C++ library (section 5.5) | Nothing | `app_cxx1`, `app_cxx2`, `app_stdcpp`, `libwords` |
 | `libvar` | test | Functions that read and change a variable | The variable `app_var` | The four `app_var...` apps |
 | `librtti` | test | A class made from a class of the app | The base class `AppBase` and its type information | `app_rtti` |
 | `libwork` | test | The base class `Job`, an exception, a counter | One function (`app_limit`) | `app_work` |
-| `libwords` | test | A map of words, two atomic counters | Nothing; it uses `libcxx` | `app_cxx1`, `app_cxx2` |
+| `libwords` | test | A map of words, two atomic counters | Nothing; it uses `libcxx` | `app_cxx1`, `app_cxx2`, `app_stdcpp` |
 
 ## 12.2 The Apps
 
@@ -508,6 +541,7 @@ Each app returns 0 if all is well.
 | `app_work` | `libwork` | The example of this guide: virtual call, exception, own counter, two threads, 1 MB | by hand | yes | yes |
 | `app_cxx1` | `libwords`, `libcxx` | 60 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `std::shared_ptr` between threads, `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, semaphores, `std::latch`, `std::barrier`, `std::jthread`, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
 | `app_cxx2` | `libwords`, `libcxx` | The same checks with other data: it would see the data of `app_cxx1` if the two were mixed | yes | yes | yes |
+| `app_stdcpp` | `libwords`, `libcxx` | The 72 checks of the stdc++ package, unchanged, and 22 more: `std::async`, exceptions between threads, waits with a time limit, `thread_local` in apps and libraries, and the end of a thread | yes | yes | yes |
 
 On the PC, the real Arm and RISC-V files are linked and checked, but their code does not run; `app_alpha`, `app_beta` and the two `app_mt_cpp` are also built for the PC itself and run there. `app_work` runs there by hand, as section 6 shows. QEMU runs the Arm code on one core. Only a board runs both kinds on two cores.
 
@@ -515,7 +549,7 @@ On the PC, the real Arm and RISC-V files are linked and checked, but their code 
 
 | Check | What it brings |
 |---|---|
-| `app_alpha` + `app_beta`, `app_mt_cpp` + `app_mt_cpp2`, `app_cxx1` + `app_cxx2` | Two apps use one copy of a library at the same time, and each gets its own functions and data |
+| `app_alpha` + `app_beta`, `app_mt_cpp` + `app_mt_cpp2`, `app_cxx1` + `app_cxx2`, `app_stdcpp` + `app_cxx1` | Two apps use one copy of a library at the same time, and each gets its own functions and data |
 | `app_var` + `app_var2`, `app_var` + `app_var_big` | The same for variables, also when they have different sizes |
 | `app_var`, `app_alpha`, `app_cxx1`, each twice | The same app runs twice at once |
 | `app_alpha` alone, twice, alone | Nothing is linked again |

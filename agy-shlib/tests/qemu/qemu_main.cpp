@@ -18,6 +18,7 @@
 #include "../../core/rt_memory.hpp"
 #include "../../core/atomic_rt.hpp"
 #include "../../core/wait_list.hpp"
+#include "../../core/timed_wait.hpp"
 #include "../../core/flash_store.hpp"
 #include "../../core/mem_mgr.hpp"
 #include "../../core/sd_fat_cache.hpp"
@@ -149,6 +150,8 @@ struct q_thread {
     void*        ret;
     tlb_space_t* space;
     uint32_t     eh_globals[4];
+    void*        data;
+    void (*end)(void*);
     volatile uint8_t  state;
     volatile uint32_t wake_tick;
     void*        wait_obj;
@@ -179,12 +182,19 @@ void wake_waiters(void* obj, bool all) noexcept {
     irq_restore(pm);
 }
 
+// As on the board: one pointer for each thread, and what to do at its end.
+void end_thread_data() noexcept {
+    const q_thread& t = s_thr[s_cur_thr];
+    if (t.data && t.end) t.end(t.data);
+}
+
 void thread_trampoline(uint32_t idx) noexcept {
     q_thread& t = s_thr[idx];
     if (t.space) {
         tlb_activate(t.space);
     }
     t.ret = t.entry ? t.entry(t.arg) : nullptr;
+    end_thread_data();
 
     const uint32_t pm = irq_save();
     t.state = THR_DONE;
@@ -420,6 +430,13 @@ void* __cxa_allocate_exception(size_t thrown_size) {
     return static_cast<uint8_t*>(p) + sizeof(agy_cxa_header_t);
 }
 
+void* __cxa_allocate_dependent_exception(void) {
+    void* p = agy::global_mem().alloc(sizeof(agy_cxa_header_t), 16u, agy::mem_tier::any);
+    if (!p) qemu_terminate();
+    return std::memset(p, 0, sizeof(agy_cxa_header_t));
+}
+void __cxa_free_dependent_exception(void* p) { agy::global_mem().free(p); }
+
 void __cxa_free_exception(void* obj) {
     if (!obj) return;
     agy::global_mem().free(static_cast<uint8_t*>(obj) - sizeof(agy_cxa_header_t));
@@ -505,25 +522,31 @@ int agy_cond_wait(void* cv, void* mtx) {
     wait_here();
     return agy_mutex_lock(mtx);
 }
-int agy_cond_timed_wait(void* cv, void* mtx, uint32_t ms) {
+/// As in the kernel: the present tick counts as a whole one.
+static int cond_wait_ticks(void* cv, void* mtx, uint32_t ticks) {
     auto* m = static_cast<q_mutex*>(mtx);
     if (!cv || !m) return -1;
     q_thread& me = s_thr[s_cur_thr];
     uint32_t pm = irq_save();
     m->owner = -1;
     me.wait_obj  = cv;
-    me.wake_tick = (s_ticks_ms + ms + 1u) | 1u; // 0 is "no time"
+    me.wake_tick = s_ticks_ms + ticks;
+    if (me.wake_tick == 0u) me.wake_tick = 1u; // 0 is "no time"
     me.state     = THR_BLOCKED;
     irq_restore(pm);
     wake_waiters(m, false);
     wait_here();
     pm = irq_save();
-    const int rc = me.wait_obj == cv ? 1 : 0;
+    const int rc = me.wait_obj == cv ? ETIMEDOUT : 0;
     me.wait_obj  = nullptr;
     me.wake_tick = 0u;
     irq_restore(pm);
     (void)agy_mutex_lock(mtx);
     return rc;
+}
+uint64_t agy_time_us(void);
+int agy_cond_timed_wait(void* cv, void* mtx, uint32_t ms) {
+    return agy::wait_at_least_ms(ms, agy_time_us, [&](uint32_t t) { return cond_wait_ticks(cv, mtx, t); });
 }
 int agy_cond_signal(void* cv)    { wake_waiters(cv, false); return 0; }
 int agy_cond_broadcast(void* cv) { wake_waiters(cv, true);  return 0; }
@@ -585,6 +608,13 @@ int agy_thread_detach(void* handle) {
     static_cast<q_thread*>(handle)->detached = true;
     return 0;
 }
+void* agy_thread_data(void) { return s_cur_thr >= 0 ? s_thr[s_cur_thr].data : nullptr; }
+int agy_thread_set_data(void* data, void (*end)(void*)) {
+    if (s_cur_thr < 0) return -1;
+    s_thr[s_cur_thr].data = data;
+    s_thr[s_cur_thr].end  = end;
+    return 0;
+}
 void* agy_thread_self(void) { return s_cur_thr >= 0 ? &s_thr[s_cur_thr] : nullptr; }
 
 void* agy_thread_create(const char*, void* (*fn)(void*), void* arg, uint32_t stack_bytes) {
@@ -634,7 +664,16 @@ void     agy_sleep_ms(uint32_t ms)     {
     }
 }
 uint32_t agy_ticks_ms(void)            { return s_ticks_ms; }
-uint64_t agy_time_us(void)             { return uint64_t(s_ticks_ms) * 1000u; }
+uint64_t agy_time_us(void) {
+    const uint32_t pm = irq_save();
+    uint32_t       ms = s_ticks_ms, left = reg32(kSystCvr); // 24999 down to 0, in 1 ms
+    if (reg32(0xE000ED04u) & (1u << 26)) { // a tick that is not counted yet
+        ++ms;
+        left = reg32(kSystCvr);
+    }
+    irq_restore(pm);
+    return uint64_t(ms) * 1000u + (left ? (25000u - left) / 25u : 0u);
+}
 uint32_t agy_core_id(void)             { return 0u; }
 
 // ---- Exported C/C++ runtime wrappers ---------------------------------------
@@ -728,6 +767,12 @@ void (*__terminate_handler)() = qemu_terminate;
     X(_ZTISt8bad_cast) X(_ZTVSt8bad_cast) X(_ZNKSt8bad_cast4whatEv)            \
     X(_ZNSt8bad_castD0Ev) X(_ZNSt8bad_castD1Ev) X(_ZNSt8bad_castD2Ev)          \
     X(_ZTISt10bad_typeid) X(_ZTIv)                                             \
+    X(_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv) \
+    X(_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv) \
+    X(_ZNSt15__exception_ptr13exception_ptrC1EPv) \
+    X(_ZSt17current_exceptionv) \
+    X(_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE) \
+    X(__cxa_init_primary_exception) \
     X(_ZTIa) X(_ZTIb) X(_ZTIc) X(_ZTIh) X(_ZTIs) X(_ZTIt) X(_ZTIi)             \
     X(_ZTIj) X(_ZTIl) X(_ZTIm) X(_ZTIx) X(_ZTIy) X(_ZTIf) X(_ZTId)             \
     X(_ZTIPKc) X(_ZTIPc) X(_ZTIPKv) X(_ZTIPv)                                  \
@@ -773,6 +818,7 @@ static const exp_ent kQemuExports[] = {
     QE("agy_sem_post", agy_sem_post), QE("agy_sem_wait", agy_sem_wait),
     QE("agy_sem_try_wait", agy_sem_try_wait),
     QE("agy_mutex_create_recursive", agy_mutex_create_recursive), QE("agy_cond_timed_wait", agy_cond_timed_wait),
+    QE("agy_thread_data", agy_thread_data), QE("agy_thread_set_data", agy_thread_set_data),
     QE("agy_wait_begin", agy_wait_begin), QE("agy_wait_cancel", agy_wait_cancel),
     QE("agy_wait_sleep", agy_wait_sleep), QE("agy_wake", agy_wake),
     QE("agy_thread_detach", agy_thread_detach), QE("agy_thread_self", agy_thread_self),
@@ -827,8 +873,10 @@ int exec_loaded_app(const agy::reloc::app_instance& app, int argc, char** argv) 
     using entry_fn_t = int (*)(int, char**);
     const uint32_t ep = (app.hdr.code_run + app.hdr.entry_off) | 1u;
     const int rc = reinterpret_cast<entry_fn_t>(ep)(argc, argv);
+    end_thread_data();
     if (app.tlb_space) end_detached(static_cast<const tlb_space_t*>(app.tlb_space));
     agy::app_heap_run_atexit(app.tlb_space);
+    (void)agy_thread_set_data(nullptr, nullptr);
 
     run_arr(app.hdr.fini_base, app.hdr.fini_count, true);
     for (uint32_t i = app.nlibs; i > 0u; --i)
@@ -1228,6 +1276,8 @@ void* qemu_test_thread(void*) {
     const auto mem0 = agy::global_mem().stats();
     QCHECK(agy::shell_exec_line(sh, "run app_cxx1") == 0, "app_cxx1: vector, string, map, atomic, threads, libwords");
     QCHECK(agy::shell_exec_line(sh, "run app_cxx2") == 0, "app_cxx2: the same library");
+    QCHECK(agy::shell_exec_line(sh, "run app_stdcpp") == 0, "app_stdcpp: future, async, thread_local");
+    QCHECK(agy::shell_exec_line(sh, "demo app_stdcpp app_cxx1") == 0, "app_stdcpp and app_cxx1 together");
     QCHECK(agy::shell_exec_line(sh, "demo app_cxx1 app_cxx2") == 0, "app_cxx1 and app_cxx2 together");
     QCHECK(agy::shell_exec_line(sh, "demo app_cxx1 app_cxx1") == 0, "app_cxx1 twice together");
     QCHECK(s_loader.stats().shlib_links == cxx0.shlib_links + 2u, "libcxx and libwords linked once");

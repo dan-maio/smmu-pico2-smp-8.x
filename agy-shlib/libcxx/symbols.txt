@@ -217,3 +217,27 @@ _ZNKSt10error_code23default_error_conditionEv
 _ZSt18uncaught_exceptionv
 _ZSt19uncaught_exceptionsv
 _ZTIN10__cxxabiv115__forced_unwindE
+
+# --- std::future, std::promise, std::async (stdcpp.cpp), and work at the end of a thread (tls.cpp)
+_ZSt20__throw_future_errori
+_ZSt15future_categoryv
+_ZTISt12future_error
+_ZTVSt12future_error
+_ZNSt12future_errorD0Ev
+_ZNSt12future_errorD1Ev
+_ZNSt12future_errorD2Ev
+_ZNKSt12future_error4whatEv
+_ZTINSt13__future_base12_Result_baseE
+_ZTVNSt13__future_base12_Result_baseE
+_ZNSt13__future_base12_Result_baseC2Ev
+_ZNSt13__future_base12_Result_baseD0Ev
+_ZNSt13__future_base12_Result_baseD1Ev
+_ZNSt13__future_base12_Result_baseD2Ev
+_ZNSt13__future_base13_State_baseV211_Make_ready6_M_setEv
+# An exception that is copied into a future
+_ZNSt11logic_errorC?ERKS_
+_ZNSt13runtime_errorC?ERKS_
+_ZSt25notify_all_at_thread_exitRSt18condition_variableSt11unique_lockISt5mutexE
+# --- thread_local
+__emutls_get_address
+__cxa_thread_atexit

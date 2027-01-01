@@ -196,13 +196,14 @@ def main():
                     where.setdefault(s, (li, mem))
 
     with tempfile.TemporaryDirectory() as tmp:
-        glue = os.path.join(tmp, "glue.o")
-        run(a.cxx, *a.flags, "-isystem", os.path.join(HERE, "include"),
-            "-fno-builtin", "-ffunction-sections", "-c", os.path.join(HERE, "glue.cpp"), "-o", glue)
-        have, need = set(), []
-        for line in run(tool("nm"), glue).splitlines():
-            f = line.split()
-            (need.append if f[-2] == "U" else have.add)(f[-1])
+        own, have, need = [], set(), []
+        for name in ("glue", "tls", "stdcpp"):
+            own.append(os.path.join(tmp, name + ".o"))
+            run(a.cxx, *a.flags, "-isystem", os.path.join(HERE, "include"), "-fno-builtin",
+                "-ffunction-sections", "-fdata-sections", "-c", os.path.join(HERE, name + ".cpp"), "-o", own[-1])
+            for line in run(tool("nm"), own[-1]).splitlines():
+                f = line.split()
+                (need.append if f[-2] == "U" else have.add)(f[-1])
 
         roots = []
         for line in open(os.path.join(HERE, "symbols.txt"), encoding="utf-8"):
@@ -258,7 +259,7 @@ def main():
         keep = [f"-Wl,-u,{r}" for r in roots]
         link = [a.cxx, *arch, "-nostdlib", "-r", "-Wl,--force-group-allocation", "-Wl,--gc-sections",
                 f"-Wl,-e,{roots[0]}", *keep, "-T", os.path.join(HERE, "..", "ld", "agy_et_rel.ld"),
-                glue, *objs, "-o", full]
+                *own, *objs, "-o", full]
         # First link: which sections does the library need? The others lose their unwind entries.
         mapfile = os.path.join(tmp, "first.map")
         run(*link, f"-Wl,-Map,{mapfile}")
@@ -267,7 +268,7 @@ def main():
                                          open(mapfile).read().split("Linker script and memory map")[1], re.M):
             if int(size, 16):
                 used.setdefault(obj, set()).add(sec)
-        for o in [glue, *objs]:
+        for o in [*own, *objs]:
             frames(o, used.get(o, set()))
             # Under this name the linker copies the table as it is.
             run(tool("objcopy"), "--rename-section", ".eh_frame=.agy_eh_frame", o)

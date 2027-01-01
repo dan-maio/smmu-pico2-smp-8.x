@@ -94,7 +94,7 @@ Both branches run the **exact same `agy-shlib/` architecture**, automatically ad
 |---|---|---|
 | **QSPI Flash / XIP Store** | 4 MB Flash → **3.5 MB** store (Pico 2) / 16 MB → **15.5 MB** (WeAct) | 16 MB Flash → **15.5 MB** persistent XIP store |
 | **Firmware Flash Size (measured)** | **183.9 KB** ARM / **222.2 KB** RISC-V | **185.2 KB** ARM / **224.0 KB** RISC-V |
-| **Tier 0 Dynamic SRAM Arena (measured)** | **236 KB** ARM (`59` elastic frames) / **208 KB** RISC-V (`52` frames) | **360 KB** ARM (`90` elastic frames) / **336 KB** RISC-V (`84` frames) — **+128 KB reclaimed!** |
+| **Tier 0 Dynamic SRAM Arena (measured)** | **232 KB** ARM (`58` elastic frames) / **208 KB** RISC-V (`52` frames) | **360 KB** ARM (`90` elastic frames) / **336 KB** RISC-V (`84` frames) — **+128 KB reclaimed!** |
 | **L2 Page Tables (2 KB each)** | 48 tables (**96 KB SRAM**) → **32 MB VRAM** | 256 tables (**512 KB PSRAM** @ `0x11000000`, 0 B SRAM!) → **256 MB VRAM** |
 | **Fixed Shared-Lib VA Window** | **4 MB** (`0x61B00000`–`0x61EFFFFF`) | **15 MB** (`0x6F000000`–`0x6FEFFFFF`) |
 | **Swap Bitmap (1 GB max)** | 32 KB in SRAM | 32 KB at top of PSRAM (`0x117F8000`, **0 B SRAM!**) |
@@ -256,10 +256,10 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 41 passed, 0 failed | 42 passed, 0 failed | 7,716 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 40 passed, 0 failed | 41 passed, 0 failed | 5,440 B |
-| Pico 2 (no PSRAM) | ARM | 41 passed, 0 failed | 42 passed, 0 failed | 7,468 B |
-| Pico 2 (no PSRAM) | RISC-V | 40 passed, 0 failed | 41 passed, 0 failed | 5,264 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 43 passed, 0 failed | 44 passed, 0 failed | 7,732 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 42 passed, 0 failed | 43 passed, 0 failed | 5,296 B |
+| Pico 2 (no PSRAM) | ARM | 43 passed, 0 failed | 44 passed, 0 failed | 7,484 B |
+| Pico 2 (no PSRAM) | RISC-V | 42 passed, 0 failed | 43 passed, 0 failed | 5,264 B |
 | WeAct RP2350B (no PSRAM, prior suite) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
 | WeAct RP2350B (no PSRAM, prior suite) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
@@ -272,7 +272,7 @@ On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory
 - **A library CAN use an app's variables and type information (RTTI)** (up to 32 in total, 16 per app, and 512 KB for all together), when the app is built with `-fdata-sections -T agy_app_rel.ld` (the default for all `.elf` apps). Each imported app variable or `_ZTI*` record gets its own per-ASID `tlb-smmu` pages, so concurrent apps stay isolated while sharing one copy of the library. Apps built without `-fdata-sections` are refused cleanly with `data_import` and the symbol's name. For hot values, a getter function is still faster than a ~2 µs virtual-memory trap.
 - **The loader looks at the first 64 `.lib` files of the ISA on the card.** Names may have up to 23 characters.
 - **A module can use only the functions that the firmware gives,** and those of other modules, among them `libcxx.lib`. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
-- **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map`, `std::thread`, `std::mutex`, `std::counting_semaphore` and many others, one copy for all apps. Not there: `<iostream>`, `<sstream>`, `std::format`, `std::async`, `thread_local`, and a date (the clocks count from the start of the board). The full list, with what to use instead: `cpp-agy.md`, section 5.5.
+- **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map`, `std::thread`, `std::mutex`, `std::async`, `thread_local` and many others, one copy for all apps. Not there: `<iostream>`, `<sstream>`, `std::format`, and a date (the clocks count from the start of the board). The full list, with what to use instead: `cpp-agy.md`, section 5.5.
 - **`std::atomic` works between threads on both cores,** in apps and libraries, with three limits: it is slow in a library (virtual memory), not safe in the PSRAM, and 8 bytes or more use a mutex, so never in an interrupt.
 - **A `std::shared_ptr` may be shared by threads on both cores,** if all modules that use it are built with `-isystem agy-shlib/libcxx/include`, as the projects do. The object itself still needs a lock if two threads change it.
 - **Stacks are small:** 8 KB for an app, 6 KB for a thread unless it asks for more. Big data goes in virtual memory (`agy_vmalloc`).

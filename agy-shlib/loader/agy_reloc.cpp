@@ -405,30 +405,33 @@ const char* status_name(status s) noexcept {
 // sym_index: O(1) FNV-1a open-addressed symbol table with ELF ODR precedence
 // ============================================================================
 
+/// Another kind of hash than FNV-1a (Murmur3's steps), so that the two do not fail together.
+static uint32_t second_hash(std::string_view s) noexcept {
+    uint32_t h = 0x9747B28Cu;
+    for (const char c : s) {
+        uint32_t k = static_cast<uint8_t>(c) * 0xCC9E2D51u;
+        k = (k << 15 | k >> 17) * 0x1B873593u;
+        h ^= k;
+        h = (h << 13 | h >> 19) * 5u + 0xE6546B64u;
+    }
+    return h;
+}
+
 sym_index::~sym_index() { destroy(); }
 
 void sym_index::destroy() noexcept {
     if (slots_) global_mem().free(slots_);
-    if (names_) global_mem().free(names_);
     slots_ = nullptr;
-    names_ = nullptr;
-    cap_ = name_cap_ = name_used_ = count_ = 0u;
+    cap_ = count_ = 0u;
 }
 
-bool sym_index::init(uint32_t capacity_pow2, uint32_t name_bytes) noexcept {
+bool sym_index::init(uint32_t capacity_pow2) noexcept {
     destroy();
     if (capacity_pow2 < 32u || (capacity_pow2 & (capacity_pow2 - 1u)) != 0u) return false;
-    const uint32_t ncap = name_bytes ? name_bytes : capacity_pow2 * 48u;
     slots_ = static_cast<slot_t*>(global_mem().alloc(capacity_pow2 * sizeof(slot_t), 8u, mem_tier::any));
-    names_ = static_cast<char*>(global_mem().alloc(ncap, 4u, mem_tier::any));
-    if (!slots_ || !names_) {
-        destroy();
-        return false;
-    }
+    if (!slots_) return false;
     std::memset(slots_, 0, capacity_pow2 * sizeof(slot_t));
     cap_       = capacity_pow2;
-    name_cap_  = ncap;
-    name_used_ = 0u;
     count_     = 0u;
     lookups_   = 0u;
     probes_    = 0u;
@@ -440,24 +443,19 @@ status sym_index::insert(std::string_view name, uint32_t addr, bind_t bind,
                          bool allow_override) noexcept {
     if (!slots_ || name.empty() || count_ * 4u >= cap_ * 3u) return status::out_of_memory;
     const uint32_t h    = fnv1a_32(name.data(), name.size());
+    const uint32_t h2   = second_hash(name);
     const uint32_t mask = cap_ - 1u;
     uint32_t       idx  = h & mask;
 
     for (uint32_t step = 0u; step < cap_; ++step) {
         slot_t& sl = slots_[idx];
         if (!sl.used) {
-            if (name_used_ + name.size() + 1u > name_cap_) return status::out_of_memory;
-            const uint32_t noff = name_used_;
-            std::memcpy(names_ + noff, name.data(), name.size());
-            names_[noff + name.size()] = '\0';
-            name_used_ += static_cast<uint32_t>(name.size() + 1u);
-            sl = slot_t{h, addr, noff, static_cast<uint16_t>(name.size()),
+            sl = slot_t{h, addr, h2, static_cast<uint16_t>(name.size()),
                         static_cast<uint8_t>(bind), 1u};
             ++count_;
             return status::ok;
         }
-        if (sl.hash == h && sl.name_len == name.size() &&
-            std::memcmp(names_ + sl.name_off, name.data(), name.size()) == 0) {
+        if (sl.hash == h && sl.hash2 == h2 && sl.name_len == name.size()) {
             const auto existing = static_cast<bind_t>(sl.bind);
             if (bind == bind_t::global && existing == bind_t::weak) {
                 // ELF ODR rule: strong STB_GLOBAL overrides STB_WEAK!
@@ -486,14 +484,14 @@ bool sym_index::find(std::string_view name, uint32_t& out_addr, bind_t* out_bind
     if (!slots_ || name.empty()) return false;
     ++lookups_;
     const uint32_t h    = fnv1a_32(name.data(), name.size());
+    const uint32_t h2   = second_hash(name);
     const uint32_t mask = cap_ - 1u;
     uint32_t       idx  = h & mask;
     for (uint32_t step = 0u; step < cap_; ++step) {
         ++probes_;
         const slot_t& sl = slots_[idx];
         if (!sl.used) return false;
-        if (sl.hash == h && sl.name_len == name.size() &&
-            std::memcmp(names_ + sl.name_off, name.data(), name.size()) == 0) {
+        if (sl.hash == h && sl.hash2 == h2 && sl.name_len == name.size()) {
             out_addr = sl.addr;
             if (out_bind) *out_bind = static_cast<bind_t>(sl.bind);
             return true;
@@ -909,7 +907,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     // Pre-populate temporary symbol index with attached deps first to tell what is external.
     // Count first: this module's names, and of the libraries only the names that
     // this module has too (by a filter on the hash; a few more may pass).
-    uint32_t idx_n = 0u, idx_bytes = 0u;
+    uint32_t idx_n = 0u;
     uint32_t filter[64]{};
     for (uint32_t si = 1u; si < nsyms; ++si) {
         uint8_t se[kSymSize];
@@ -921,7 +919,6 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
         const uint32_t h = fnv1a_32(nm.data(), nm.size());
         filter[(h >> 5) & 63u] |= 1u << (h & 31u);
         ++idx_n;
-        idx_bytes += static_cast<uint32_t>(nm.size()) + 1u;
     }
     auto each_lib_name = [&](auto&& fn) -> bool {
         for (uint32_t d = 0u; d < ndep; ++d) {
@@ -940,16 +937,13 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
         }
         return true;
     };
-    if (!each_lib_name([&](std::string_view sn, uint32_t) {
-            ++idx_n;
-            idx_bytes += static_cast<uint32_t>(sn.size()) + 1u;
-        })) {
+    if (!each_lib_name([&](std::string_view, uint32_t) { ++idx_n; })) {
         return status::flash_error;
     }
     uint32_t idx_cap = 128u;
     while (idx_cap * 3u <= (idx_n + 1u) * 4u) idx_cap <<= 1u;
     sym_index symidx;
-    if (!symidx.init(idx_cap, idx_bytes + 1u)) return status::out_of_memory;
+    if (!symidx.init(idx_cap)) return status::out_of_memory;
 
     // Insert all attached FK_SHLIB exports into sym_index in O(E).
     status idx_st = status::ok;

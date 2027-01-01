@@ -623,6 +623,8 @@ extern "C"
     tc.window_size = cfg->window_size ? cfg->window_size
                                       : (VRAM_WINDOW_MB * 1024u * 1024u);
     tc.mpu_region  = 0u;
+    tc.shared_base = 0x20000000u;
+    tc.shared_size = 0x82000u;
     tc.frames      = cfg->frames;
     tc.nframes     = cfg->nframes;
 

@@ -135,7 +135,7 @@ $(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf: $(OUT)/%
 	rm -f $@.full
 
 # ---- The standard C++ library, and two apps and a library that use it
-LIBCXX_SRC := ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../core/cpp_runtime.cpp $(ET_LD)
+LIBCXX_SRC := ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../core/cpp_runtime.cpp ../core/atomic_rt.hpp $(ET_LD)
 $(OUT)/libcxx-arm.lib: $(LIBCXX_SRC) | $(OUT)
 	python3 ../libcxx/mk_libcxx.py --cxx $(ARM_CXX) --isa arm --out $@ --exports $(OUT)/firmware-arm.txt -- $(filter -m%,$(ARM_ET_EH_FLAGS)) -Os -std=gnu++20 -fexceptions -frtti
 
@@ -166,8 +166,8 @@ $(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf: $(OUT)/%-riscv.elf: modules
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
 $(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
                         ../core/sd_fat_cache.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
-                        ../core/cpp_runtime.cpp | $(OUT)
-	$(HOST_CXX) $(HOST_FLAGS) $^ -o $@
+                        ../core/cpp_runtime.cpp ../core/atomic_rt.cpp | $(OUT)
+	$(HOST_CXX) $(HOST_FLAGS) -pthread $^ -o $@
 
 test: all
 	@echo "=== 1. Native Linux Reciprocal C++ Virtual Class Tests (1 libdsp.so, app_alpha & app_beta) ==="
@@ -206,7 +206,7 @@ QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
                $(REPO_ROOT)/tlb_smmu/src/backends/backend_tiered.c
 QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
 QEMU_CXX_SRCS := qemu/qemu_main.cpp \
-                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/sd_fat_cache.cpp \
+                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/sd_fat_cache.cpp \
                  ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \

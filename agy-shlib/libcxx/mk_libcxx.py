@@ -33,15 +33,15 @@ def run(*cmd):
     return r.stdout
 
 
-def firmware_exports(path, isa):
+def firmware_exports(paths, isa):
     """Names of the firmware's list, as the board build sees them."""
     known = {"AGY_HW_BUILD", "__arm__" if isa == "arm" else "__riscv"}
     names, stack = set(), []
-    for line in open(path, encoding="utf-8"):
+    for path, line in [(p, l) for p in paths for l in open(p, encoding="utf-8")]:
         s = line.strip()
-        m = re.match(r"#\s*if(?:def\s+|\s+defined\s*\(?\s*)(\w+)", s)
+        m = re.match(r"#\s*if(?:def\s+|\s+(!?)defined\s*\(?\s*)(\w+)", s)
         if m:
-            stack.append(m.group(1) in known)
+            stack.append((m.group(2) in known) != bool(m.group(1)))
         elif re.match(r"#\s*if", s):
             sys.exit(f"mk_libcxx: {path}: this #if is not understood: {s}")
         elif re.match(r"#\s*else", s):
@@ -53,7 +53,7 @@ def firmware_exports(path, isa):
             if not s.startswith("#define AGY_C") or "_SYMS" in s or "_ISA_" in s:
                 names |= {n for n in re.findall(r"\bX\((\w+)\)", s) if n != "X"}
     if "malloc" not in names or "__cxa_throw" not in names:
-        sys.exit(f"mk_libcxx: no firmware functions found in {path}")
+        sys.exit(f"mk_libcxx: no firmware functions found in {paths}")
     return names
 
 
@@ -173,7 +173,7 @@ def main():
     a = ap.parse_args()
     tool = lambda t: re.sub(r"g\+\+$", t, a.cxx)
     arch = [f for f in a.flags if f.startswith(("-m", "-mcpu"))]
-    fw = firmware_exports(os.path.join(HERE, "..", "core", "cpp_runtime.cpp"), a.isa)
+    fw = firmware_exports([os.path.join(HERE, "..", "core", f) for f in ("cpp_runtime.cpp", "atomic_rt.hpp")], a.isa)
 
     if a.exports:
         with open(a.exports, "w", encoding="utf-8") as f:

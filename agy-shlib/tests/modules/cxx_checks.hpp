@@ -6,6 +6,7 @@
 #include "../../examples/agy_rtos.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
@@ -33,6 +34,73 @@ static void* cxx_worker(void* p) {
         agy::rtos::yield();
     }
     return nullptr;
+}
+
+// QEMU: a STREX in virtual memory fails without a trap, for ever. Arm's rules
+// allow that; the RP2350 traps, and tlb_smmu then does the store.
+inline bool in_qemu() {
+#if defined(__arm__)
+    return *reinterpret_cast<volatile const uint32_t*>(0xE000ED00u) == 0x410FD213u; // CPUID; RP2350: 0x411FD210
+#else
+    return false;
+#endif
+}
+
+// std::atomic: two threads change the same variables, without a lock.
+struct Pair { int a, b, c; bool operator==(const Pair&) const = default; };
+struct Atomics {
+    std::atomic<int>           i{0};
+    std::atomic<unsigned>      bits{0};
+    std::atomic<short>         s{0};
+    std::atomic<unsigned char> c[4]{};      // neighbours in one word
+    std::atomic<long long>     l{0};
+    std::atomic<Pair>          p{Pair{0, 0, 0}};
+    std::atomic_flag           spin = ATOMIC_FLAG_INIT;
+    std::atomic<bool>          busy{false};
+    std::atomic<int>           stored{0};
+    std::atomic<int>           number{0};
+    int                        plain = 0, plain2 = 0;
+};
+constexpr int kAtomicRounds = 400;         // each bit of "bits" changes 25 times
+static void* atomic_worker(void* q) {
+    auto&     a  = *static_cast<Atomics*>(q);
+    const int me = a.number.fetch_add(1);
+    for (int k = 0; k < kAtomicRounds; ++k) {
+        ++a.i;
+        ++a.s;
+        ++a.c[me];
+        ++a.c[2];
+        a.l += 0x100000001ll;
+        a.bits.fetch_xor(1u << (k % 16 + 16 * me));
+        Pair old = a.p.load();
+        while (!a.p.compare_exchange_weak(old, Pair{old.a + 1, old.b + 2, old.c - 1})) {}
+        while (a.spin.test_and_set()) agy::rtos::yield();
+        ++a.plain;
+        a.spin.clear();
+        while (a.busy.exchange(true)) agy::rtos::yield();
+        ++a.plain2;
+        a.busy.store(false);
+        int want = a.stored.load();
+        while (!a.stored.compare_exchange_strong(want, want + 2)) {}
+        if (k % 8 == 0) {
+            (void)words::hit();
+            if (!in_qemu()) (void)words::hit32();
+        }
+    }
+    return nullptr;
+}
+inline bool atomic_checks(Atomics& a) {
+    constexpr int n = 2 * kAtomicRounds;
+    const long long h0 = words::hit();
+    const int       h1 = in_qemu() ? 0 : words::hit32();
+    {
+        agy::rtos::Thread x("a1", atomic_worker, &a), y("a2", atomic_worker, &a);
+    }
+    const Pair p = a.p.load();
+    return a.i == n && a.s == n && a.c[0] == (n / 2) % 256 && a.c[1] == (n / 2) % 256 && a.c[2] == n % 256 && a.c[3] == 0 &&
+           a.l == n * 0x100000001ll && a.bits == 0xFFFFFFFFu && p == Pair{n, 2 * n, -n} && a.plain == n && a.plain2 == n &&
+           a.stored == 2 * n && words::hit() == h0 + n / 8 + 1 && (in_qemu() || words::hit32() == h1 + n / 8 + 1) &&
+           a.i.is_lock_free() && !a.l.is_lock_free();
 }
 
 inline int cxx_checks(int seed, const char* name) {
@@ -100,5 +168,14 @@ inline int cxx_checks(int seed, const char* name) {
     // 7. Still only this app's words and errno, after the threads (and the other app)
     if (words::count(name) != seed || words::sorted().size() != 2 || errno != seed) return 14;
     words::clear();
+
+    // 8. std::atomic: global, on the stack and from new
+    static Atomics in_sram;
+    if (!atomic_checks(in_sram)) return 15;
+    Atomics on_stack;
+    if (!atomic_checks(on_stack)) return 16;
+    const auto from_new = std::make_unique<Atomics>();
+    const bool psram    = (reinterpret_cast<uintptr_t>(from_new.get()) >> 24) == 0x11u; // no std::atomic there
+    if (!psram && !atomic_checks(*from_new)) return 17;
     return 0;
 }

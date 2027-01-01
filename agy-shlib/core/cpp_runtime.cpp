@@ -1,5 +1,6 @@
 #include "cpp_runtime.hpp"
 #include "app_heap.hpp"
+#include "atomic_rt.hpp"
 #include "mem_mgr.hpp"
 #include "../loader/agy_reloc.hpp"
 
@@ -316,6 +317,7 @@ extern "C" int agy_rt_aeabi_atexit(void* obj, void (*fn)(void*), void*) {
 os::rtos::mutex              s_guard_mtx{"cxa-guard"};
 os::rtos::condition_variable s_guard_cv{"cxa-guard"};
 os::rtos::mutex              s_heap_mtx{"app-heap"};
+os::rtos::mutex              s_atomic_mtx{"atomic"};
 #endif
 
 extern "C" int agy_rt_guard_acquire(uint64_t* g) {
@@ -597,6 +599,10 @@ static const export_ent kRuntimeExports[] = {
     AGY_CXX_ABI_SYMS(AGY_CXX_EXP)
     AGY_LIBGCC_ISA_SYMS(AGY_CXX_EXP)
 #undef AGY_CXX_EXP
+    // std::atomic: what the compiler does not do inline
+#define AGY_ATOMIC_EXP(s) { #s, reinterpret_cast<uintptr_t>(&agy##s) },
+    AGY_ATOMIC_SYMS(AGY_ATOMIC_EXP)
+#undef AGY_ATOMIC_EXP
 #if defined(__arm__)
     AGY_EXP("__aeabi_memcpy",       __aeabi_memcpy),
     AGY_EXP("__aeabi_memcpy4",      __aeabi_memcpy4),
@@ -719,6 +725,7 @@ void run_array(uint32_t base, uint32_t count, bool reverse) noexcept {
 void init_cpp_runtime() noexcept {
 #if defined(AGY_HW_BUILD)
     app_heap_set_lock([]() { s_heap_mtx.lock(); }, []() { s_heap_mtx.unlock(); });
+    atomic_set_lock([]() { s_atomic_mtx.lock(); }, []() { s_atomic_mtx.unlock(); });
 #endif
 #if defined(AGY_HW_BUILD) && defined(__riscv)
     __register_frame_info(__eh_frame_start, s_fw_eh_ob);

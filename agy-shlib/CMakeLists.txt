@@ -147,6 +147,7 @@ add_executable (${FW_NAME}
   "${PROJECT_SOURCE_DIR}/core/agy_shell.cpp"
   "${PROJECT_SOURCE_DIR}/core/mem_mgr.cpp"
   "${PROJECT_SOURCE_DIR}/core/app_heap.cpp"
+  "${PROJECT_SOURCE_DIR}/core/atomic_rt.cpp"
   "${PROJECT_SOURCE_DIR}/core/sd_fat_cache.cpp"
   "${PROJECT_SOURCE_DIR}/core/flash_store.cpp"
   "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
@@ -299,6 +300,7 @@ add_custom_command (
           "${PROJECT_SOURCE_DIR}/libcxx/symbols.txt"
           "${PROJECT_SOURCE_DIR}/libcxx/glue.cpp"
           "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
+          "${PROJECT_SOURCE_DIR}/core/atomic_rt.hpp"
           "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
   COMMENT "Building the shared C++ library libcxx-${MOD_SUF}.lib"
   VERBATIM)

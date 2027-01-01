@@ -387,7 +387,7 @@ riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
           rc         = rv_mem_op_l (d.va, 4u, false, &v);
           if (rc == TLB_OK)
             {
-              tlb_excl_set_l (tlb_port_cpu_id (), d.va);
+              tlb_excl_set_l (tlb_port_cpu_id (), d.va, sp_val);
               rv_set_reg (x, d.rd, v);
             }
         }
@@ -396,7 +396,7 @@ riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
       if (win && (d.va & 3u) == 0u)
         {
           rc = TLB_OK;
-          if (tlb_excl_check_l (tlb_port_cpu_id (), d.va))
+          if (tlb_excl_check_l (tlb_port_cpu_id (), d.va, sp_val))
             {
               uint32_t v = rv_get_reg (x, sp_val, d.rs2);
               rc         = rv_mem_op_l (d.va, 4u, true, &v);

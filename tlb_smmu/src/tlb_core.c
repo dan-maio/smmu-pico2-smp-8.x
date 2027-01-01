@@ -1282,7 +1282,7 @@ tlb_space_lr (tlb_space_t* sp, unsigned cpu_tag, uint32_t va, uint32_t* val_out)
   tlb_prepare_l (sp, va);
   int rc = tlb_access_in_l (sp, va, 4u, false, val_out);
   if (rc == TLB_OK)
-    tlb_excl_set_l (cpu_tag, va);
+    tlb_excl_set_l (cpu_tag, va, 0u);
   tlb_port_unlock (s);
   return rc;
 }
@@ -1294,7 +1294,7 @@ tlb_space_sc (tlb_space_t* sp, unsigned cpu_tag, uint32_t va, uint32_t val,
   if (!G.ready || !status_out || (va & 3u) != 0u)
     return TLB_E_INVAL;
   uint32_t s = tlb_port_lock ();
-  if (!tlb_excl_check_l (cpu_tag, va))
+  if (!tlb_excl_check_l (cpu_tag, va, 0u))
     {
       *status_out = 1u; /* reservation lost -> retry */
       tlb_port_unlock (s);
@@ -1311,21 +1311,22 @@ tlb_space_sc (tlb_space_t* sp, unsigned cpu_tag, uint32_t va, uint32_t val,
  * ========================================================================= */
 
 void
-tlb_excl_set_l (unsigned cpu, uint32_t va)
+tlb_excl_set_l (unsigned cpu, uint32_t va, uint32_t sp)
 {
   if (cpu < TLB_MAX_CPUS)
     {
       G.excl[cpu].va    = va & ~7u;
+      G.excl[cpu].sp    = sp;
       G.excl[cpu].valid = 1u;
     }
 }
 
 bool
-tlb_excl_check_l (unsigned cpu, uint32_t va)
+tlb_excl_check_l (unsigned cpu, uint32_t va, uint32_t sp)
 {
   if (cpu >= TLB_MAX_CPUS)
     return false;
-  bool ok = G.excl[cpu].valid && G.excl[cpu].va == (va & ~7u);
+  bool ok = G.excl[cpu].valid && G.excl[cpu].va == (va & ~7u) && G.excl[cpu].sp == sp;
   G.excl[cpu].valid = 0u;
   return ok;
 }

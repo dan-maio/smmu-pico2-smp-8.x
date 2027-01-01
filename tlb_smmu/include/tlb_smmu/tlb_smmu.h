@@ -250,6 +250,8 @@ typedef struct tlb_config
   uint32_t             window_base;    /* e.g. 0x60000000 (32-byte aligned) */
   uint32_t             window_size;    /* up to 256 MB (power-of-page multiple) */
   uint32_t             mpu_region;     /* uses mpu_region and mpu_region + 1 */
+  uint32_t             shared_base;    /* Armv8-M: RAM of all cores, marked shareable in mpu_region + 2: */
+  uint32_t             shared_size;    /* else LDREX/STREX see only their own core. 0: none */
 
   void*                frames;         /* physical SRAM frame pool (4 KB aligned) */
   uint32_t             nframes;        /* number of 4 KB frames in pool */

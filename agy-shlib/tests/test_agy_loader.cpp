@@ -17,6 +17,7 @@
 
 #include "../core/agy_shell.hpp"
 #include "../core/app_heap.hpp"
+#include "../core/atomic_rt.hpp"
 #include "../core/cpp_runtime.hpp"
 #include "../core/flash_store.hpp"
 #include "../core/mem_mgr.hpp"
@@ -29,8 +30,10 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1224,6 +1227,61 @@ void heap() {
     CHECK(gm.stats().sram_used_bytes == 0u, "all comes back when it is unloaded");
 }
 
+template <class T>
+bool hammer(T (*add)(volatile void*, T, int), T (*sub)(volatile void*, T, int), T (*andf)(volatile void*, T, int),
+            T (*orf)(volatile void*, T, int), T (*xorf)(volatile void*, T, int), T (*xchg)(volatile void*, T, int),
+            bool (*cas)(volatile void*, void*, T, int, int)) {
+    struct { T left, sum, bits, sum2, right; } v{static_cast<T>(0x5A), 0, 0, 0, static_cast<T>(0xA5)};
+    T in = 0, out = 0; // xchg: what goes in must come out
+    std::mutex               m;
+    std::vector<std::thread> th;
+    T                        box = 0;
+    for (unsigned me = 0u; me < 4u; ++me) {
+        th.emplace_back([&, me]() {
+            T my_in = 0, my_out = 0;
+            for (unsigned k = 0u; k < 50000u; ++k) {
+                (void)add(&v.sum, 3, 0);
+                (void)sub(&v.sum, 1, 0);
+                (void)orf(&v.bits, static_cast<T>(1u << me), 0);
+                (void)xorf(&v.bits, static_cast<T>(16u << me), 0);
+                (void)andf(&v.bits, static_cast<T>(~(1u << me)), 0);
+                T old = 0;
+                while (!cas(&v.sum2, &old, static_cast<T>(old + 5u), 0, 0)) {}
+                const auto x = static_cast<T>(k * 4u + me);
+                my_in  = static_cast<T>(my_in + x);
+                my_out = static_cast<T>(my_out + xchg(&box, x, 0));
+            }
+            std::lock_guard<std::mutex> l(m);
+            in  = static_cast<T>(in + my_in);
+            out = static_cast<T>(out + my_out);
+        });
+    }
+    for (auto& t : th) t.join();
+    return v.sum == static_cast<T>(400000u) && v.sum2 == static_cast<T>(1000000u) && v.bits == 0 &&
+           static_cast<T>(out + box) == in && v.left == static_cast<T>(0x5A) && v.right == static_cast<T>(0xA5);
+}
+
+void atomics() {
+    std::printf("[Test 11] std::atomic: four threads change the same variables\n");
+    static std::mutex m;
+    agy::atomic_set_lock([]() { m.lock(); }, []() { m.unlock(); });
+#define AGY_HAMMER(n, T) hammer<T>(agy__atomic_fetch_add_##n, agy__atomic_fetch_sub_##n, agy__atomic_fetch_and_##n, \
+        agy__atomic_fetch_or_##n, agy__atomic_fetch_xor_##n, agy__atomic_exchange_##n, agy__atomic_compare_exchange_##n)
+    CHECK(AGY_HAMMER(1, uint8_t), "8 bits");
+    CHECK(AGY_HAMMER(2, uint16_t), "16 bits");
+    CHECK(AGY_HAMMER(4, uint32_t), "32 bits");
+    CHECK(AGY_HAMMER(8, uint64_t), "64 bits");
+#undef AGY_HAMMER
+    uint64_t w = 1u, e = 2u;
+    CHECK(!agy__atomic_compare_exchange_8(&w, &e, 9u, 0, 0) && e == 1u && agy__atomic_load_8(&w, 0) == 1u, "a failed change gives the value");
+    struct big { uint32_t v[5]; } a{{1, 2, 3, 4, 5}}, b{{6, 7, 8, 9, 10}}, c{};
+    agy__atomic_exchange(sizeof(big), &a, &b, &c, 0);
+    CHECK(a.v[4] == 10u && c.v[4] == 5u && !agy__atomic_compare_exchange(sizeof(big), &a, &c, &b, 0, 0) && c.v[0] == 6u, "20 bytes");
+    bool flag = false;
+    CHECK(!agy__atomic_test_and_set(&flag, 0) && agy__atomic_test_and_set(&flag, 0), "flag");
+    agy::atomic_set_lock(nullptr, nullptr);
+}
+
 struct firmware { std::set<std::string> names; uint32_t thumb; };
 
 // The functions that the board's firmware has, from mk_libcxx.py --exports.
@@ -1329,6 +1387,7 @@ int main(int argc, char** argv) {
     test_interactive_shell(mod_dir);
     regress::run(mod_dir);
     cxx::heap();
+    cxx::atomics();
     cxx::libcxx(mod_dir, agy::reloc::kMachineArm, "arm");
     cxx::libcxx(mod_dir, agy::reloc::kMachineRiscv, "riscv");
 

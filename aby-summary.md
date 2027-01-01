@@ -164,7 +164,7 @@ What this single command builds and verifies:
 
 1. Compiles `libdsp.so`, `native_alpha`, and `native_beta` natively on Linux and runs them to confirm reciprocal C++ virtual dispatch (`[ALPHA] avg=7.50`, `[BETA] avg=-1.00`).
 2. Cross-compiles the **real** ARM Cortex-M33 and RISC-V Hazard3 `ET_REL` binaries (`libdsp-{arm,riscv}.lib` and `app_{alpha,beta,gamma}-{arm,riscv}.elf`) with `-fno-pic -r`.
-3. Runs `test_agy_loader` (**410 checks in `cortex-m33-pico2-smp-8.x`**, **409 in `mmu-pico2-smp-8.x`**), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`).
+3. Runs `test_agy_loader` (**417 checks in `cortex-m33-pico2-smp-8.x`**, **416 in `mmu-pico2-smp-8.x`**), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`).
 
 ## 5.2 Build the RP2350 Firmware & SD-Card Modules
 
@@ -256,21 +256,24 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 8,052 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,520 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,956 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,472 B |
 | Pico 2 (no PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
 | Pico 2 (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,456 B |
-| WeAct RP2350B (no PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
-| WeAct RP2350B (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,520 B |
+| WeAct RP2350B (no PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
+| WeAct RP2350B (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
 The main stack is 12,288 bytes.
+
+On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory). The Pico 2 ran before `std::atomic` was added, with one check less on ARM; it uses the same firmware code as the WeAct.
 
 ## 7.2 Limits
 
 - **A library cannot use a variable or the type information (RTTI) of an app.** A call from the library to the app goes through a small jump in SRAM; a variable has no such jump. The loader refuses the app with `data_import` and prints the symbol's name. Use a function of the app that returns the value, and define the key function of a shared base class in the library.
 - **The loader looks at the first 64 `.lib` files of the ISA on the card.** Names may have up to 23 characters.
 - **A module can use only the functions that the firmware gives,** and those of other modules, among them `libcxx.lib`. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
-- **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map` and many others, one copy for all apps. Not there: `<iostream>`, `std::thread`, `std::mutex`, `std::stod`.
+- **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map` and many others, one copy for all apps. Not there: `<iostream>`, `<sstream>`, `std::format`, `std::thread`, `std::mutex`, `thread_local`, `std::stod`, `to_string(double)`, the clocks of `<chrono>`, `std::any`. The full list, with what to use instead: `cpp-agy.md`, section 5.5.
+- **`std::atomic` works between threads on both cores,** in apps and libraries, with three limits: it is slow in a library (virtual memory), not safe in the PSRAM, and 8 bytes or more use a mutex, so never in an interrupt.
 - **A `std::shared_ptr` used by two threads needs a lock** (`agy::rtos::Mutex`): its counter is not atomic.
 - **Stacks are small:** 8 KB for an app, 6 KB for a thread unless it asks for more. Big data goes in virtual memory (`agy_vmalloc`).
 - **Two libraries that need each other** are not linked as one unit: one of them reaches the other through an SRAM veneer, so this works for functions, not for variables or type information.

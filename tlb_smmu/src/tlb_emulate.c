@@ -318,12 +318,12 @@ decode32 (emu_t* e, uint16_t hw1, uint16_t hw2)
           if (l)
             {
               set_reg (e, rt, mem (e, addr, 4u, false, 0u));
-              tlb_excl_set_l (cpu, addr);
+              tlb_excl_set_l (cpu, addr, e->sp_value);
             }
           else
             {
               unsigned rd = (hw2 >> 8) & 15u;
-              if (tlb_excl_check_l (cpu, addr))
+              if (tlb_excl_check_l (cpu, addr, e->sp_value))
                 {
                   (void)mem (e, addr, 4u, true, get_reg (e, rt));
                   set_reg (e, rd, 0u);
@@ -353,14 +353,14 @@ decode32 (emu_t* e, uint16_t hw1, uint16_t hw2)
         {
           set_reg (e, rt, mem (e, base, size, false, 0u));
           if (excl)
-            tlb_excl_set_l (cpu, base);
+            tlb_excl_set_l (cpu, base, e->sp_value);
         }
       else if (!excl)
         (void)mem (e, base, size, true, get_reg (e, rt));
       else
         {
           unsigned rd = hw2 & 15u;
-          if (tlb_excl_check_l (cpu, base))
+          if (tlb_excl_check_l (cpu, base, e->sp_value))
             {
               (void)mem (e, base, size, true, get_reg (e, rt));
               set_reg (e, rd, 0u);

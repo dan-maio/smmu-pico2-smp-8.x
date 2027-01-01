@@ -10,4 +10,6 @@ void add(const std::string& w);              // counts the word, for this app on
 int  count(const std::string& w);            // std::out_of_range if it is not there
 std::vector<std::string> sorted();           // all words, in order
 void clear();
+long long hit();                             // std::atomic in a library: how many calls so far
+int       hit32();
 }

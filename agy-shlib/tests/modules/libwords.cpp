@@ -1,4 +1,5 @@
 #include "words_iface.hpp"
+#include <atomic>
 
 namespace words {
 static std::map<std::string, int> s_words;   // every app gets its own
@@ -14,4 +15,9 @@ std::vector<std::string> sorted() {
     return v;
 }
 void clear() { s_words.clear(); }
+
+static std::atomic<long long> s_hits;        // in virtual memory, as all variables of a library
+static std::atomic<int>       s_hits32;
+long long hit() { return ++s_hits; }
+int hit32() { return ++s_hits32; }
 }

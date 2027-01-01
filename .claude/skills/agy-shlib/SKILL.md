@@ -26,6 +26,7 @@ relocatable files (`-fno-pic -r`), no GOT or PLT.
 | `agy-shlib/core/sd_fat_cache.*` | sector cache for the card |
 | `agy-shlib/core/cpp_runtime.*` | functions exported to modules, `runtime_abi_id()` |
 | `agy-shlib/core/app_heap.*` | a heap and an atexit list for each app |
+| `agy-shlib/core/atomic_rt.*` | `std::atomic` for modules: what the compiler does not do inline |
 | `agy-shlib/core/agy_shell.*` | shell on UART0 |
 | `agy-shlib/libcxx/` | the standard C++ library as `libcxx-<isa>.lib`: `symbols.txt` (what it gives), `mk_libcxx.py` |
 | `agy-shlib/loader/` | `agy_reloc.*` (linking, caches), `veneer_emit.hpp` |
@@ -37,7 +38,7 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, 32 MB
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 409 passed, 0 failed
+make -C agy-shlib/tests test        # PC tests: 416 passed, 0 failed
 make -C agy-shlib/tests qemu-test   # QEMU: 30 / 0 (SRAM), 32 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
@@ -48,7 +49,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 189,876 B text, 248 KB arena (62 frames); RISC-V 229,088 B, 220 KB (55).
+Sizes on 1 January 2027: Arm 191,036 B text, 248 KB arena (62 frames); RISC-V 232,568 B, 220 KB (55).
 
 ## The standard C++ library (`libcxx`)
 
@@ -59,9 +60,16 @@ Sizes on 1 January 2027: Arm 189,876 B text, 248 KB arena (62 frames); RISC-V 22
   old places), and the first exception ends in a trap (`mcause=5` in `strlen`, called
   by `get_cie_encoding`). `mk_libcxx.py` cleans the table itself and checks it; the PC
   test walks it. Do not use `--gc-sections` for other RISC-V modules with exceptions.
-- QEMU runs Arm only: after a change in `libcxx` or the loader, run RISC-V on a board.
+- QEMU runs Arm only, on one core: after a change in `libcxx`, the loader or the
+  atomics, run both ISAs on a board.
 - Never add `strtod`/`strtof` (memory pool shared by threads, never freed).
 - `std::shared_ptr` between threads needs an `agy::rtos::Mutex`: counter not atomic.
+- `std::atomic`: on Arm 1 to 4 bytes are inline `LDREX`/`STREX`, which see the other core
+  only because `tlb_mpu_install()` marks the SRAM shareable (`shared_base`); on RISC-V
+  every change is a call into `atomic_rt.cpp`; 8 bytes and more take a mutex on both.
+  `lr.w`/`sc.w` in virtual memory never succeed (the trap ends the reservation): use
+  `tlb_space_lr`/`tlb_space_sc`. QEMU has the same problem with `STREX`; the RP2350 has not.
+  PSRAM: not safe between the cores. All limits: `cpp-agy.md` 5.5 and 5.6.
 - Modules that use it: no `-ffreestanding`, but `-fno-builtin-printf -fexceptions -frtti`.
 - A function new in `AGY_EXP` must also go into the list in `tests/qemu/qemu_main.cpp`.
 
@@ -84,7 +92,9 @@ Run the first line, then the second, for each ISA. About half a minute each.
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
 | Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 27 / 0, then 28 / 0 | 27 / 0, then 28 / 0 |
-| WeAct | `weact` | `2e8a:000c` (the same probe) | 27 / 0, then 28 / 0 | 27 / 0, then 28 / 0 |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 | 27 / 0, then 28 / 0 |
+
+(Pico 2: before `std::atomic`; now expect 28 and 29 on Arm.)
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
 already holds the same modules in its flash gives the restart number on the first start too.)

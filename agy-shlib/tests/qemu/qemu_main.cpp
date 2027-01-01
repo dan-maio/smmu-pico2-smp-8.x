@@ -15,6 +15,7 @@
 
 #include "../../core/agy_shell.hpp"
 #include "../../core/app_heap.hpp"
+#include "../../core/atomic_rt.hpp"
 #include "../../core/flash_store.hpp"
 #include "../../core/mem_mgr.hpp"
 #include "../../core/sd_fat_cache.hpp"
@@ -682,6 +683,9 @@ static const exp_ent kQemuExports[] = {
     QE("__aeabi_memclr4", __aeabi_memclr4), QE("__aeabi_memclr8", __aeabi_memclr8),
 #define Q_EXP(s) { #s, reinterpret_cast<uintptr_t>(&q_abi_##s) },
     Q_ABI_SYMS(Q_EXP)
+#define Q_ATOMIC(s) { #s, reinterpret_cast<uintptr_t>(&agy##s) },
+    AGY_ATOMIC_SYMS(Q_ATOMIC)
+#undef Q_ATOMIC
 #undef Q_EXP
 };
 #undef QE
@@ -982,6 +986,8 @@ void* qemu_test_thread(void*) {
     mh.lock   = mem_lock;
     mh.unlock = mem_unlock;
     agy::app_heap_set_lock(mem_lock, mem_unlock);
+    static q_mutex s_atomic_mtx;
+    agy::atomic_set_lock([]() { (void)agy_mutex_lock(&s_atomic_mtx); }, []() { (void)agy_mutex_unlock(&s_atomic_mtx); });
     QCHECK(agy::global_mem().init(reinterpret_cast<void*>(alo), asz, 64u, psram_p, psram_sz, mh),
            "mem_mgr init");
 
@@ -1089,7 +1095,7 @@ void* qemu_test_thread(void*) {
     // The standard C++ library (libcxx), one copy for two apps and for libwords.
     const auto cxx0 = s_loader.stats();
     const auto mem0 = agy::global_mem().stats();
-    QCHECK(agy::shell_exec_line(sh, "run app_cxx1") == 0, "app_cxx1: vector, string, map, threads, libwords");
+    QCHECK(agy::shell_exec_line(sh, "run app_cxx1") == 0, "app_cxx1: vector, string, map, atomic, threads, libwords");
     QCHECK(agy::shell_exec_line(sh, "run app_cxx2") == 0, "app_cxx2: the same library");
     QCHECK(agy::shell_exec_line(sh, "demo app_cxx1 app_cxx2") == 0, "app_cxx1 and app_cxx2 together");
     QCHECK(s_loader.stats().shlib_links == cxx0.shlib_links + 2u, "libcxx and libwords linked once");

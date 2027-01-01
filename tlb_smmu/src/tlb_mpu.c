@@ -15,13 +15,14 @@
 #define MPU_RNR   0xE000ED98u
 #define MPU_RBAR  0xE000ED9Cu
 #define MPU_RLAR  0xE000EDA0u
+#define MPU_MAIR0 0xE000EDC0u
 
 int
 tlb_mpu_install (void)
 {
   const tlb_config_t* c       = &tlb_g.cfg;
   uint32_t            dregion = (REG32 (MPU_TYPE) >> 8) & 0xFFu;
-  if (!tlb_g.ready || c->mpu_region + 1u >= dregion)
+  if (!tlb_g.ready || c->mpu_region + (c->shared_size ? 2u : 1u) >= dregion)
     return TLB_E_INVAL;
 
   uint32_t base  = c->window_base & ~31u;
@@ -38,6 +39,16 @@ tlb_mpu_install (void)
       REG32 (MPU_RNR)  = r;
       REG32 (MPU_RBAR) = base | 1u;  /* XN = 1, AP = 00 */
       REG32 (MPU_RLAR) = limit | 1u; /* EN = 1 */
+    }
+
+  if (c->shared_size)
+    {
+      /* As in the default memory map, but shareable: an exclusive access then
+       * goes to the monitor that all cores share. */
+      REG32 (MPU_MAIR0) = (REG32 (MPU_MAIR0) & ~0xFF00u) | 0x4400u; /* 1: normal, not cached */
+      REG32 (MPU_RNR)   = c->mpu_region + 2u;
+      REG32 (MPU_RBAR)  = (c->shared_base & ~31u) | (3u << 3) | (1u << 1); /* shareable, AP = 01, XN = 0 */
+      REG32 (MPU_RLAR)  = ((c->shared_base + c->shared_size - 1u) & ~31u) | (1u << 1) | 1u;
     }
 
   ((volatile uint8_t*)SCB_SHPR1)[0] = 0u; /* MemManage priority 0 */

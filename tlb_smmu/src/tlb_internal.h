@@ -50,6 +50,7 @@ typedef struct tlb_set
 typedef struct tlb_excl
 {
   uint32_t va; /* 8-byte aligned reservation granule */
+  uint32_t sp; /* of the thread that made it: another thread may not use it */
   uint8_t  valid;
 } tlb_excl_t;
 
@@ -151,8 +152,8 @@ int  tlb_sync_range_l (tlb_space_t* sp, uint32_t va, uint32_t len);
 int  tlb_discard_range_l (tlb_space_t* sp, uint32_t va, uint32_t len);
 
 /* Exclusive monitor helpers (locked). */
-void tlb_excl_set_l (unsigned cpu, uint32_t va);
-bool tlb_excl_check_l (unsigned cpu, uint32_t va);
+void tlb_excl_set_l (unsigned cpu, uint32_t va, uint32_t sp);
+bool tlb_excl_check_l (unsigned cpu, uint32_t va, uint32_t sp);
 void tlb_excl_clear_l (unsigned cpu);
 void tlb_excl_invalidate_l (uint32_t va, unsigned size);
 

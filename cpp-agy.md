@@ -20,7 +20,9 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | PC (`g++`) | returns 0 |
 | QEMU, Arm, without PSRAM | 30 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 32 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, Arm and RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
+| RP2350-PiZero and WeAct, Arm | whole board test: 28 passed, 0 failed; after a restart 29 passed, 0 failed |
+| RP2350-PiZero and WeAct, RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
+| Pico 2, Arm and RISC-V | 27, then 28 passed, 0 failed, before `std::atomic` was added |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -165,6 +167,7 @@ The reasons are in section 5.
 - **The library may call functions of the app, but never use its variables.** Otherwise the loader refuses the app with `data_import` and prints the symbol's name.
 - **Classes used by both sides belong to the library.** Define their destructor in the library's `.cpp`, not in the header. Otherwise exceptions and `dynamic_cast` across the two files may not work.
 - **Use only functions that somebody gives:** the firmware (the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`), the C++ library `libcxx` (the list `agy-shlib/libcxx/symbols.txt`), or your own libraries. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
+- **Share a variable between threads with `std::atomic` or a mutex,** never with a plain variable or `volatile`. Section 5.6 has the limits.
 - **`std::vector`, `std::string`, `std::map` and many others work,** if the file `libcxx-arm.lib` or `libcxx-riscv.lib` is on the card. Build the module without `-ffreestanding`, as the tests do. Section 5.5 says what is there and what is not.
 - **Protect a `std::shared_ptr` that two threads use** with an `agy::rtos::Mutex`, also when they only copy it. Its counter is not safe between threads here.
 - **For threads and locks use `agy::rtos`,** not `std::thread` or `std::mutex`, which this compiler does not have.
@@ -225,24 +228,52 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 | Code in the Flash, one time | 37 KB | 57 KB |
 | Variables, for each app | 96 bytes | 100 bytes |
 
-**What works** (the tests use each of these): `vector`, `string`, `map`, `set`, `list`, `unordered_map`, `function`, `unique_ptr`, `shared_ptr`, `sort`, `to_string`, `stoi`, the standard error classes such as `std::out_of_range`, and the usual functions of `<cmath>`, `<cstring>` and `<cstdlib>`.
+**What works** (the tests use each of these): `vector`, `string`, `map`, `set`, `list`, `unordered_map`, `function`, `unique_ptr`, `shared_ptr`, `sort`, `to_string`, `stoi`, the standard error classes such as `std::out_of_range`, and the usual functions of `<cmath>`, `<cstring>` and `<cstdlib>`. `deque`, `queue`, `variant`, `optional`, `<random>` and simple coroutines also find all they need; no test runs them yet.
 
 **What does not:**
 
 | Not there | Why | Use instead |
 |---|---|---|
-| `std::thread`, `std::mutex` | The compiler has no threads for bare metal | `agy::rtos::Thread`, `agy::rtos::Mutex` |
-| `std::cout`, `<iostream>`, `<fstream>`, `std::regex` | Very large | `printf` |
+| `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, `std::latch`, `std::counting_semaphore` | The compiler has no threads for bare metal | `agy::rtos::Thread`, `Mutex`, `CondVar`, `Semaphore` |
+| `thread_local` | The firmware keeps no such memory for each thread | A local variable, or one object for each thread |
+| `std::cout`, `<iostream>`, `<fstream>`, `<sstream>`, `<filesystem>`, `std::regex`, `std::format` | Very large | `printf`, `snprintf` |
 | `std::stod`, `std::stof`, `strtod` | They keep memory that never comes back, and two threads could damage it | Your own small function |
+| `std::to_string` of a `float` or `double` | Needs `vsnprintf`, which the firmware does not give | `snprintf` |
+| The clocks of `<chrono>` (`steady_clock::now()`) | The firmware gives no clock to them | `agy_ticks_ms()` |
+| `std::any` | Parts of it are not in `libcxx` | `std::variant`, `std::optional` |
+| `std::pmr` without your own memory resource | The default resource is not in `libcxx` | The normal containers |
+| `new` of a type that needs more than 8 bytes of alignment (`alignas(16)`, `std::atomic` of a 16-byte `struct`) | An app's heap aligns to 8 bytes | A global variable, or the stack |
 | C++17 (`-std=gnu++17`) with `std::string` | There, more of `std::string` must come from the library | `-std=gnu++20`, as the tests |
+
+"Not there" means one of two things: the program does not compile, or the loader says `symbol_not_found` at the start.
 
 **If the loader says `symbol_not_found <name>`:** add that name to `agy-shlib/libcxx/symbols.txt`, build, and copy the new `libcxx` to the card. If the compiler's library has the function, this is all.
 
-> **Be careful with `std::shared_ptr` and threads.** It counts its users, and this compiler counts without protection, because it believes that there is only one thread. If two threads copy or drop the same `shared_ptr` at the same moment, the count can be wrong, and the object is freed too early or never. Put an `agy::rtos::Mutex` around it. `std::unique_ptr` has no counter and no such problem.
+> **Be careful with `std::shared_ptr` and threads.** It counts its users, and this compiler counts without protection, because it believes that there is only one thread. If two threads copy or drop the same `shared_ptr` at the same moment, the count can be wrong, and the object is freed too early or never. Put an `agy::rtos::Mutex` around it; `std::atomic` inside the object does not help. `std::unique_ptr` has no counter and no such problem.
 
 **Static objects** (`static std::map<...> words;`) work in apps and in libraries. Each app has its own, and their destructors run when the app ends, the last one first.
 
-## 5.6 Small Stacks
+## 5.6 `std::atomic`: Variables That Threads Share
+
+`std::atomic<int> n;` and `++n` from two threads lose nothing, in an app and in a library. The tests do this with two threads that change the same variables 400 times each, as a global variable, on the stack, from `new`, and in a library.
+
+**What works:** `bool`, `char`, `short`, `int`, pointers, `float`, `double`, `long long`, a small `struct`, `std::atomic_flag` and `std::atomic_ref`. No library is needed: the compiler or the firmware does it.
+
+| Size | How | Where you can use it |
+|---|---|---|
+| 1, 2 or 4 bytes | The processor's own instructions | Threads |
+| 8 bytes and more (`long long`, `double`, `struct`) | A mutex inside the firmware, for loads and stores too | Threads only, **never in an interrupt** |
+
+**The limits:**
+
+- **In a library it is slow.** The variables of a library are in virtual memory, and each access there is a trap of some microseconds. For a counter that changes all the time, let the app own it and give the library a pointer.
+- **Each app has its own copy** of a library's variables, also of the atomic ones. Two apps cannot talk through them.
+- **Not in the PSRAM** (only on a board that has one). `new` takes the SRAM first, and the PSRAM only when the SRAM is full. In the PSRAM, a change of 1, 2 or 4 bytes is not safe between the two cores: the chip has no such protection there. Make the variable global or `static`, or put it on the stack: those are always in the SRAM, or in virtual memory for a library.
+- **No `wait()` and `notify_one()`**, and no `std::latch`, `std::barrier`, `std::counting_semaphore`: the compiler has no threads. Use `agy::rtos::Semaphore` or `agy::rtos::CondVar`.
+- **Each operation is safe, a group of them is not.** If two variables must change together, use an `agy::rtos::Mutex`.
+- **A loop that waits for another thread must call `agy::rtos::yield()`.** Without it, it can keep the core from the thread it waits for.
+
+## 5.7 Small Stacks
 
 An app has 8 KB, a thread 6 KB unless it asks for more. Stacks must be in the real SRAM:
 
@@ -253,18 +284,28 @@ The SRAM has only 520 KB for everything, and large stacks for several apps and t
 
 **What to do:** put big data in `agy_vmalloc()`.
 
-## 5.7 Names and Number of Libraries
+## 5.8 Names and Number of Libraries
 
-The loader has tables of fixed size. A name has 24 places: 23 characters and an end mark. There is room for 64 libraries. Fixed tables use a known amount of memory; larger ones cost more.
+The loader has tables of fixed size. A name has 24 places: 23 characters and an end mark. Fixed tables use a known amount of memory; larger ones cost more.
 
-## 5.8 In Short
+| Table | Places |
+|---|---:|
+| Libraries on the card, for each ISA | 64 |
+| Apps at the same time | 8 |
+| Libraries for one app, with those that they need | 16 |
+| Functions of apps that libraries call, all together | 128 |
+| RISC-V: apps and libraries with exceptions, loaded at the same time | 32 |
+
+## 5.9 In Short
 
 | Limit | Real reason | Can it change? |
 |---|---|---|
 | Variables and type information of the app | One shared copy in the Flash | Only with another design |
 | Destructor in the `.cpp` | How C++ compilers work | No |
-| Only the functions that somebody gives | Modules stay small | Yes: add a name to `symbols.txt` |
-| No `iostream`, `std::thread` | Size; the compiler has no threads | Use `printf` and `agy::rtos` |
+| Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Yes: add a name to `symbols.txt` |
+| No `iostream`, `std::thread`, `thread_local` | Size; the compiler has no threads | Use `printf` and `agy::rtos` |
+| No clocks, `std::any`, `to_string(double)` | Not in `libcxx` or the firmware | Yes, with a small addition |
+| `std::atomic`: slow in a library, not in the PSRAM, 8 bytes not in interrupts | How the chip works | No |
 | `shared_ptr` needs a lock | The compiler's library counts for one thread only | Only with another compiler library |
 | Stack size | Little SRAM | Yes, but it costs SRAM |
 | Names, number of libraries | Fixed tables | Yes, easily |
@@ -311,7 +352,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work` and the C++ library: 30 and 32 passed, 0 failed. Each new check adds one. QEMU tests Arm only, so a fault that is only in RISC-V shows first on a board.
+With `app_work` and the C++ library: 30 and 32 passed, 0 failed. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -340,7 +381,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work` and the four checks of the C++ library: **27 passed on a first start, 28 after a restart**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives 28 at once.
+With `app_work` and the four checks of the C++ library: **Arm 28 passed on a first start, 29 after a restart; RISC-V 27, then 28**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -358,6 +399,7 @@ A test that never fails proves nothing. Break something on purpose: in `app_work
 | `called unbound external app symbol veneer` | The library called a function that neither the app nor the firmware has |
 | `This header is not available in freestanding mode` | The module is built with `-ffreestanding`: leave that flag out |
 | "no SRAM lost" fails | Something was not freed |
+| The app stops for ever at a `std::atomic` in a library, only in QEMU | QEMU cannot do 1, 2 and 4-byte changes in virtual memory; the chip can. See `in_qemu()` in `cxx_checks.hpp` |
 | It works on the PC but not in QEMU | Look first at the class rule and the function list in section 4 |
 
 # 11. Make It Harder

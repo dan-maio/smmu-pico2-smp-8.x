@@ -62,6 +62,45 @@ int on_card(const fat32_vol_t* vol, const agy_module& m) noexcept {
     return (rc == 0 && c.p == c.end) ? 1 : 2;
 }
 
+#if defined(__arm__)
+uint32_t load_ex(volatile uint32_t* p) { uint32_t v; __asm__ volatile("ldrex %0, [%1]" : "=r"(v) : "r"(p) : "memory"); return v; }
+bool store_ex(volatile uint32_t* p, uint32_t v) { uint32_t r; __asm__ volatile("strex %0, %2, [%1]" : "=&r"(r) : "r"(p), "r"(v) : "memory"); return r == 0u; }
+
+// (RISC-V: an app has no such instructions, the firmware does it for it.)
+// Two threads on one core, one variable in virtual memory: between the load and
+// the store of this thread the other one changes it, and reserves it again.
+bool reservation_of_thread() noexcept {
+    auto* p = static_cast<volatile uint32_t*>(tlb_vmalloc_global(64u));
+    if (!p) return false;
+    auto&          me  = os::rtos::this_thread::thread();
+    const uint32_t old = me.cpu_affinity();
+    me.cpu_affinity(1u);
+    os::rtos::this_thread::yield();
+    *p = 0u;
+    bool alone = false; // another thread in between cancels it: try again
+    for (int i = 0; i < 100 && !alone; ++i) alone = store_ex(p, load_ex(p) + 1u);
+    const uint32_t v = load_ex(p);
+    os::rtos::thread::attributes a;
+    a.th_cpu_affinity     = 1u;
+    a.th_stack_size_bytes = 2048u;
+    bool lost = false;
+    {
+        os::rtos::thread t{"excl", [](void* q) -> void* {
+            auto* w = static_cast<volatile uint32_t*>(q);
+            while (!store_ex(w, load_ex(w) + 1u)) {}
+            (void)load_ex(w);
+            return nullptr;
+        }, const_cast<uint32_t*>(p), a};
+        (void)t.join();
+        lost = store_ex(p, v + 1u);
+    }
+    const bool ok = alone && v == 1u && !lost && *p == 2u;
+    me.cpu_affinity(old);
+    tlb_vfree(const_cast<uint32_t*>(p));
+    return ok;
+}
+#endif
+
 } // namespace
 
 void board_test(shell_env& env, const void* fat_vol) noexcept {
@@ -135,9 +174,13 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
 
     check(run("app_work") == 0, "app_work: virtual calls, exception, threads, 1 MB");
 
+#if defined(__arm__)
+    check(reservation_of_thread(), "atomic in virtual memory: only the thread that reserved it");
+#endif
+
     // The standard C++ library (libcxx), one copy for two apps and for libwords.
     const auto cxx0 = env.loader->stats();
-    check(run("app_cxx1") == 0, "app_cxx1: vector, string, map, threads, libwords");
+    check(run("app_cxx1") == 0, "app_cxx1: vector, string, map, atomic, threads, libwords");
     check(run("app_cxx2") == 0, "app_cxx2: the same library");
     check(env.run_concurrent(env.ctx, app("app_cxx1", nm), app("app_cxx2", nm2)) == 0, "app_cxx1 and app_cxx2 together");
     check(env.loader->stats().shlib_links <= cxx0.shlib_links + 2u, "libcxx and libwords linked once");

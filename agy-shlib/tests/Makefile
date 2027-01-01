@@ -60,7 +60,7 @@ ET_MODS := \
     $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf
 
 TEST_MODS := $(foreach i,arm riscv,$(OUT)/libvar-$(i).lib $(OUT)/librtti-$(i).lib \
-             $(OUT)/app_var-$(i).elf $(OUT)/app_var2-$(i).elf $(OUT)/app_var_big-$(i).elf $(OUT)/app_rtti-$(i).elf)
+             $(OUT)/app_var-$(i).elf $(OUT)/app_var2-$(i).elf $(OUT)/app_var_big-$(i).elf $(OUT)/app_var_sec-$(i).elf $(OUT)/app_rtti-$(i).elf)
 CXX_MODS  := $(foreach i,arm riscv,$(OUT)/libcxx-$(i).lib $(OUT)/libwords-$(i).lib $(OUT)/app_cxx1-$(i).elf $(OUT)/app_cxx2-$(i).elf)
 
 NATIVE_BINS := \
@@ -145,7 +145,7 @@ $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/libwork-arm.lib: $(OUT)/%-ar
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf $(OUT)/app_var_big-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
+$(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
 	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
@@ -155,7 +155,7 @@ $(OUT)/libvar-riscv.lib $(OUT)/librtti-riscv.lib $(OUT)/libwork-riscv.lib: $(OUT
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf $(OUT)/app_rtti-riscv.elf $(OUT)/app_work-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
+$(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf $(OUT)/app_var_sec-riscv.elf $(OUT)/app_rtti-riscv.elf $(OUT)/app_work-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
 	$(RV_CXX) $(RV_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
@@ -238,7 +238,7 @@ QEMU_CXX_SRCS := qemu/qemu_main.cpp \
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
                  $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf \
                  $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf \
-                 $(OUT)/app_var_big-arm.elf $(OUT)/app_rtti-arm.elf \
+                 $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf \
                  $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf \
                  $(OUT)/libcxx-arm.lib $(OUT)/libwords-arm.lib $(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf
 QEMU_LDFLAGS  := -nostartfiles --specs=nano.specs -u _printf_float -Wl,--gc-sections -Wl,--no-warn-rwx-segments \

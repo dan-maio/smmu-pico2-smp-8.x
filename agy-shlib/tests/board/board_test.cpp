@@ -16,12 +16,15 @@
 #include <cstring>
 
 extern "C" {
+uint64_t agy_time_us();
 volatile uint32_t agy_bt_pass = 0u;
 volatile uint32_t agy_bt_fail = 0u;
 volatile uint32_t agy_bt_done = 0u;
 volatile uint32_t agy_bt_stack_left = 0u; // of the main thread, the least seen
 char agy_bt_current[64] = "";             // the last check that ended
 char agy_bt_first_fail[64] = "";
+volatile int agy_bt_rc = 0;               // what the last app returned
+volatile int agy_bt_fail_rc = 0;          // the same, at the first failure
 struct agy_module { const char* name; const uint8_t* begin; const uint8_t* end; };
 extern const agy_module agy_modules[];
 extern const uint32_t agy_module_count;
@@ -35,7 +38,10 @@ void check(bool ok, const char* what) noexcept {
     if (ok) {
         agy_bt_pass = agy_bt_pass + 1u;
     } else {
-        if (!agy_bt_first_fail[0]) std::snprintf(agy_bt_first_fail, sizeof(agy_bt_first_fail), "%s", what);
+        if (!agy_bt_first_fail[0]) {
+            agy_bt_fail_rc = agy_bt_rc;
+            std::snprintf(agy_bt_first_fail, sizeof(agy_bt_first_fail), "%s", what);
+        }
         agy_bt_fail = agy_bt_fail + 1u;
     }
     std::printf("[test] %s %s\n", ok ? "PASS" : "FAIL", what);
@@ -60,6 +66,26 @@ int on_card(const fat32_vol_t* vol, const agy_module& m) noexcept {
     }, &c, &got);
     if (rc < 0) return 0;
     return (rc == 0 && c.p == c.end) ? 1 : 2;
+}
+
+// The clock of the apps, read all the time on one core while core 0 counts ticks.
+bool clock_never_back(uint32_t core) noexcept {
+    os::rtos::thread::attributes a;
+    a.th_cpu_affinity     = 1u << core;
+    a.th_stack_size_bytes = 2048u;
+    bool             ok = false;
+    os::rtos::thread t{"clock", [](void* q) -> void* {
+        const uint64_t t0 = agy_time_us();
+        for (uint64_t last = t0; last < t0 + 1000000u;) {
+            const uint64_t now = agy_time_us();
+            if (now < last) return nullptr;
+            last = now;
+        }
+        *static_cast<bool*>(q) = true;
+        return nullptr;
+    }, &ok, a};
+    (void)t.join();
+    return ok;
 }
 
 #if defined(__arm__)
@@ -109,7 +135,8 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     char        nm[40], nm2[40];
     auto        app = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.elf", base, suf); return out; };
     auto        lib = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.lib", base, suf); return out; };
-    auto        run = [&](const char* base) { return env.run_app(env.ctx, app(base, nm), 0, nullptr); };
+    auto        run = [&](const char* base) { return agy_bt_rc = env.run_app(env.ctx, app(base, nm), 0, nullptr); };
+    auto        run2 = [&](const char* a, const char* b) { return agy_bt_rc = env.run_concurrent(env.ctx, app(a, nm), app(b, nm2)); };
     auto&       stk = os::rtos::this_thread::thread().stack();
 
     std::printf("\n=== Agy-ShLib board test (%s) ===\n", suf);
@@ -129,6 +156,9 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     }
     check(seeded, "modules on the card");
 
+    check(clock_never_back(0u), "clock never goes back, core 0");
+    check(clock_never_back(1u), "clock never goes back, core 1");
+
     const auto s0 = env.loader->stats();
     const auto m0 = global_mem().stats();
     // As the guide says (readme-agy-shared.md, 7.3): alpha, beta, gamma, alpha again.
@@ -143,8 +173,8 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run("app_mt_cpp") == 0, "app_mt_cpp: two libraries, exceptions, threads");
     check(run("app_mt_cpp2") == 0, "app_mt_cpp2");
 
-    check(env.run_concurrent(env.ctx, app("app_alpha", nm), app("app_beta", nm2)) == 0, "app_alpha and app_beta together");
-    check(env.run_concurrent(env.ctx, app("app_mt_cpp", nm), app("app_mt_cpp2", nm2)) == 0, "app_mt_cpp and app_mt_cpp2 together");
+    check(run2("app_alpha", "app_beta") == 0, "app_alpha and app_beta together");
+    check(run2("app_mt_cpp", "app_mt_cpp2") == 0, "app_mt_cpp and app_mt_cpp2 together");
 
     // Fault 3: another libbroker on the card: libcompute must be linked again too.
     const auto* br = module(lib("libbroker", nm));
@@ -168,10 +198,18 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     // Lib -> App mutable variables & App RTTI via per-ASID tlb-smmu data pages!
     check(run("app_var") == 0, "variable of the app: read and written by single-copy lib");
     check(run("app_var2") == 0, "second app using the same libvar");
-    check(env.run_concurrent(env.ctx, app("app_var", nm), app("app_var2", nm2)) == 0,
+    check(run2("app_var", "app_var2") == 0,
           "app_var and app_var2 together (per-ASID variable isolation)");
-    check(run("app_var_big") != 0 && std::strcmp(env.loader->last_symbol(), "app_var") == 0,
-          "oversized (> 4 KB) app variable: refused");
+    check(run("app_var_big") == 0, "variable of the app with 3 pages");
+    check(run2("app_var", "app_var_big") == 0, "app_var and app_var_big together");
+    check(run("app_var_sec") != 0 && std::strcmp(env.loader->last_symbol(), "app_var") == 0,
+          "variable of the app inside a section with others: refused");
+    // The same app twice: two copies, each with its own variables; both stay for the next time.
+    check(run2("app_var", "app_var") == 0, "app_var twice together");
+    check(run2("app_alpha", "app_alpha") == 0, "app_alpha twice together");
+    const auto tw = env.loader->stats();
+    check(run("app_alpha") == 0 && run2("app_alpha", "app_alpha") == 0 &&
+          run("app_alpha") == 0 && env.loader->stats().app_links == tw.app_links, "app_alpha alone, twice, alone: nothing linked");
     check(run("app_rtti") == 0, "type information of the app: dynamic_cast and catch both ways");
     // Fault 6.
     check(run("app_static") == 0, "static objects inside one another, and in three threads");
@@ -187,7 +225,8 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     const auto cxx0 = env.loader->stats();
     check(run("app_cxx1") == 0, "app_cxx1: vector, string, map, atomic, threads, libwords");
     check(run("app_cxx2") == 0, "app_cxx2: the same library");
-    check(env.run_concurrent(env.ctx, app("app_cxx1", nm), app("app_cxx2", nm2)) == 0, "app_cxx1 and app_cxx2 together");
+    check(run2("app_cxx1", "app_cxx2") == 0, "app_cxx1 and app_cxx2 together");
+    check(run2("app_cxx1", "app_cxx1") == 0, "app_cxx1 twice together");
     check(env.loader->stats().shlib_links <= cxx0.shlib_links + 2u, "libcxx and libwords linked once");
 
     // Fault 1.
@@ -196,7 +235,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
 
     // The test's own modules leave the card; the examples stay.
-    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_rtti", "app_static", "app_vram", "app_work", "app_cxx1", "app_cxx2"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_static", "app_vram", "app_work", "app_cxx1", "app_cxx2"}) (void)fat32_remove_file(vol, app(b, nm));
     for (const char* b : {"libvar", "librtti", "libwork", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
     std::printf("=== Agy-ShLib board test: %lu passed, %lu failed, %lu bytes of main stack never used ===\n",
                 static_cast<unsigned long>(agy_bt_pass), static_cast<unsigned long>(agy_bt_fail),

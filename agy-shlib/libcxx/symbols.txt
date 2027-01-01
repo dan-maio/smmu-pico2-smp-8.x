@@ -85,8 +85,10 @@ _ZSt11_Hash_bytesPKvjj
 _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcjPKcjj
 
 # --- C functions: text, numbers, sort
-# Not strtod, strtof: they keep a pool of memory that an app would never give
-# back, and that two threads of an app could damage.
+# strtod, strtof: our own ones, in glue.cpp.
+strtod
+strtof
+atof
 memchr
 strchr
 strrchr
@@ -106,6 +108,19 @@ qsort
 bsearch
 __errno
 abort
+
+# --- Time (glue.cpp), and memory from a place that the app chooses (std::pmr)
+_ZNSt6chrono3_V212steady_clock3nowEv
+_ZNSt6chrono3_V212system_clock3nowEv
+_ZNSt3pmr19new_delete_resourceEv
+_ZNSt3pmr20get_default_resourceEv
+_ZNSt3pmr20set_default_resourceEPNS_15memory_resourceE
+_ZNSt3pmr20null_memory_resourceEv
+_ZNSt3pmr15memory_resourceD?Ev
+_ZTINSt3pmr15memory_resourceE
+_ZTVNSt3pmr15memory_resourceE
+_Z*St3pmr25monotonic_buffer_resource*
+_Z*St3pmr28unsynchronized_pool_resource*
 
 # --- Mathematics
 tanf

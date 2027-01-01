@@ -2,6 +2,8 @@
 #include "mem_mgr.hpp"
 #include "../loader/agy_reloc.hpp"
 
+#include <cstddef>
+
 namespace agy {
 
 namespace {
@@ -21,8 +23,11 @@ struct block {
 };
 struct links { uint32_t next, prev; }; ///< In a free block, after its header
 
-constexpr uint32_t kFirst = (sizeof(chunk) + 7u) & ~7u;
+// What malloc and new promise: 8 bytes on Arm, 16 on RISC-V. Each block's size is
+// a multiple of it, and the first one starts so that its memory is aligned.
+constexpr uint32_t kAlign = alignof(std::max_align_t);
 constexpr uint32_t kHead  = sizeof(block);
+constexpr uint32_t kFirst = ((sizeof(chunk) + kHead + kAlign - 1u) & ~(kAlign - 1u)) - kHead;
 constexpr uint32_t kMin   = kHead + sizeof(links);
 constexpr uint32_t kGrow  = 8192u;
 
@@ -61,8 +66,9 @@ void list_remove(chunk* c, uint32_t at) noexcept {
 }
 
 chunk* make_chunk(void* mem, uint32_t bytes) noexcept {
-    bytes &= ~7u;
     if (!mem || bytes < kFirst + kMin) return nullptr;
+    bytes = kFirst + ((bytes - kFirst) & ~(kAlign - 1u));
+    if (bytes < kFirst + kMin) return nullptr;
     auto* c = static_cast<chunk*>(mem);
     *c = chunk{nullptr, bytes, 0u, 0u, 0u};
     *blk(c, kFirst) = block{bytes - kFirst, 0u};
@@ -98,7 +104,7 @@ void* take(heap& h, chunk* c, uint32_t need) noexcept {
 
 void* alloc_l(heap& h, size_t n) noexcept {
     if (n > 0x7FFFFFF0u) return nullptr;
-    uint32_t need = ((static_cast<uint32_t>(n) + 7u) & ~7u) + kHead;
+    uint32_t need = (static_cast<uint32_t>(n) + kHead + kAlign - 1u) & ~(kAlign - 1u);
     if (need < kMin) need = kMin;
     for (chunk* c = h.chunks; c; c = c->next) {
         if (void* p = take(h, c, need)) return p;
@@ -106,8 +112,8 @@ void* alloc_l(heap& h, size_t n) noexcept {
     // A new chunk; if memory is short, only as much as is needed now.
     const uint32_t least = kFirst + need;
     uint32_t       bytes = least < kGrow ? kGrow : least;
-    void*          mem   = global_mem().alloc(bytes, 8u, mem_tier::any);
-    if (!mem && bytes > least) mem = global_mem().alloc(bytes = least, 8u, mem_tier::any);
+    void*          mem   = global_mem().alloc(bytes, kAlign, mem_tier::any);
+    if (!mem && bytes > least) mem = global_mem().alloc(bytes = least, kAlign, mem_tier::any);
     chunk* c = make_chunk(mem, bytes);
     if (!c) return nullptr;
     c->next  = h.chunks;
@@ -186,7 +192,7 @@ void* app_heap_alloc(const void* space, size_t bytes) noexcept {
         guard g;
         if (heap* h = find(space)) return alloc_l(*h, bytes);
     }
-    return global_mem().alloc(bytes ? bytes : 8u, 8u, mem_tier::any);
+    return global_mem().alloc(bytes ? bytes : kAlign, kAlign, mem_tier::any);
 }
 
 void app_heap_free(void* p) noexcept {

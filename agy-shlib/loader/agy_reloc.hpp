@@ -25,16 +25,31 @@
 
 namespace agy::reloc {
 
-inline constexpr uint32_t kMaxSections     = 64u;
+inline constexpr uint32_t kMaxSections     = 128u;
 inline constexpr uint32_t kMaxModulesInSet = 16u;
 inline constexpr uint32_t kMaxAttachedLibs = 16u;
 inline constexpr uint32_t kMaxVeneerSlots  = 128u; // Up to 1,024 fit in one 4 KB ASID page
-inline constexpr uint32_t kMaxDataSlots    = 32u;  // 32 x 4 KB per-ASID Lib->App data pages
-inline constexpr uint32_t kMaxAppDataMaps  = 16u;  // Up to 16 Lib->App data pages per app
+inline constexpr uint32_t kMaxDataSlots    = 32u;  // Variables of apps that libraries use, by name
+inline constexpr uint32_t kMaxDataPages    = 128u; // ... and their 4 KB per-ASID pages, all together
+inline constexpr uint32_t kMaxAppDataMaps  = 16u;  // Up to 16 such variables per app
 inline constexpr uint32_t kMaxActiveApps   = 8u;
-inline constexpr uint32_t kObjMagic        = 0x41475933u; // "AGY3": with per-ASID app data pages
+inline constexpr uint32_t kObjMagic        = 0x41475934u; // "AGY4": app data of more than one page
 inline constexpr uint32_t kExportIsData    = 0x80000000u; // in flash_export_rec::name_off
 inline constexpr uint32_t kImportIsData    = 0x80000000u; // in flash_import_rec::veneer_slot
+
+/// flash_import_rec::veneer_slot of a variable: its data slot and its pages.
+/// Page p is at share_va_end - (p + 1) * 4096; `page` is the lowest address.
+struct data_ref {
+    uint32_t slot, page, pages;
+    static constexpr data_ref unpack(uint32_t v) noexcept {
+        return {v & 0xFFu, (v >> 8) & 0xFFFu, (v >> 20) & 0x7FFu};
+    }
+    constexpr uint32_t pack() const noexcept { return kImportIsData | (pages << 20) | (page << 8) | slot; }
+    constexpr bool valid() const noexcept {
+        return slot < kMaxDataSlots && pages != 0u && page < kMaxDataPages && page + 1u >= pages;
+    }
+    bool operator==(const data_ref&) const = default;
+};
 
 enum class status : uint8_t {
     ok = 0,
@@ -102,9 +117,10 @@ struct flash_obj_header {
     char     dep_names[kMaxAttachedLibs][24];
     uint32_t dep_extent[kMaxAttachedLibs]; ///< Where each dependency was when this was linked ...
     uint32_t dep_gen[kMaxAttachedLibs];    ///< ... and which copy it was: another one means a relink
-    uint32_t data_map_count;               ///< FK_APP: per-ASID Lib->App data/RTTI pages
-    uint32_t data_map_va[kMaxAppDataMaps]; ///< Fixed tlb-smmu VA for each app data page
-    uint32_t data_map_off[kMaxAppDataMaps];///< Byte offset of 4 KB template in Flash extent
+    uint32_t data_map_count;               ///< FK_APP: per-ASID Lib->App data/RTTI
+    uint32_t data_map_va[kMaxAppDataMaps]; ///< Fixed tlb-smmu VA of each variable
+    uint32_t data_map_off[kMaxAppDataMaps];///< Byte offset of its template in Flash extent
+    uint32_t data_map_bytes[kMaxAppDataMaps];///< Its size in whole pages
 };
 
 /// Single-copy shared library handle tracked in RAM while resident/cached.
@@ -318,16 +334,19 @@ private:
     struct data_slot_t {
         char     name[128];
         uint32_t hash;
-        uint16_t machine;
+        uint16_t page;   ///< Of its lowest address (see data_ref)
+        uint16_t pages;
         bool     in_use;
     };
 
     bool     get_or_alloc_veneer(std::string_view name, uint32_t& out_slot,
                                  uint32_t& out_exec_addr) noexcept;
-    bool     find_data_slot(std::string_view name, uint32_t& out_slot,
-                            uint32_t& out_va) const noexcept;
-    bool     get_or_alloc_data_slot(std::string_view name, uint32_t& out_slot,
-                                    uint32_t& out_va) noexcept;
+    uint32_t data_va(const data_ref& r) const noexcept {
+        return cfg_.share_va_end - (r.page + 1u) * flash_store::kSectorBytes;
+    }
+    bool     find_data_slot(std::string_view name, data_ref& out) const noexcept;
+    /// A slot of at least `bytes`; one that is too small moves to new pages.
+    bool     get_or_alloc_data_slot(std::string_view name, uint32_t bytes, data_ref& out) noexcept;
     void     recompute_veneer(uint32_t k) noexcept;
     status   bind_app_veneers(app_instance& app) noexcept;
     void     unbind_app_veneers(app_instance& app) noexcept;
@@ -359,7 +378,9 @@ private:
     uint32_t      veneer_count_{0};
     data_slot_t   data_slots_[kMaxDataSlots]{};
     uint32_t      data_slot_count_{0};
-    bool        (*cur_app_is_data_)(void* ctx, std::string_view name) noexcept = nullptr;
+    uint32_t      data_page_count_{0};
+    /// Bytes of a variable (or type information) of the app that is being loaded; 0 = it has none.
+    uint32_t    (*cur_app_data_size_)(void* ctx, std::string_view name) noexcept = nullptr;
     void*         cur_app_data_ctx_{nullptr};
 
     shlib_handle  shlibs_[32]{};

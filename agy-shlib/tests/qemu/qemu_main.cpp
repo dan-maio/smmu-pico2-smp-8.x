@@ -15,6 +15,7 @@
 
 #include "../../core/agy_shell.hpp"
 #include "../../core/app_heap.hpp"
+#include "../../core/rt_memory.hpp"
 #include "../../core/atomic_rt.hpp"
 #include "../../core/flash_store.hpp"
 #include "../../core/mem_mgr.hpp"
@@ -186,8 +187,8 @@ void thread_trampoline(uint32_t idx) noexcept {
     const uint32_t pm = irq_save();
     t.state = THR_DONE;
     tlb_activate(tlb_global_space());
+    wake_waiters(&t, true); // Before any tick: a thread that is done never runs again.
     irq_restore(pm);
-    wake_waiters(&t, true);
 
     for (;;) {
         trigger_pendsv();
@@ -557,13 +558,17 @@ int agy_thread_join(void* handle, void** out_ret) {
 
 void     agy_thread_yield(void)        { trigger_pendsv(); }
 void     agy_sleep_ms(uint32_t ms)     {
-    const uint32_t pm = irq_save();
-    s_thr[s_cur_thr].wake_tick = s_ticks_ms + (ms ? ms : 1u);
-    s_thr[s_cur_thr].state     = THR_BLOCKED;
-    irq_restore(pm);
-    trigger_pendsv();
+    const uint32_t end = s_ticks_ms + (ms ? ms : 1u);
+    while (static_cast<int32_t>(end - s_ticks_ms) > 0) { // With no other thread ready this one goes on at once.
+        const uint32_t pm = irq_save();
+        s_thr[s_cur_thr].wake_tick = end;
+        s_thr[s_cur_thr].state     = THR_BLOCKED;
+        irq_restore(pm);
+        trigger_pendsv();
+    }
 }
 uint32_t agy_ticks_ms(void)            { return s_ticks_ms; }
+uint64_t agy_time_us(void)             { return uint64_t(s_ticks_ms) * 1000u; }
 uint32_t agy_core_id(void)             { return 0u; }
 
 // ---- Exported C/C++ runtime wrappers ---------------------------------------
@@ -579,6 +584,9 @@ void   q_delete(void* p)               {
     q_free(p);
 }
 void   q_delete_sz(void* p, size_t)    { q_delete(p); }
+void*  q_new_al(size_t n, size_t a)    { return agy::new_aligned(n, a, q_new); }
+void   q_delete_al(void* p, size_t)    { agy::delete_aligned(p, q_delete); }
+void   q_delete_sz_al(void* p, size_t, size_t) { agy::delete_aligned(p, q_delete); }
 void   q_pure_virt()                   { std::printf("[qemu] FATAL: pure virtual!\n"); qemu_exit(1); }
 void   q_unres_trap()                  { std::printf("[qemu] FATAL: unbound veneer trap!\n"); qemu_exit(1); }
 int    q_atexit(void (*fn)(void*), void* o, void*) { return agy::app_heap_atexit(q_app(), fn, o) ? 0 : -1; }
@@ -586,9 +594,16 @@ int    q_aeabi_atexit(void* o, void (*fn)(void*), void*) { return agy::app_heap_
 int    q_guard_acq(uint64_t* g)        { return (*reinterpret_cast<volatile uint8_t*>(g) == 0u) ? 1 : 0; }
 void   q_guard_rel(uint64_t* g)        { *reinterpret_cast<volatile uint8_t*>(g) = 1u; }
 void   q_guard_abt(uint64_t*)          {}
-int    q_printf(const char* fmt, ...)  { va_list ap; va_start(ap, fmt); int r = std::vprintf(fmt, ap); va_end(ap); return r; }
+q_mutex s_double_mtx{}; // As on the board: one thread at a time turns a double into text.
+struct q_double {
+    explicit q_double(const char* fmt) : on(s_cur_thr >= 0 && agy::prints_double(fmt)) { if (on) agy_mutex_lock(&s_double_mtx); }
+    ~q_double() { if (on) agy_mutex_unlock(&s_double_mtx); }
+    bool on;
+};
+int    q_printf(const char* fmt, ...)  { va_list ap; va_start(ap, fmt); q_double g(fmt); int r = std::vprintf(fmt, ap); va_end(ap); return r; }
+int    q_vsnprintf(char* b, size_t c, const char* fmt, va_list ap) { q_double g(fmt); return std::vsnprintf(b, c, fmt, ap); }
 int    q_puts(const char* s)           { return std::puts(s); }
-int    q_snprintf(char* b, size_t c, const char* fmt, ...) { va_list ap; va_start(ap, fmt); int r = std::vsnprintf(b, c, fmt, ap); va_end(ap); return r; }
+int    q_snprintf(char* b, size_t c, const char* fmt, ...) { va_list ap; va_start(ap, fmt); int r = q_vsnprintf(b, c, fmt, ap); va_end(ap); return r; }
 void*  q_memcpy(void* d, const void* s, size_t n) { return std::memcpy(d, s, n); }
 void*  q_memmove(void* d, const void* s, size_t n){ return std::memmove(d, s, n); }
 void*  q_memset(void* d, int c, size_t n)         { return std::memset(d, c, n); }
@@ -633,7 +648,12 @@ void (*__terminate_handler)() = qemu_terminate;
     X(_ZNSt9exceptionD0Ev) X(_ZNSt9exceptionD1Ev) X(_ZNSt9exceptionD2Ev)       \
     X(_ZTISt9bad_alloc) X(_ZTVSt9bad_alloc) X(_ZNKSt9bad_alloc4whatEv)         \
     X(_ZNSt9bad_allocD0Ev) X(_ZNSt9bad_allocD1Ev) X(_ZNSt9bad_allocD2Ev)                                    \
-    X(_ZTISt8bad_cast) X(_ZTISt10bad_typeid)                                   \
+    X(_ZTISt8bad_cast) X(_ZTVSt8bad_cast) X(_ZNKSt8bad_cast4whatEv)            \
+    X(_ZNSt8bad_castD0Ev) X(_ZNSt8bad_castD1Ev) X(_ZNSt8bad_castD2Ev)          \
+    X(_ZTISt10bad_typeid) X(_ZTIv)                                             \
+    X(_ZTIa) X(_ZTIb) X(_ZTIc) X(_ZTIh) X(_ZTIs) X(_ZTIt) X(_ZTIi)             \
+    X(_ZTIj) X(_ZTIl) X(_ZTIm) X(_ZTIx) X(_ZTIy) X(_ZTIf) X(_ZTId)             \
+    X(_ZTIPKc) X(_ZTIPc) X(_ZTIPKv) X(_ZTIPv)                                  \
     X(__aeabi_d2f) X(__aeabi_f2d)                                              \
     X(__aeabi_dadd) X(__aeabi_dsub) X(__aeabi_dmul) X(__aeabi_ddiv)            \
     X(__aeabi_i2d) X(__aeabi_ui2d) X(__aeabi_i2f) X(__aeabi_ui2f)              \
@@ -654,11 +674,14 @@ static const exp_ent kQemuExports[] = {
     QE("malloc", q_malloc), QE("free", q_free), QE("calloc", q_calloc),
     QE("_Znwj", q_new), QE("_Znaj", q_new), QE("_ZdlPv", q_delete),
     QE("_ZdaPv", q_delete), QE("_ZdlPvj", q_delete_sz), QE("_ZdaPvj", q_delete_sz),
+    QE("_ZnwjSt11align_val_t", q_new_al), QE("_ZnajSt11align_val_t", q_new_al),
+    QE("_ZdlPvSt11align_val_t", q_delete_al), QE("_ZdaPvSt11align_val_t", q_delete_al),
+    QE("_ZdlPvjSt11align_val_t", q_delete_sz_al), QE("_ZdaPvjSt11align_val_t", q_delete_sz_al),
     QE("__cxa_pure_virtual", q_pure_virt), QE("__cxa_deleted_virtual", q_pure_virt),
     QE("__cxa_atexit", q_atexit), QE("__aeabi_atexit", q_aeabi_atexit),
     QE("__cxa_guard_acquire", q_guard_acq), QE("__cxa_guard_release", q_guard_rel),
     QE("__cxa_guard_abort", q_guard_abt),
-    QE("printf", q_printf), QE("puts", q_puts), QE("snprintf", q_snprintf),
+    QE("printf", q_printf), QE("puts", q_puts), QE("snprintf", q_snprintf), QE("vsnprintf", q_vsnprintf),
     QE("memcpy", q_memcpy), QE("memmove", q_memmove), QE("memset", q_memset),
     QE("memcmp", q_memcmp), QE("strlen", q_strlen), QE("strcmp", q_strcmp),
     QE("tlb_vmalloc", tlb_vmalloc), QE("tlb_vmalloc_global", tlb_vmalloc_global),
@@ -674,7 +697,7 @@ static const exp_ent kQemuExports[] = {
     QE("agy_sem_try_wait", agy_sem_try_wait),
     QE("agy_thread_create", agy_thread_create), QE("agy_thread_join", agy_thread_join),
     QE("agy_thread_yield", agy_thread_yield), QE("agy_sleep_ms", agy_sleep_ms),
-    QE("agy_ticks_ms", agy_ticks_ms), QE("agy_core_id", agy_core_id),
+    QE("agy_ticks_ms", agy_ticks_ms), QE("agy_time_us", agy_time_us), QE("agy_core_id", agy_core_id),
     QE("__aeabi_memcpy", __aeabi_memcpy), QE("__aeabi_memcpy4", __aeabi_memcpy4),
     QE("__aeabi_memcpy8", __aeabi_memcpy8), QE("__aeabi_memmove", __aeabi_memmove),
     QE("__aeabi_memmove4", __aeabi_memmove4), QE("__aeabi_memmove8", __aeabi_memmove8),
@@ -1099,9 +1122,18 @@ void* qemu_test_thread(void*) {
            "LIVE Cortex-M33: app_var2 (reuses single-copy libvar with its own App variable)");
     QCHECK(agy::shell_exec_line(sh, "demo app_var app_var2") == 0,
            "LIVE Cortex-M33 CONCURRENT: demo app_var + app_var2 (per-ASID isolation of same VA!)");
-    QCHECK(agy::shell_exec_line(sh, "run app_var_big") != 0 &&
+    QCHECK(agy::shell_exec_line(sh, "run app_var_big") == 0, "app_var_big: a variable of 3 pages");
+    QCHECK(agy::shell_exec_line(sh, "demo app_var app_var_big") == 0, "app_var and app_var_big together");
+    QCHECK(agy::shell_exec_line(sh, "run app_var_sec") != 0 &&
            std::strcmp(s_loader.last_symbol(), "app_var") == 0,
-           "LIVE Cortex-M33: oversized (> 4 KB) app_var_big still refused with data_import");
+           "app_var_sec: a variable inside a section with others is refused");
+    // The same app twice: two copies, each with its own variables; both stay for the next time.
+    QCHECK(agy::shell_exec_line(sh, "demo app_var app_var") == 0, "app_var twice together");
+    QCHECK(agy::shell_exec_line(sh, "demo app_alpha app_alpha") == 0, "app_alpha twice together");
+    const auto tw = s_loader.stats();
+    QCHECK(agy::shell_exec_line(sh, "run app_alpha") == 0 && agy::shell_exec_line(sh, "demo app_alpha app_alpha") == 0 &&
+           agy::shell_exec_line(sh, "run app_alpha") == 0 && s_loader.stats().app_links == tw.app_links,
+           "app_alpha alone, twice, alone: nothing linked");
     QCHECK(agy::shell_exec_line(sh, "run app_rtti") == 0,
            "LIVE Cortex-M33: app_rtti (AppBase RTTI: dynamic_cast + throw/catch both directions!)");
 
@@ -1111,6 +1143,7 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "run app_cxx1") == 0, "app_cxx1: vector, string, map, atomic, threads, libwords");
     QCHECK(agy::shell_exec_line(sh, "run app_cxx2") == 0, "app_cxx2: the same library");
     QCHECK(agy::shell_exec_line(sh, "demo app_cxx1 app_cxx2") == 0, "app_cxx1 and app_cxx2 together");
+    QCHECK(agy::shell_exec_line(sh, "demo app_cxx1 app_cxx1") == 0, "app_cxx1 twice together");
     QCHECK(s_loader.stats().shlib_links == cxx0.shlib_links + 2u, "libcxx and libwords linked once");
     QCHECK(agy::global_mem().stats().sram_used_bytes == mem0.sram_used_bytes &&
            agy::global_mem().stats().ext_used_bytes == mem0.ext_used_bytes, "C++ apps give all memory back");

@@ -6,3 +6,6 @@ extern "C" int lib_add_var(int delta) {
     app_var += delta;
     return app_var;
 }
+// The same variable, as an array of words: some apps have a large one.
+extern "C" int lib_word_at(int i) { return (&app_var)[i]; }
+extern "C" int lib_add_at(int i, int delta) { return (&app_var)[i] += delta; }

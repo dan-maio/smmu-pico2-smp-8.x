@@ -35,7 +35,7 @@ A direct audit of the repository's source code (`tlb_smmu/`, `tests/rp2350-unix-
 | Subsystem | Location in Repo | Current Role & Measured Footprint |
 |---|---|---|
 | **Software MMU (`libtlb_smmu`)** | `tlb_smmu/src/` (`tlb_core.c`, `tlb_vma.c`, `tlb_emulate.c`, `tlb_emulate_rv.c`, `tlb_mpu.c`, `tlb_pmp_rv.c`, `backends/`) | Traps `0x60000000`–`0x61FFFFFF` (32 MB on Pico 2; 256 MB on PSRAM). 48 × 2 KB L2 tables (**96 KB SRAM**), 32 KB swap bitmap, `tlb_g` (~7.9 KB), 32-entry 2-way ASID Soft-TLB per core (**~2.1 µs hit**, ~4 µs walk). Supports `backend_memory` (PSRAM DMA, ~130 µs), `backend_sdcard` (SPI0, ~1.16 ms read / ~2.0 ms write), and `backend_tiered`. |
-| **ELF Relocator (`scl::reloc`)** | `build/xpacks/@dan-maio/SCL-shared-new/{include,src}/reloc/` *(patch-free `smp-8.1`: all SCL & µOS++ changes upstream)* | Freestanding `ET_REL` loader (~1,204 LOC in `reloc-loader.cpp`). Supports ARM `SHT_REL` and RV32 `SHT_RELA`, split code/data placement, chunked 4 KB streaming (`measure_split_set_no_init`, `load_split_set_stream_no_init`), sorted `.ARM.exidx`. Caps: `MAX_SECTIONS = 64`, `MAX_SET = 16`. |
+| **ELF Relocator (`scl::reloc`)** | `build/xpacks/@dan-maio/SCL-shared-new/{include,src}/reloc/` *(patch-free `smp-8.1`: all SCL & µOS++ changes upstream)* | Freestanding `ET_REL` loader (~1,204 LOC in `reloc-loader.cpp`). Supports ARM `SHT_REL` and RV32 `SHT_RELA`, split code/data placement, chunked 4 KB streaming (`measure_split_set_no_init`, `load_split_set_stream_no_init`), sorted `.ARM.exidx`. Caps: `kMaxSections = 128`, `MAX_SET = 16`. |
 | **Unix-like OS Shell & Loader** | `tests/rp2350-unix-lite/main.cpp` (~13,525 LOC) + `fat32.cpp` + `libunix/` | Full shell, PTY mux (`mux.py`), 64–76 seeded binaries, dual-ISA Core 1 hot-switch supervisors (`rv_sup` 8 KB SRAM + 34 KB Flash XIP; `arm_sup` 20 KB SRAM + 1 KB mailbox), POSIX SHM (`0x61F00000`), dual-copy 16 KB Flash App Store directory (`1 MB` at `0x10300000` on Pico 2; `12 MB` at `0x10400000` on WeAct). |
 | **SRAM Budget (Pico 2 ARM)** | `os_config.json`, `unix.ld` | 520 KB total: `.data`+hot MMU 26 KB + `.bss` 412 KB (includes 224 KB `s_sram` arena, **96 KB** `g_l2_sram`, **32 KB** swap bitmap, **24 KB** `s_sram_cdata_storage`) + 32 KB µOS++ heap + 8 KB boot stack + 16 KB top reserve (`rv_sup`/mailbox) + 16 KB spare. |
 
@@ -72,7 +72,7 @@ A direct audit of the repository's source code (`tlb_smmu/`, `tests/rp2350-unix-
 1. **`mem_mgr` (Unified Dynamic Memory Manager):** Owns all free internal SRAM as one dynamic 4 KB-page-backed pool (with elastic TLB frame lending) and seamlessly activates Tier 1 external PSRAM if detected at boot.
 2. **`tlb_smmu` (Extended Virtual Data & Isolated Library Globals):** Supplies 32 MB (SRAM-only) or 256 MB (PSRAM-extended) virtual memory per app (`tlb_vmalloc`/`tlb_mmap`), plus the fixed virtual window (`0x61B00000`–`0x61EFFFFF`) that gives single-copy shared libraries isolated per-app writable globals.
 3. **`sd_fat_cache` (FAT32 + Sector Cache):** Reads `.elf` and `.lib` files from the main folder of Partition 1 (subfolders are not searched) through a dynamic 4–8 KB sector LRU cache, and shares the card with the raw swap of Partition 2 under one lock (`SIO spinlock 30`). The shell can list and delete files.
-4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (184–224 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
+4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (202–245 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
    - **`FK_SHLIB`** — **one single linked copy** per shared library (`.text` + `.rodata` + sorted `.ARM.exidx` + hashed export table + external-import veneer list + 4 KB-aligned `.data`/`.bss` template).
    - **`FK_APP`** — one linked copy per main app (`.text` + `.rodata` + sorted `.ARM.exidx` + export table + initial globals template).
 5. **`agy::reloc` (New Bidirectional Single-Copy Loader + Minimal C++ Runtime):** Extends `scl::reloc` with the Unified Hashed Symbol Index, ODR strong/weak resolution, Adaptive SRAM Veneers, and a minimal exported C/C++ runtime (`malloc`/`free`, `operator new`/`delete`, `__cxa_pure_virtual`, `__cxa_atexit`, `__cxa_guard_*`, optional EHABI/DWARF unwinder, `tlb_*`, `printf`).
@@ -106,7 +106,7 @@ Both apps and shared libraries use the exact `-fno-pic -r` partial-link toolchai
 - **`std::atomic`** in modules: what the compiler does not do inline is a call to the firmware (`core/atomic_rt.*`). On ARM, `tlb_mpu_install()` marks the SRAM shareable, or the inline `LDREX`/`STREX` of one core would not see the other core. Limits: `cpp-agy.md`, section 5.6.
 - **`-mlong-calls` (ARM)** ensures every cross-module call compiles to a 32-bit `R_ARM_ABS32` literal load + `blx` (or `MOVW`/`MOVT`), reaching freely between Flash (`0x10xxxxxx`), SRAM veneers (`0x20xxxxxx`), and VRAM (`0x61xxxxxx`).
 - **`-mcmodel=medany -mno-relax` (RISC-V)** ensures every cross-module reference uses `auipc` + `addi`/`jalr` (±2 GB range) without linker relaxation.
-- **`agy_et_rel.ld` + `--force-group-allocation`** collapses C++ COMDAT/template sections well under `MAX_SECTIONS = 64`.
+- **`agy_et_rel.ld` + `--force-group-allocation`** collapses C++ COMDAT/template sections well under `kMaxSections = 128`.
 
 ## 4.2 Upgrade 1: Unified Hashed Symbol Index & C++ ODR Rules
 
@@ -204,7 +204,9 @@ A copy in the Flash holds absolute addresses, so it may be used again only if ev
 |---|---|---|
 | The firmware | `runtime_abi_id()`: a hash of the name and address of every exported function, the trap address and the veneer base, kept as `build_id` | Every library and app is linked again at its next start |
 | A `.lib` or `.elf` on the card | File size and CRC-32 | That file is linked again |
-| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY3"`) | The library that uses it is linked again too |
+| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY4"`) | The library that uses it is linked again too |
+| The place of an app's globals in the SRAM (the same app twice at once) | `share_va` in `flash_dir_entry` | One linked copy for each place; a copy that runs is never replaced; up to 2 idle ones stay |
+| The size of an app's variable that a library uses | `data_map_bytes[]` in `flash_obj_header` | A larger one gets new pages, and the library is linked again, if no app uses it |
 | A library while an app uses it | `refcount > 0` | The copy in use stays until the last app ends |
 
 The loader looks at up to 64 `.lib` files of the ISA on the card (`kMaxCardLibs`).
@@ -219,7 +221,7 @@ The loader looks at up to 64 `.lib` files of the ISA on the card (`kMaxCardLibs`
 | **Lib → App via C++ virtual override** (App subclasses Lib's class) | Standard C++ `vptr` dispatch into App's Flash XIP vtable | **No (1 copy)** | **0 ns (native XIP)** |
 | **Lib → App direct call / split class method / App base class** | **Adaptive SRAM Veneer** (`sram_veneers[k]`) bound on app launch | **No (1 copy)** | **~12 ns** (1 app) / **~2.1 µs** (concurrent) |
 | **App A ↔ App B** (optional resident service app) | Registered in Unified Symbol Index (`FK_APP` exports); bound via direct reloc or veneer | **No** | **0 ns / ~12 ns** |
-| **Lib → App data global / App RTTI** (`extern int app_var;`, `_ZTI7AppBase`) | **Per-ASID `tlb-smmu` data page** (`VA_k = share_va_end - (k+1)*4 KB`, `kImportIsData`, up to 32 slots / 16 per app, ≤ 4 KB each; apps compiled with `-fdata-sections -T agy_app_rel.ld`). Oversized `> 4 KB` or unsplit objects are cleanly refused with `status::data_import` + `last_symbol()`. | **No (1 copy)** | **~2 µs** (software MMU page access; full per-ASID isolation) |
+| **Lib → App data global / App RTTI** (`extern int app_var;`, `_ZTI7AppBase`) | **Per-ASID `tlb-smmu` data page** (one or more pages counted down from `share_va_end`, `kImportIsData`, up to 32 slots / 16 per app, 128 pages for all together; apps compiled with `-fdata-sections -T agy_app_rel.ld`). Unsplit objects are cleanly refused with `status::data_import` + `last_symbol()`. | **No (1 copy)** | **~2 µs** (software MMU page access; full per-ASID isolation) |
 
 ## 4.5 Clean `agy::reloc` Public C++ API
 
@@ -268,7 +270,7 @@ public:
 } // namespace agy::reloc
 ```
 
-Limits: 8 apps at a time, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI pages (16 per app, ≤ 4 KB each), 64 sections per file, 64 `.lib` files per ISA on the card.
+Limits: 8 apps at a time, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI slots (16 per app, 128 pages of 4 KB together), 128 sections per file, 64 `.lib` files per ISA on the card.
 
 ---
 
@@ -516,9 +518,9 @@ Because microSD (SPI0) reads take milliseconds and Flash programming takes ~81 m
 
 Instead of carving 520 KB SRAM into five rigid `.bss` arrays at compile time, `Agy-ShLib` initializes one **Unified Dynamic Memory Manager (`mem_mgr`)** right after kernel `.data`/`.bss` and boot stack (about 136–140 KB on ARM without the L2 tables and the bitmap, 12 KB of it the main stack; ~446 KB in UnixMixt):
 
-- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **248 KB (ARM) or 220 KB (RISC-V) of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
+- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **236 KB (ARM) or 208 KB (RISC-V) of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
   - **Bottom-up allocations (short-lived & variable-size):** App heaps, stacks, C++ objects, Adaptive SRAM Veneer slabs, temporary linker symbol hash table, FAT32 sector cache.
-  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 62 frames = 248 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
+  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 59 frames = 236 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
 - **No moving blocks, low fragmentation:** Because RP2350 SRAM has no hardware remapping, opposing-ends placement (small/long-lived veneer & runtime allocations at one end, 4 KB TLB frames & large app blocks at the other) avoids heap fragmentation without needing compaction.
 
 ![Unified dynamic memory manager: Pico 2 SRAM-only vs. RP2350B + 8 MB PSRAM](docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
@@ -531,7 +533,7 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 |---|---|---|
 | **L2 / L1 / VMA Page Tables** | 48 × 2 KB = **96 KB SRAM** (32 MB VRAM) | 256 × 2 KB = **512 KB PSRAM @ `0x11000000`** → **256 MB VRAM** & **+96 KB SRAM freed!** |
 | **Swap Bitmap** | 32 KB in SRAM (or partition-sized) | **32 KB in PSRAM** → **+32 KB SRAM freed!** |
-| **Dynamic SRAM Arena (Tier 0)** | **248 KB** ARM (62 elastic TLB frames) / **220 KB** RISC-V (55) | **372 KB** ARM (93 elastic TLB frames) / **348 KB** RISC-V (87), on the RP2350-PiZero |
+| **Dynamic SRAM Arena (Tier 0)** | **236 KB** ARM (59 elastic TLB frames) / **208 KB** RISC-V (52) | **360 KB** ARM (90 elastic TLB frames) / **336 KB** RISC-V (84), on the RP2350-PiZero |
 | **Swap Backend** | Tier-2 only: SPI0 microSD (~1.2–2.0 ms) | **2-Tier (`tlb_backend_tiered_init`)**: ~6.5 MB PSRAM Tier-1 (~130 µs DMA) → 1 GB SD Tier-2 |
 | **Spill Heap & Linker Workspace** | SRAM only | Tier 0 SRAM first, transparently spills to **Tier 1 PSRAM** (`mem_tier::any`) |
 | **Shared-Lib Writable Globals** | Fixed-VA CoW in `tlb-smmu` (`0x61B01000+`) | Fixed-VA CoW in `tlb-smmu` (`0x6F001000+`) |
@@ -540,11 +542,11 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 
 | Target / Verification Suite | Measured Result |
 |---|---|
-| **Pico 2 ARM (`agy-arm`)** | **185.5 KB** Flash (`__flash_image_end = 0x1002E5E0`), **248 KB** SRAM arena (62 frames) |
-| **Pico 2 RISC-V (`agy-riscv`)** | **223.8 KB** Flash (`__flash_image_end = 0x10037F10`), **220 KB** SRAM arena (55 frames) |
-| **PC test suite (`make -C agy-shlib/tests test`)** | **416 passed, 0 failed** |
-| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **30 passed, 0 failed** (SRAM only), **32 passed, 0 failed** (8 MB PSRAM) |
-| **Pico 2 and WeAct RP2350B board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | Each: ARM **28 passed, 0 failed** on the first start and **29 passed, 0 failed** after a restart, RISC-V **27** and **28**; main stack (12,288 B) never used: 7,796 B on ARM, at least 5,376 B on RISC-V |
+| **Pico 2 ARM (`agy-arm`)** | **202.3 KB** Flash (`__flash_image_end = 0x10032960`), **236 KB** SRAM arena (59 frames) |
+| **Pico 2 RISC-V (`agy-riscv`)** | **242.9 KB** Flash (`__flash_image_end = 0x1003CBA0`), **208 KB** SRAM arena (52 frames) |
+| **PC test suite (`make -C agy-shlib/tests test`)** | **483 passed, 0 failed** |
+| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **41 passed, 0 failed** (SRAM only), **43 passed, 0 failed** (8 MB PSRAM) |
+| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **39 passed, 0 failed** on the first start and **40 passed, 0 failed** after a restart, RISC-V **38** and **39**; main stack (12,288 B) never used: 7,556 B on ARM, 5,392 B on RISC-V |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

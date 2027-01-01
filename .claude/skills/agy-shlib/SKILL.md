@@ -38,8 +38,8 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib�
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 449 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 35 / 0 (SRAM), 37 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 483 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 41 / 0 (SRAM), 43 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -49,7 +49,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 191,036 B text, 248 KB arena (62 frames); RISC-V 232,568 B, 220 KB (55).
+Sizes on 1 January 2027: Arm 207,156 B text, 236 KB arena (59 frames); RISC-V 248,688 B, 208 KB (52).
 
 ## The standard C++ library (`libcxx`)
 
@@ -62,7 +62,11 @@ Sizes on 1 January 2027: Arm 191,036 B text, 248 KB arena (62 frames); RISC-V 23
   test walks it. Do not use `--gc-sections` for other RISC-V modules with exceptions.
 - QEMU runs Arm only, on one core: after a change in `libcxx`, the loader or the
   atomics, run both ISAs on a board.
-- Never add `strtod`/`strtof` (memory pool shared by threads, never freed).
+- Never take newlib's `strtod`/`strtof` (memory pool shared by threads, never freed):
+  ours are in `libcxx/glue.cpp`. `printf` of a `double` uses that pool too:
+  `s_double_mtx` in `cpp_runtime.cpp` lets one thread at a time do it.
+- `agy_time_us()` (both C++ clocks) reads a counter that both cores share. Not
+  `os::rtos::hrclock` on RISC-V: on core 1 it can go back by one tick.
 - `std::shared_ptr` between threads needs an `agy::rtos::Mutex`: counter not atomic.
 - `std::atomic`: on Arm 1 to 4 bytes are inline `LDREX`/`STREX`, which see the other core
   only because `tlb_mpu_install()` marks the SRAM shareable (`shared_base`); on RISC-V
@@ -72,6 +76,9 @@ Sizes on 1 January 2027: Arm 191,036 B text, 248 KB arena (62 frames); RISC-V 23
   PSRAM: not safe between the cores. All limits: `cpp-agy.md` 5.5 and 5.6.
 - Modules that use it: no `-ffreestanding`, but `-fno-builtin-printf -fexceptions -frtti`.
 - A function new in `AGY_EXP` must also go into the list in `tests/qemu/qemu_main.cpp`.
+
+All tests in tables (libraries, apps, what each brings, build, use): `cpp-agy.md`,
+section 12. A new test goes there too.
 
 ## Board test
 
@@ -91,7 +98,7 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 31 / 0, then 32 / 0 | 30 / 0, then 31 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 39 / 0, then 40 / 0 | 38 / 0, then 39 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 *(prior)* | 27 / 0, then 28 / 0 *(prior)* |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
@@ -116,12 +123,14 @@ already holds the same modules in its flash gives the restart number on the firs
   (size, CRC-32), the firmware (`runtime_abi_id()`) and the copies of its
   libraries (`dep_extent`, `dep_gen`) are the same. After a change of
   `flash_obj_header`, change `kObjMagic`.
-- **Lib → App variables and RTTI (`extern int app_var`, `_ZTI*`)** work via per-ASID 4 KB `tlb-smmu` data pages (`kImportIsData`, up to 32 slots total / 16 per app, ≤ 4 KB each) when `.elf` apps are built with `-fdata-sections -T agy_app_rel.ld`. Oversized (`> 4 KB`) or unsplit objects are still refused cleanly with `data_import`.
-- Limits: 8 apps, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI slots, 64 `.lib` files per ISA, names up to 23 characters.
+- **Lib → App variables and RTTI (`extern int app_var`, `_ZTI*`)** work via per-ASID `tlb-smmu` data pages (`kImportIsData`, up to 32 slots total / 16 per app, 128 pages of 4 KB together) when `.elf` apps are built with `-fdata-sections -T agy_app_rel.ld`. Unsplit objects are still refused cleanly with `data_import`.
+- Limits: 8 apps, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI slots, 128 sections per file, 64 `.lib` files per ISA, names up to 23 characters.
 - Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
 - Never add the RISC-V A extension to the flags of the modules.
-- Known and open: `demo` followed by one app can link more than needed; the same
-  app loaded twice at once overwrites the first copy (the shell does not allow it).
+- An app's code holds the addresses of its globals in the SRAM: `flash_store` keeps one
+  copy for each place (`share_va`), never replaces one that runs, and keeps 2 idle ones.
+- The board test keeps what the app returned at the first failure in `agy_bt_fail_rc`
+  (for `app_cxx1`: the number of the check in `cxx_checks.hpp`).
 
 ## Working rules
 

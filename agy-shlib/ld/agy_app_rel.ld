@@ -5,6 +5,8 @@
  * (.data.*, .bss.*, .rodata._ZTI*, .rodata._ZTV*) stay unmerged when compiled
  * with -fdata-sections so agy::reloc can place any App variable or RTTI record
  * imported by a single-copy .lib onto its own per-ASID tlb-smmu page.
+ * What a .lib can never import (texts, constants, the type information of std
+ * classes) is merged: the loader takes at most 128 sections (kMaxSections).
  */
 PROVIDE_HIDDEN(__dso_handle = 0);
 
@@ -15,6 +17,8 @@ SECTIONS {
     }
     .rodata : {
         *(.rodata .rodata.str* .rodata.cst* .rodata.L* .rodata._ZTS*)
+        *(.rodata.*.str1.* .rodata.*.cst* .rodata.C.* .rodata.CSWTCH.*)
+        *(.rodata._ZNSt* .rodata._ZNKSt* .rodata._ZZNSt* .rodata._ZTISt* .rodata._ZTVSt* .rodata._ZTINSt* .rodata._ZTVNSt*)
         *(.srodata .srodata.*)
         *(.gcc_except_table .gcc_except_table.*)
     }
@@ -39,6 +43,7 @@ SECTIONS {
     .data : {
         *(.data)
         *(.sdata)
+        *(.data.DW.ref.* .data.rel.local.DW.ref.*)
     }
     .bss : {
         *(.bss)

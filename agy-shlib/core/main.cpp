@@ -397,7 +397,7 @@ int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcep
                 static_cast<unsigned long>(dt), app1_name, c1.rc, app2_name, c2.rc,
                 static_cast<unsigned long>(ls_post.veneers_mode_a),
                 static_cast<unsigned long>(ls_post.veneers_mode_b));
-    return (c1.rc == 0 && c2.rc == 0) ? 0 : -1;
+    return c1.rc != 0 ? c1.rc : c2.rc;
 }
 
 void print_status() noexcept {

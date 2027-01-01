@@ -35,7 +35,7 @@ fi
 sym () { $NM "$ELF" | awk -v s=$1 '$3==s{print "0x"$1}'; }
 P=$(sym agy_bt_pass); F=$(sym agy_bt_fail); D=$(sym agy_bt_done)
 [ -n "$P" ] && [ -n "$F" ] && [ -n "$D" ] || { echo "no board test in $ELF"; exit 1; }
-pgrep -x openocd >/dev/null && { echo "an openocd already runs: one run per probe"; exit 1; }
+pgrep -f "openocd.*$V" >/dev/null && { echo "an openocd already runs on this probe"; exit 1; }
 ocd () { openocd -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid $V" -c "adapter speed ${SPEED:-2000}" \
   -c "set FLASHSIZE $SIZE" -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" "$@"; }
 rescue () { ocd -c "set RESCUE 1" -f target/rp2350.cfg -c "init; shutdown" >/dev/null 2>&1; }
@@ -75,5 +75,6 @@ for i in $(seq 1 24); do sleep 6; read -r p f d <<< "$(three)"
 echo "last check: $(text $(sym agy_bt_current))"
 [ "$d" = 1 ] || { echo "NOT FINISHED: $B $ISA"; exit 1; }
 [ "$f" = 0 ] || echo "first fail: $(text $(sym agy_bt_first_fail))"
+[ "$f" = 0 ] || echo "its app returned: $((16#$(words $(sym agy_bt_fail_rc) 1 | head -1)))"
 echo "main stack never used: $((16#$(words $(sym agy_bt_stack_left) 1 | head -1))) B"
 echo "FINAL $B $ISA: $p passed, $f failed"; [ "$f" = 0 ]

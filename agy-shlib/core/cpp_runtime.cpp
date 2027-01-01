@@ -1,5 +1,6 @@
 #include "cpp_runtime.hpp"
 #include "app_heap.hpp"
+#include "rt_memory.hpp"
 #include "atomic_rt.hpp"
 #include "mem_mgr.hpp"
 #include "../loader/agy_reloc.hpp"
@@ -224,12 +225,14 @@ void __aeabi_memclr8(void*, size_t);
     X(_ZTVN10__cxxabiv119__pointer_type_infoE)                                 \
     X(_ZTIa) X(_ZTIb) X(_ZTIc) X(_ZTIh) X(_ZTIs) X(_ZTIt) X(_ZTIi)             \
     X(_ZTIj) X(_ZTIl) X(_ZTIm) X(_ZTIx) X(_ZTIy) X(_ZTIf) X(_ZTId)             \
-    X(_ZTIPKc) X(_ZTIPc) X(_ZTIPKv) X(_ZTIPv)                                  \
+    X(_ZTIPKc) X(_ZTIPc) X(_ZTIPKv) X(_ZTIPv) X(_ZTIv)                         \
     X(_ZTISt9exception) X(_ZTVSt9exception) X(_ZNKSt9exception4whatEv)         \
     X(_ZNSt9exceptionD0Ev) X(_ZNSt9exceptionD1Ev) X(_ZNSt9exceptionD2Ev)       \
     X(_ZTISt9bad_alloc) X(_ZTVSt9bad_alloc) X(_ZNKSt9bad_alloc4whatEv)         \
     X(_ZNSt9bad_allocD0Ev) X(_ZNSt9bad_allocD1Ev) X(_ZNSt9bad_allocD2Ev)       \
-    X(_ZTISt8bad_cast) X(_ZTISt10bad_typeid)
+    X(_ZTISt8bad_cast) X(_ZTVSt8bad_cast) X(_ZNKSt8bad_cast4whatEv)            \
+    X(_ZNSt8bad_castD0Ev) X(_ZNSt8bad_castD1Ev) X(_ZNSt8bad_castD2Ev)          \
+    X(_ZTISt10bad_typeid)
 
 #define AGY_CXX_DECL(s) extern "C" const char agy_abi_##s __asm__(#s);
 AGY_CXX_ABI_SYMS(AGY_CXX_DECL)
@@ -292,6 +295,10 @@ extern "C" void agy_rt_delete_sized(void* p, size_t) {
     agy_rt_delete(p);
 }
 
+extern "C" void* agy_rt_new_aligned(size_t n, size_t align)    { return new_aligned(n, align, agy_rt_new); }
+extern "C" void  agy_rt_delete_aligned(void* p, size_t)         { delete_aligned(p, agy_rt_delete); }
+extern "C" void  agy_rt_delete_sized_aligned(void* p, size_t, size_t) { delete_aligned(p, agy_rt_delete); }
+
 extern "C" void agy_rt_pure_virtual() {
     std::printf("[agy-rt] FATAL: pure virtual function called!\n");
     for (;;) {}
@@ -318,6 +325,7 @@ os::rtos::mutex              s_guard_mtx{"cxa-guard"};
 os::rtos::condition_variable s_guard_cv{"cxa-guard"};
 os::rtos::mutex              s_heap_mtx{"app-heap"};
 os::rtos::mutex              s_atomic_mtx{"atomic"};
+os::rtos::mutex              s_double_mtx{"print-double"};
 #endif
 
 extern "C" int agy_rt_guard_acquire(uint64_t* g) {
@@ -353,12 +361,32 @@ static void agy_rt_guard_end(uint64_t* g, bool made) noexcept {
 extern "C" void agy_rt_guard_release(uint64_t* g) { agy_rt_guard_end(g, true); }
 extern "C" void agy_rt_guard_abort(uint64_t* g)   { agy_rt_guard_end(g, false); }
 
+struct double_guard {
+    explicit double_guard(const char* fmt) noexcept : on(prints_double(fmt)) {
+#if defined(AGY_HW_BUILD)
+        if (on) s_double_mtx.lock();
+#endif
+    }
+    ~double_guard() noexcept {
+#if defined(AGY_HW_BUILD)
+        if (on) s_double_mtx.unlock();
+#endif
+    }
+    bool on;
+};
+
 extern "C" int agy_rt_printf(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
+    double_guard g(fmt);
     int r = std::vprintf(fmt, ap);
     va_end(ap);
     return r;
+}
+
+extern "C" int agy_rt_vsnprintf(char* buf, size_t cap, const char* fmt, va_list ap) {
+    double_guard g(fmt);
+    return std::vsnprintf(buf, cap, fmt, ap);
 }
 
 extern "C" int agy_rt_puts(const char* s) { return std::puts(s); }
@@ -366,7 +394,7 @@ extern "C" int agy_rt_puts(const char* s) { return std::puts(s); }
 extern "C" int agy_rt_snprintf(char* buf, size_t cap, const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    int r = std::vsnprintf(buf, cap, fmt, ap);
+    int r = agy_rt_vsnprintf(buf, cap, fmt, ap);
     va_end(ap);
     return r;
 }
@@ -518,6 +546,19 @@ extern "C" int agy_thread_join(void* handle, void** out_ret) {
 extern "C" void     agy_thread_yield()       { os::rtos::this_thread::yield(); }
 extern "C" void     agy_sleep_ms(uint32_t ms){ os::rtos::sysclock.sleep_for(ms); }
 extern "C" uint32_t agy_ticks_ms()           { return static_cast<uint32_t>(os::rtos::sysclock.now()); }
+// Microseconds since the start, from a counter that both cores read.
+extern "C" uint64_t agy_time_us() {
+#if defined(__riscv)
+    // Not hrclock: there it is the ticks plus the time since the last one, and
+    // core 0 changes these two at different moments: core 1 would see it go back.
+    const uint64_t n = clint::now();
+    const uint64_t f = riscv_board::TIMEBASE_HZ;
+#else
+    const uint64_t n = os::rtos::hrclock.now();
+    const uint64_t f = os::rtos::hrclock.input_clock_frequency_hz();
+#endif
+    return n / f * 1000000u + n % f * 1000000u / f;
+}
 extern "C" uint32_t agy_core_id()            { return *reinterpret_cast<const volatile uint32_t*>(0xD0000000u); }
 
 #else
@@ -544,6 +585,12 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("_ZdaPv",               agy_rt_delete),
     AGY_EXP("_ZdlPvj",              agy_rt_delete_sized),
     AGY_EXP("_ZdaPvj",              agy_rt_delete_sized),
+    AGY_EXP("_ZnwjSt11align_val_t",   agy_rt_new_aligned),
+    AGY_EXP("_ZnajSt11align_val_t",   agy_rt_new_aligned),
+    AGY_EXP("_ZdlPvSt11align_val_t",  agy_rt_delete_aligned),
+    AGY_EXP("_ZdaPvSt11align_val_t",  agy_rt_delete_aligned),
+    AGY_EXP("_ZdlPvjSt11align_val_t", agy_rt_delete_sized_aligned),
+    AGY_EXP("_ZdaPvjSt11align_val_t", agy_rt_delete_sized_aligned),
     AGY_EXP("__cxa_pure_virtual",   agy_rt_pure_virtual),
     AGY_EXP("__cxa_deleted_virtual",agy_rt_pure_virtual),
     AGY_EXP("__cxa_atexit",         agy_rt_cxa_atexit),
@@ -554,6 +601,7 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("printf",               agy_rt_printf),
     AGY_EXP("puts",                 agy_rt_puts),
     AGY_EXP("snprintf",             agy_rt_snprintf),
+    AGY_EXP("vsnprintf",            agy_rt_vsnprintf),
     AGY_EXP("memcpy",               agy_rt_memcpy),
     AGY_EXP("memmove",              agy_rt_memmove),
     AGY_EXP("memset",               agy_rt_memset),
@@ -593,6 +641,7 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_thread_yield",     agy_thread_yield),
     AGY_EXP("agy_sleep_ms",         agy_sleep_ms),
     AGY_EXP("agy_ticks_ms",         agy_ticks_ms),
+    AGY_EXP("agy_time_us",          agy_time_us),
     AGY_EXP("agy_core_id",          agy_core_id),
     // Full C++ Exceptions, RTTI, and libgcc float/double helpers
 #define AGY_CXX_EXP(s) { #s, reinterpret_cast<uintptr_t>(&agy_abi_##s) },
@@ -645,6 +694,7 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("agy_thread_yield",     agy_host_stub),
     AGY_EXP("agy_sleep_ms",         agy_host_stub),
     AGY_EXP("agy_ticks_ms",         agy_host_stub),
+    AGY_EXP("agy_time_us",          agy_host_stub),
     AGY_EXP("agy_core_id",          agy_host_stub),
     // C++ exception & RTTI host test stubs
     AGY_EXP("__cxa_allocate_exception", agy_host_stub),
@@ -686,6 +736,12 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("_ZNSt9bad_allocD1Ev",      agy_host_stub),
     AGY_EXP("_ZNSt9bad_allocD2Ev",      agy_host_stub),
     AGY_EXP("_ZTISt8bad_cast",          agy_host_stub),
+    AGY_EXP("_ZTVSt8bad_cast",          agy_host_stub),
+    AGY_EXP("_ZNKSt8bad_cast4whatEv",   agy_host_stub),
+    AGY_EXP("_ZNSt8bad_castD0Ev",       agy_host_stub),
+    AGY_EXP("_ZNSt8bad_castD1Ev",       agy_host_stub),
+    AGY_EXP("_ZNSt8bad_castD2Ev",       agy_host_stub),
+    AGY_EXP("_ZTIv",                    agy_host_stub),
     AGY_EXP("_ZTISt10bad_typeid",       agy_host_stub),
     AGY_EXP("__aeabi_memcpy",           agy_host_stub),
     AGY_EXP("__aeabi_memcpy4",          agy_host_stub),

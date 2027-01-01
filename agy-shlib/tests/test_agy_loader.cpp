@@ -1028,7 +1028,7 @@ struct rig {
     uint16_t         machine{kMachineArm};
     loader_engine    eng;
 
-    void boot(uint32_t build_id, uint16_t mach = kMachineArm) {
+    void boot(uint32_t build_id, uint16_t mach = kMachineArm, uint32_t globals = 0x20010000u) {
         machine = mach;
         store.init(nor.ops(), 1024u * 1024u, build_id);
         loader_config c{};
@@ -1039,7 +1039,7 @@ struct rig {
         c.unresolved_trap_addr = (mach == kMachineArm) ? 0x10001235u : 0x10001234u;
         c.veneer_sram_buf      = veneers;
         c.veneer_run_base      = 0x20008000u;
-        c.app_globals_run_base = 0x20010000u;
+        c.app_globals_run_base = globals;
         c.flash                = &store;
         c.catalog              = sd.ops();
         c.runtime              = runtime_resolver{rt_find, &machine};
@@ -1115,7 +1115,7 @@ void run(const std::string& dir) {
         const std::string s = (isa == 0) ? "arm" : "riscv";
         auto g = std::make_unique<rig>();
         for (const std::string& f : {"libvar-" + s + ".lib", "app_var-" + s + ".elf", "app_var2-" + s + ".elf",
-                                     "app_var_big-" + s + ".elf", "librtti-" + s + ".lib", "app_rtti-" + s + ".elf"}) {
+                                     "app_var_big-" + s + ".elf", "app_var_sec-" + s + ".elf", "librtti-" + s + ".lib", "app_rtti-" + s + ".elf"}) {
             CHECK(g->sd.add_disk_file(f, dir + "/" + f), f.c_str());
         }
         g->boot(1u, mach);
@@ -1142,23 +1142,50 @@ void run(const std::string& dir) {
             g->eng.unload_app(a2);
         }
 
-        // 2. Oversized (> 4 KB) App variable is STILL refused cleanly with status::data_import!
+        // 2. A variable of 3 pages. libvar has 1 page for it: it is linked again, but not while an app runs it.
         app_instance* big = nullptr;
-        CHECK(g->eng.load_app(("app_var_big-" + s + ".elf").c_str(), big) == status::data_import &&
+        const std::string big_name = "app_var_big-" + s + ".elf";
+        CHECK(g->eng.load_app(("app_var-" + s + ".elf").c_str(), a1) == status::ok, "app_var again");
+        CHECK(g->eng.load_app(big_name.c_str(), big) == status::data_import &&
+              std::strcmp(g->eng.last_symbol(), "app_var") == 0, "libvar in use with 1 page: refused, with the name");
+        g->eng.unload_app(a1);
+        const uint32_t links = g->eng.stats().shlib_links;
+        CHECK(g->eng.load_app(big_name.c_str(), big) == status::ok && big != nullptr, "3 pages");
+        if (big) {
+            const uint32_t va = big->hdr.data_map_va[0];
+            CHECK(g->eng.stats().shlib_links == links + 1u, "libvar linked again, once");
+            CHECK(big->hdr.data_map_count == 1u && big->hdr.data_map_bytes[0] == 12288u && va == 0x6FEFC000u, "its place");
+            auto* spb = static_cast<sim_tlb_space*>(big->tlb_space);
+            CHECK(spb->cow_maps[va] == 12288u, "mapped with its whole size");
+            const uint8_t* t = spb->cow_tpls[va];
+            const uint32_t even = rd32_le(t), odd = rd32_le(t + 8);
+            bool same = even >= big->hdr.code_run && odd >= big->hdr.code_run && even != odd &&
+                        even < big->hdr.code_run + big->hdr.code_bytes && odd < big->hdr.code_run + big->hdr.code_bytes;
+            for (uint32_t i = 0u; i < 1400u; ++i) {
+                same = same && rd32_le(t + 8u * i) == (i % 2u ? odd : even) && rd32_le(t + 8u * i + 4u) == 2u - i % 2u;
+            }
+            for (uint32_t i = 11200u; i < 12288u; ++i) same = same && t[i] == 0u;
+            CHECK(same, "every pointer and number in all 3 pages");
+            CHECK(g->eng.load_app(("app_var-" + s + ".elf").c_str(), a1) == status::ok && a1 &&
+                  a1->hdr.data_map_va[0] == va && a1->hdr.data_map_bytes[0] == 4096u, "the small one beside it, same address");
+            g->eng.unload_app(a1);
+            g->eng.unload_app(big);
+        }
+        CHECK(g->eng.load_app(("app_var_sec-" + s + ".elf").c_str(), big) == status::data_import &&
               std::strcmp(g->eng.last_symbol(), "app_var") == 0,
-              "oversized (> 4 KB) app variable is still refused with data_import");
+              "a variable inside a section with others is refused, with the name");
 
         // 3. Lib -> App RTTI (_ZTI7AppBase): dynamic_cast + cross-boundary throw/catch!
         app_instance* ar = nullptr;
         CHECK(g->eng.load_app(("app_rtti-" + s + ".elf").c_str(), ar) == status::ok && ar != nullptr,
               "Lib->App RTTI (app_rtti) loads cleanly via per-ASID tlb-smmu data page");
         if (ar) {
-            CHECK(ar->hdr.data_map_count == 1u && ar->hdr.data_map_va[0] == 0x6FEFE000u,
-                  "_ZTI7AppBase pinned at second per-ASID data page 0x6FEFE000");
+            CHECK(ar->hdr.data_map_count == 1u && ar->hdr.data_map_va[0] == 0x6FEFB000u,
+                  "_ZTI7AppBase pinned at next free per-ASID data page 0x6FEFB000");
             auto* spr = static_cast<sim_tlb_space*>(ar->tlb_space);
-            CHECK(spr->cow_maps[0x6FEFE000u] == 4096u &&
-                  rd32_le(spr->cow_tpls[0x6FEFE000u] + 0) != 0u &&
-                  rd32_le(spr->cow_tpls[0x6FEFE000u] + 4) != 0u,
+            CHECK(spr->cow_maps[0x6FEFB000u] == 4096u &&
+                  rd32_le(spr->cow_tpls[0x6FEFB000u] + 0) != 0u &&
+                  rd32_le(spr->cow_tpls[0x6FEFB000u] + 4) != 0u,
                   "_ZTI7AppBase relocated cleanly inside its Flash template page");
             g->eng.unload_app(ar);
         }
@@ -1176,6 +1203,36 @@ void run(const std::string& dir) {
         CHECK(g->eng.active_app_count() == 0u && g->tlb.spaces_alive == 0u &&
               agy::global_mem().stats().sram_used_bytes == 0u,
               "nothing left behind");
+    }
+    {
+        // The same app several times at once, each at its own address (as on the board).
+        static rig g;
+        for (const char* f : {"libdsp-arm.lib", "app_alpha-arm.elf", "app_beta-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
+        g.boot(1u, kMachineArm, 0u);
+        app_instance* t[3]{};
+        for (auto& a : t) CHECK(g.eng.load_app("app_alpha-arm.elf", a) == status::ok && a, "app_alpha three times");
+        std::vector<uint8_t> was[3];
+        for (int i = 0; i < 3; ++i) {
+            const uint8_t* c = g.store.xip_ptr(t[i]->extent_off);
+            was[i].assign(c, c + t[i]->hdr.code_off + t[i]->hdr.code_bytes);
+        }
+        CHECK(t[0]->extent_off != t[1]->extent_off && t[1]->extent_off != t[2]->extent_off && t[0]->extent_off != t[2]->extent_off &&
+              t[0]->sram_globals != t[1]->sram_globals && t[0]->hdr.data_run != t[1]->hdr.data_run, "each has its own copy and variables");
+        app_instance* other = nullptr;
+        CHECK(g.eng.load_app("app_beta-arm.elf", other) == status::ok && other, "another app is linked meanwhile");
+        bool whole = true;
+        for (int i = 0; i < 3; ++i) whole = whole && std::memcmp(was[i].data(), g.store.xip_ptr(t[i]->extent_off), was[i].size()) == 0;
+        CHECK(whole, "no copy that runs is written over");
+        if (other) g.eng.unload_app(other);
+        for (auto& a : t) g.eng.unload_app(a);
+        for (int round = 0; round < 3; ++round) { // alone, two together, alone
+            const uint32_t links = g.eng.stats().app_links;
+            CHECK(g.eng.load_app("app_alpha-arm.elf", t[0]) == status::ok && g.eng.load_app("app_alpha-arm.elf", t[1]) == status::ok, "twice");
+            g.eng.unload_app(t[1]);
+            g.eng.unload_app(t[0]);
+            CHECK(round == 0 || g.eng.stats().app_links == links, "the second time nothing is linked");
+        }
+        CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
     }
     {
         // A card that holds many other libraries, listed before the one needed.
@@ -1256,7 +1313,7 @@ void heap() {
             int*  s = (next() & 1u) ? &s1 : &s2;
             auto* p = static_cast<uint8_t*>(agy::app_heap_alloc(s, n));
             if (!p) { ++bad; continue; }
-            bad += (reinterpret_cast<uintptr_t>(p) & 7u) != 0u;
+            bad += (reinterpret_cast<uintptr_t>(p) & (alignof(std::max_align_t) - 1u)) != 0u;
             const auto v = static_cast<uint8_t>(step);
             std::memset(p, v, n);
             live.push_back({p, n, v, s});

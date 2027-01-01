@@ -285,16 +285,26 @@ bool flash_store::write_extent(uint32_t extent_off, uint32_t rel_off,
 }
 
 bool flash_store::commit_entry(const flash_dir_entry& ent) noexcept {
-    // Replace any stale entry with the same (kind, machine, name), else find free slot.
-    int slot = -1;
-    for (uint32_t i = 0; i < kMaxEntries; ++i) {
+    int      slot = -1, oldest = -1;
+    uint32_t idle = 0u;
+    for (uint32_t i = 0; i < kMaxEntries && slot < 0; ++i) {
         const auto& e = entries_[i];
-        if (e.kind == ent.kind && e.machine == ent.machine &&
-            e.name_hash == ent.name_hash && name_eq_ci(e.name, ent.name)) {
+        if (e.kind != ent.kind || e.machine != ent.machine || e.name_hash != ent.name_hash ||
+            !name_eq_ci(e.name, ent.name)) {
+            continue;
+        }
+        if (e.kind != static_cast<uint8_t>(flash_kind::app)) {
             slot = static_cast<int>(i);
-            break;
+        } else if (is_pinned(e.extent_off)) {
+            continue; // Runs now.
+        } else if (e.share_va == ent.share_va || e.key_size != ent.key_size || e.build_id != build_id_) {
+            slot = static_cast<int>(i);
+        } else {
+            ++idle;
+            if (oldest < 0 || e.generation < entries_[oldest].generation) oldest = static_cast<int>(i);
         }
     }
+    if (slot < 0 && idle >= kIdleAppCopies) slot = oldest;
     if (slot < 0) {
         for (uint32_t i = 0; i < kMaxEntries; ++i) {
             if (entries_[i].kind == static_cast<uint8_t>(flash_kind::empty)) {

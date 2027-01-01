@@ -40,7 +40,7 @@ struct flash_dir_entry {
     uint32_t extent_off;    ///< 4 KB-aligned byte offset from store start (after 8 KB dir)
     uint32_t extent_bytes;  ///< 4 KB-aligned byte length
     uint32_t generation;    ///< Monotonic allocation generation (for LRU & dependency keys)
-    uint32_t share_va;      ///< Fixed VA in 0x61B01000+ (FK_SHLIB only; 0 for FK_APP)
+    uint32_t share_va;      ///< FK_SHLIB: fixed VA in 0x61B01000+. FK_APP: address of its globals
     uint32_t share_bytes;   ///< Page-aligned CoW template size (FK_SHLIB only)
     uint16_t machine;       ///< 40 = EM_ARM, 243 = EM_RISCV
     uint8_t  kind;          ///< flash_kind
@@ -78,6 +78,7 @@ public:
     static constexpr uint32_t kDirBytes    = 2u * kSectorBytes; // Copy 0 @ 0x0, Copy 1 @ 0x1000
     static constexpr uint32_t kMaxEntries  = 63u;
     static constexpr uint32_t kMagic       = 0x41475953u;
+    static constexpr uint32_t kIdleAppCopies = 2u; // of one app, each for another address of its globals
 
     bool init(const flash_ops& ops, uint32_t store_bytes, uint32_t build_id) noexcept;
     bool format() noexcept;
@@ -104,6 +105,8 @@ public:
     bool erase_and_program_sector(uint32_t store_off, const uint8_t sector_buf[kSectorBytes]) noexcept;
 
     /// Commit a new or updated directory entry atomically to the alternate directory copy.
+    /// It replaces the one with the same name. An app: a copy that runs stays, and an idle
+    /// one if it is for another globals address (the oldest of kIdleAppCopies goes).
     bool commit_entry(const flash_dir_entry& ent) noexcept;
 
     /// Remove an entry by name+kind and commit atomically.

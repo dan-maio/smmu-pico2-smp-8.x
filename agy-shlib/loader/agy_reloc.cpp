@@ -68,8 +68,8 @@ struct elf_meta_t {
     shdr_t   sh[kMaxSections]{};
     uint32_t sec_base[kMaxSections]{};
     uint32_t pin_va[kMaxSections]{};
-    uint64_t in_data{0};
-    uint64_t in_pin{0};
+    bool     in_data[kMaxSections]{};
+    bool     in_pin[kMaxSections]{};
     uint32_t code_bytes{0};
     uint32_t data_bytes{0};
     uint32_t exidx_entries{0};
@@ -244,14 +244,14 @@ bool read_strtab_name(loader::byte_source& src, const shdr_t& strtab, uint32_t n
 
 void place_sections(elf_meta_t& em, uint32_t code_run, uint32_t data_run) noexcept {
     uint32_t cu = 0u, du = 0u, ex = 0u;
-    em.in_data = 0u;
+    std::memset(em.in_data, 0, sizeof(em.in_data));
     em.init_base = em.init_count = em.fini_base = em.fini_count = 0u;
     em.eh_frame_off = em.eh_frame_bytes = 0u;
     for (uint16_t i = 0u; i < em.shnum; ++i) {
         const shdr_t& s = em.sh[i];
         em.sec_base[i] = 0u;
         if (!(s.flags & kShfAlloc)) continue;
-        if ((em.in_pin >> i) & 1u) {
+        if (em.in_pin[i]) {
             em.sec_base[i] = em.pin_va[i];
             continue;
         }
@@ -260,7 +260,7 @@ void place_sections(elf_meta_t& em, uint32_t code_run, uint32_t data_run) noexce
         const uint32_t al  = s.addralign ? s.addralign : 4u;
         used = align_up(used, al);
         em.sec_base[i] = (to_data ? data_run : code_run) + used;
-        if (to_data) em.in_data |= (uint64_t(1u) << i);
+        if (to_data) em.in_data[i] = true;
         if (!to_data && s.type == kShtArmExidx) ex += s.size / 8u;
         if (s.type == kShtInitArray && s.size >= 4u) {
             em.init_base  = em.sec_base[i];
@@ -516,6 +516,7 @@ bool loader_engine::init(const loader_config& cfg) noexcept {
     std::memset(apps_, 0, sizeof(apps_));
     veneer_count_     = 0u;
     data_slot_count_  = 0u;
+    data_page_count_  = 0u;
     sym_lookups_      = 0u;
     sym_probes_       = 0u;
     weak_overrides_   = 0u;
@@ -564,15 +565,17 @@ bool loader_engine::init(const loader_config& cfg) noexcept {
                     if (rec.name_off >= hdr.import_bytes) continue;
                     const char* nm = reinterpret_cast<const char*>(iblob + rec.name_off);
                     if (rec.veneer_slot & kImportIsData) {
-                        const uint32_t dk = rec.veneer_slot & ~kImportIsData;
-                        if (dk < kMaxDataSlots) {
-                            auto& ds   = data_slots_[dk];
-                            ds.in_use  = true;
-                            ds.hash    = rec.hash;
-                            ds.machine = cfg_.machine;
-                            std::snprintf(ds.name, sizeof(ds.name), "%s", nm);
-                            if (dk + 1u > data_slot_count_) data_slot_count_ = dk + 1u;
-                        }
+                        const data_ref r = data_ref::unpack(rec.veneer_slot);
+                        if (!r.valid()) continue;
+                        auto& ds = data_slots_[r.slot];
+                        if (r.page + 1u > data_page_count_) data_page_count_ = r.page + 1u;
+                        if (r.slot + 1u > data_slot_count_) data_slot_count_ = r.slot + 1u;
+                        if (ds.in_use && ds.pages >= r.pages) continue; // Two libraries: the larger place.
+                        ds.in_use = true;
+                        ds.hash   = rec.hash;
+                        ds.page   = static_cast<uint16_t>(r.page);
+                        ds.pages  = static_cast<uint16_t>(r.pages);
+                        std::snprintf(ds.name, sizeof(ds.name), "%s", nm);
                         continue;
                     }
                     if (rec.veneer_slot < kMaxVeneerSlots) {
@@ -644,41 +647,39 @@ bool loader_engine::get_or_alloc_veneer(std::string_view name, uint32_t& out_slo
     return true;
 }
 
-bool loader_engine::find_data_slot(std::string_view name, uint32_t& out_slot,
-                                   uint32_t& out_va) const noexcept {
+bool loader_engine::find_data_slot(std::string_view name, data_ref& out) const noexcept {
     const uint32_t h = fnv1a_32(name.data(), name.size());
     for (uint32_t k = 0u; k < data_slot_count_; ++k) {
-        if (data_slots_[k].in_use && data_slots_[k].hash == h &&
-            std::strlen(data_slots_[k].name) == name.size() &&
-            std::memcmp(data_slots_[k].name, name.data(), name.size()) == 0) {
-            out_slot = k;
-            out_va   = cfg_.share_va_end - (k + 1u) * flash_store::kSectorBytes;
+        const data_slot_t& ds = data_slots_[k];
+        if (ds.in_use && ds.hash == h && name == ds.name) {
+            out = data_ref{k, ds.page, ds.pages};
             return true;
         }
     }
     return false;
 }
 
-bool loader_engine::get_or_alloc_data_slot(std::string_view name, uint32_t& out_slot,
-                                           uint32_t& out_va) noexcept {
-    if (find_data_slot(name, out_slot, out_va)) return true;
-    if (data_slot_count_ >= kMaxDataSlots) return false;
-    if (cfg_.share_va_end <= cfg_.share_va_base ||
-        (cfg_.share_va_end - cfg_.share_va_base) <
-            (data_slot_count_ + 2u) * flash_store::kSectorBytes) {
+bool loader_engine::get_or_alloc_data_slot(std::string_view name, uint32_t bytes, data_ref& out) noexcept {
+    uint32_t pages = round_up_sector(bytes ? bytes : 1u) / flash_store::kSectorBytes;
+    const bool known = find_data_slot(name, out);
+    if (known && out.pages >= pages) return true;
+    if (name.size() >= sizeof(data_slots_[0].name) || pages > kMaxDataPages - data_page_count_ ||
+        (!known && data_slot_count_ >= kMaxDataSlots) ||
+        cfg_.share_va_end < cfg_.share_va_base + (kMaxDataPages + 1u) * flash_store::kSectorBytes) {
         return false;
     }
-    const uint32_t k  = data_slot_count_++;
-    data_slot_t&   ds = data_slots_[k];
-    ds                = data_slot_t{};
-    ds.in_use         = true;
-    ds.hash           = fnv1a_32(name.data(), name.size());
-    ds.machine        = cfg_.machine;
-    const size_t cp   = (name.size() < sizeof(ds.name) - 1u) ? name.size() : (sizeof(ds.name) - 1u);
-    std::memcpy(ds.name, name.data(), cp);
-    ds.name[cp] = '\0';
-    out_slot    = k;
-    out_va      = cfg_.share_va_end - (k + 1u) * flash_store::kSectorBytes;
+    // A slot that grows leaves its old pages unused: an idle library may still
+    // have their address. It is linked again before an app uses it.
+    const uint32_t k = known ? out.slot : data_slot_count_++;
+    data_page_count_ += pages;
+    data_slot_t& ds = data_slots_[k];
+    ds              = data_slot_t{};
+    ds.in_use       = true;
+    ds.hash         = fnv1a_32(name.data(), name.size());
+    ds.page         = static_cast<uint16_t>(data_page_count_ - 1u);
+    ds.pages        = static_cast<uint16_t>(pages);
+    std::memcpy(ds.name, name.data(), name.size());
+    out = data_ref{k, ds.page, ds.pages};
     return true;
 }
 
@@ -835,9 +836,9 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
 
     // For FK_APP: pin any App variable / RTTI section imported as data by a .lib
     // onto its reserved per-ASID tlb-smmu page before placing sections.
-    uint32_t npins = 0u;
+    uint32_t pin_bytes = 0u; // all of them, each in whole pages
     if (kind == flash_kind::app && ndep > 0u) {
-        struct req_t { uint32_t hash; uint32_t va; const char* name; };
+        struct req_t { uint32_t hash; uint32_t va; uint32_t bytes; const char* name; };
         req_t    reqs[kMaxAppDataMaps]{};
         uint32_t nreq = 0u;
         for (uint32_t d = 0u; d < ndep; ++d) {
@@ -849,16 +850,17 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
                 flash_import_rec rec{};
                 std::memcpy(&rec, iblob + j * sizeof(rec), sizeof(rec));
                 if (!(rec.veneer_slot & kImportIsData) || rec.name_off >= sh->hdr.import_bytes) continue;
-                const uint32_t dk = rec.veneer_slot & ~kImportIsData;
-                if (dk >= kMaxDataSlots) return status::flash_error;
-                const uint32_t va = cfg_.share_va_end - (dk + 1u) * flash_store::kSectorBytes;
+                const data_ref dref = data_ref::unpack(rec.veneer_slot);
+                if (!dref.valid()) return status::flash_error;
+                const uint32_t va = data_va(dref);
                 bool dup = false;
                 for (uint32_t r = 0u; r < nreq; ++r) {
                     if (reqs[r].va == va) { dup = true; break; }
                 }
                 if (!dup) {
                     if (nreq >= kMaxAppDataMaps) return status::too_many_veneers;
-                    reqs[nreq++] = req_t{rec.hash, va, reinterpret_cast<const char*>(iblob + rec.name_off)};
+                    reqs[nreq++] = req_t{rec.hash, va, dref.pages * flash_store::kSectorBytes,
+                                         reinterpret_cast<const char*>(iblob + rec.name_off)};
                 }
             }
         }
@@ -881,16 +883,16 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
                 const uint32_t h = fnv1a_32(nm.data(), nm.size());
                 for (uint32_t r = 0u; r < nreq; ++r) {
                     if (reqs[r].hash != h || nm != reqs[r].name) continue;
-                    // Must sit at offset 0 of its own <= 4 KB section (-fdata-sections).
-                    if (val != 0u || em.sh[shndx].size > flash_store::kSectorBytes ||
-                        (((em.in_pin >> shndx) & 1u) && em.pin_va[shndx] != reqs[r].va)) {
+                    // Must sit at offset 0 of its own section (-fdata-sections).
+                    if (val != 0u || em.sh[shndx].size > reqs[r].bytes ||
+                        (em.in_pin[shndx] && em.pin_va[shndx] != reqs[r].va)) {
                         std::snprintf(last_symbol_, sizeof(last_symbol_), "%s", reqs[r].name);
                         return status::data_import;
                     }
-                    if (!((em.in_pin >> shndx) & 1u)) {
-                        em.in_pin        |= (uint64_t(1u) << shndx);
+                    if (!em.in_pin[shndx]) {
+                        em.in_pin[shndx]  = true;
                         em.pin_va[shndx]  = reqs[r].va;
-                        ++npins;
+                        pin_bytes += round_up_sector(em.sh[shndx].size);
                     }
                 }
             }
@@ -992,7 +994,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     const uint32_t imp_off    = round_up_sector(exp_off + exp_bytes);
     const uint32_t tpl_off    = round_up_sector(imp_off + imp_bytes);
     const uint32_t dmap_off   = round_up_sector(tpl_off + share_sz);
-    const uint32_t total_ext  = round_up_sector(dmap_off + npins * flash_store::kSectorBytes);
+    const uint32_t total_ext  = dmap_off + pin_bytes;
 
     uint32_t extent_off = 0u;
     if (!cfg_.flash->alloc_extent(total_ext, extent_off)) return status::flash_error;
@@ -1000,8 +1002,8 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     uint32_t data_run = data_run_override;
     if (kind == flash_kind::shlib) {
         const uint32_t shlib_va_end =
-            (cfg_.share_va_end > kMaxDataSlots * flash_store::kSectorBytes)
-                ? (cfg_.share_va_end - kMaxDataSlots * flash_store::kSectorBytes)
+            (cfg_.share_va_end > kMaxDataPages * flash_store::kSectorBytes)
+                ? (cfg_.share_va_end - kMaxDataPages * flash_store::kSectorBytes)
                 : cfg_.share_va_end;
         if (!cfg_.flash->alloc_share_va(cfg_.share_va_base, shlib_va_end, share_sz, data_run)) {
             return status::out_of_memory;
@@ -1023,7 +1025,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
         }
         std::memset(dbuf, 0, dcap);
         for (uint16_t i = 0u; i < em.shnum; ++i) {
-            if (!((em.in_data >> i) & 1u) || em.sh[i].size == 0u) continue;
+            if (!em.in_data[i] || em.sh[i].size == 0u) continue;
             const uint32_t rel = em.sec_base[i] - data_run;
             if (em.sh[i].type != kShtNobits) {
                 if (!src_read(src, em.sh[i].offset, dbuf + rel, em.sh[i].size)) {
@@ -1104,18 +1106,18 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
             }
             // External App symbol! Data/RTTI -> per-ASID tlb-smmu slot; function -> SRAM veneer.
             uint32_t slot = 0u, addr = 0u;
-            const bool is_data_imp =
-                find_data_slot(nm, slot, addr) ||
-                (cur_app_is_data_ && cur_app_is_data_(cur_app_data_ctx_, nm));
-            if (is_data_imp) {
-                if (!get_or_alloc_data_slot(nm, slot, addr)) {
+            data_ref       dref{};
+            const uint32_t dbytes = cur_app_data_size_ ? cur_app_data_size_(cur_app_data_ctx_, nm) : 0u;
+            if (dbytes != 0u || find_data_slot(nm, dref)) {
+                if (!get_or_alloc_data_slot(nm, dbytes, dref)) {
+                    std::snprintf(last_symbol_, sizeof(last_symbol_), "%.*s", static_cast<int>(nm.size()), nm.data());
                     cleanup_all();
                     return status::too_many_veneers;
                 }
-                (void)symidx.insert(nm, addr, sym_index::bind_t::veneer, true);
+                (void)symidx.insert(nm, data_va(dref), sym_index::bind_t::veneer, true);
                 if (imp_list && imp_cnt < nimp) {
                     imp_list[imp_cnt++] =
-                        pending_imp{fnv1a_32(nm.data(), nm.size()), slot | kImportIsData, si};
+                        pending_imp{fnv1a_32(nm.data(), nm.size()), dref.pack(), si};
                 }
             } else {
                 if (!get_or_alloc_veneer(nm, slot, addr)) {
@@ -1235,7 +1237,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
         const shdr_t& rsh = em.sh[i];
         if (rsh.type != (is_rela ? kShtRela : kShtRel)) continue;
         const uint16_t tgt = static_cast<uint16_t>(rsh.info);
-        if (tgt >= em.shnum || !((em.in_data >> tgt) & 1u)) continue;
+        if (tgt >= em.shnum || !em.in_data[tgt]) continue;
         hi20_cache hic{};
         for (uint32_t o = 0u; o + rel_entsz <= rsh.size; o += rel_entsz) {
             uint8_t rb[12]{};
@@ -1294,7 +1296,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     for (uint16_t i = 0u; i < em.shnum; ++i) {
         const shdr_t& tsh = em.sh[i];
         if (!(tsh.flags & kShfAlloc) || (tsh.flags & kShfWrite) ||
-            ((em.in_pin >> i) & 1u) || tsh.size == 0u) {
+            em.in_pin[i] || tsh.size == 0u) {
             continue;
         }
         const uint32_t base_rel = em.sec_base[i] - code_run;
@@ -1504,20 +1506,28 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     // 5b. Relocate and write per-ASID Lib->App data/RTTI pages @ dmap_off (FK_APP).
     uint32_t dmap_va[kMaxAppDataMaps]{};
     uint32_t dmap_rel[kMaxAppDataMaps]{};
+    uint32_t dmap_len[kMaxAppDataMaps]{};
     uint32_t dmap_cnt = 0u;
-    if (npins > 0u) {
+    if (pin_bytes > 0u) {
         uint32_t page_off = dmap_off;
         for (uint16_t i = 0u; i < em.shnum; ++i) {
-            if (!((em.in_pin >> i) & 1u)) continue;
-            const shdr_t& tsh = em.sh[i];
-            std::memset(sector_buf, 0, flash_store::kSectorBytes);
-            if (tsh.type != kShtNobits && tsh.size > 0u) {
-                if (!src_read(src, tsh.offset, sector_buf, tsh.size)) {
+            if (!em.in_pin[i]) continue;
+            const shdr_t&  tsh   = em.sh[i];
+            const uint32_t bytes = round_up_sector(tsh.size);
+            if (dmap_cnt >= kMaxAppDataMaps || page_off + bytes > dmap_off + pin_bytes) {
+                cleanup_stream();
+                return status::too_many_veneers;
+            }
+            for (uint32_t at = 0u; at < bytes; at += flash_store::kSectorBytes) { // page by page
+                std::memset(sector_buf, 0, flash_store::kSectorBytes);
+                const uint32_t left = tsh.size - at;
+                const uint32_t part = left < flash_store::kSectorBytes ? left : flash_store::kSectorBytes;
+                if (tsh.type != kShtNobits && !src_read(src, tsh.offset + at, sector_buf, part)) {
                     cleanup_stream();
                     return status::io_error;
                 }
                 hi20_cache hic{};
-                for (uint16_t j = 0u; j < em.shnum; ++j) {
+                for (uint16_t j = 0u; j < em.shnum && tsh.type != kShtNobits; ++j) {
                     const shdr_t& rsh = em.sh[j];
                     if (rsh.type != (is_rela ? kShtRela : kShtRel) || rsh.info != i) continue;
                     for (uint32_t o = 0u; o + rel_entsz <= rsh.size; o += rel_entsz) {
@@ -1529,11 +1539,12 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
                         const uint32_t ro = rd32_le(rb + 0);
                         const uint32_t ri = rd32_le(rb + 4);
                         const uint32_t ra = is_rela ? rd32_le(rb + 8) : 0u;
-                        if (ro + 4u > flash_store::kSectorBytes) {
+                        if (ro + 4u <= at || ro >= at + flash_store::kSectorBytes) continue;
+                        if (ro < at || ro + 4u > at + flash_store::kSectorBytes) { // in two pages: packed data
                             cleanup_stream();
-                            return status::bad_section;
+                            return status::unsupported_reloc;
                         }
-                        auto* pp = reinterpret_cast<std::byte*>(sector_buf + ro);
+                        auto* pp = reinterpret_cast<std::byte*>(sector_buf + (ro - at));
                         if (auto st = apply_one_reloc(is_rela, rsh, em.sec_base[i], ro, ri, ra, pp, hic);
                             st != status::ok) {
                             cleanup_stream();
@@ -1541,17 +1552,16 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
                         }
                     }
                 }
+                if (!cfg_.flash->erase_and_program_sector(extent_off + page_off + at, sector_buf)) {
+                    cleanup_stream();
+                    return status::flash_error;
+                }
             }
-            if (!cfg_.flash->erase_and_program_sector(extent_off + page_off, sector_buf)) {
-                cleanup_stream();
-                return status::flash_error;
-            }
-            if (dmap_cnt < kMaxAppDataMaps) {
-                dmap_va[dmap_cnt]  = em.pin_va[i];
-                dmap_rel[dmap_cnt] = page_off;
-                ++dmap_cnt;
-            }
-            page_off += flash_store::kSectorBytes;
+            dmap_va[dmap_cnt]  = em.pin_va[i];
+            dmap_rel[dmap_cnt] = page_off;
+            dmap_len[dmap_cnt] = bytes;
+            ++dmap_cnt;
+            page_off += bytes;
         }
     }
 
@@ -1591,6 +1601,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     for (uint32_t m = 0u; m < dmap_cnt; ++m) {
         out_hdr.data_map_va[m]  = dmap_va[m];
         out_hdr.data_map_off[m] = dmap_rel[m];
+        out_hdr.data_map_bytes[m] = dmap_len[m];
     }
     if (kind == flash_kind::app) {
         uint32_t ent_addr = 0u;
@@ -1612,7 +1623,7 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     dent.key_crc      = key_crc;
     dent.extent_off   = extent_off;
     dent.extent_bytes = total_ext;
-    dent.share_va     = (kind == flash_kind::shlib) ? data_run : 0u;
+    dent.share_va     = data_run; // FK_APP: the address of its globals, one copy for each
     dent.share_bytes  = (kind == flash_kind::shlib) ? share_sz : 0u;
     dent.machine      = cfg_.machine;
     dent.kind         = static_cast<uint8_t>(kind);
@@ -2001,11 +2012,11 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         uint32_t             stride;
         uint32_t             nsyms;
     } dprobe{src, &symtab, &strtab, stride, nsyms};
-    auto app_is_data_fn = [](void* p, std::string_view nm) noexcept -> bool {
+    auto app_data_size_fn = [](void* p, std::string_view nm) noexcept -> uint32_t {
         const auto* c = static_cast<const app_data_probe_ctx*>(p);
         for (uint32_t i = 1u; i < c->nsyms; ++i) {
             uint8_t se[kSymSize];
-            if (!src_read(*c->src, c->symtab->offset + i * c->stride, se, kSymSize)) return false;
+            if (!src_read(*c->src, c->symtab->offset + i * c->stride, se, kSymSize)) return 0u;
             const uint8_t  bind  = se[12] >> 4;
             const uint8_t  stype = se[12] & 0xFu;
             const uint16_t shndx = rd16_le(se + 14);
@@ -2017,16 +2028,17 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
             char nb[384];
             std::string_view sn;
             if (read_strtab_name(*c->src, *c->strtab, no, nb, sizeof(nb), sn) && sn == nm) {
-                return true;
+                const uint32_t size = rd32_le(se + 8);
+                return size ? size : 1u;
             }
         }
-        return false;
+        return 0u;
     };
     struct probe_guard {
         loader_engine& eng;
-        ~probe_guard() noexcept { eng.cur_app_is_data_ = nullptr; eng.cur_app_data_ctx_ = nullptr; }
+        ~probe_guard() noexcept { eng.cur_app_data_size_ = nullptr; eng.cur_app_data_ctx_ = nullptr; }
     } pg{*this};
-    cur_app_is_data_  = app_is_data_fn;
+    cur_app_data_size_ = app_data_size_fn;
     cur_app_data_ctx_ = &dprobe;
 
     // List all .lib files of this ISA on SD card.
@@ -2142,9 +2154,9 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         }
     }
 
-    // If any attached .lib was cached earlier with a jump veneer for a symbol
-    // that this app exports as data/RTTI (STT_OBJECT), promote it to a tlb-smmu
-    // data slot and relink the idle .lib once.
+    // A library linked earlier, for another app, may hold for a variable of this
+    // app a jump, too few pages, or pages that the slot has left since: then
+    // it is linked again. Not possible while another app runs it.
     bool promoted_any = false;
     for (uint32_t a = 0u; a < nattached; ++a) {
         shlib_handle* sh = attached[a];
@@ -2155,16 +2167,23 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         for (uint32_t j = 0u; j < sh->hdr.import_count; ++j) {
             flash_import_rec rec{};
             std::memcpy(&rec, iblob + j * sizeof(rec), sizeof(rec));
-            if ((rec.veneer_slot & kImportIsData) || rec.name_off >= sh->hdr.import_bytes) continue;
-            const char* nm = reinterpret_cast<const char*>(iblob + rec.name_off);
-            if (!app_is_data_fn(&dprobe, nm)) continue;
+            if (rec.name_off >= sh->hdr.import_bytes) continue;
+            const char*    nm   = reinterpret_cast<const char*>(iblob + rec.name_off);
+            const uint32_t size = app_data_size_fn(&dprobe, nm);
+            if (size == 0u) continue;
+            data_ref now{};
+            if ((rec.veneer_slot & kImportIsData) && find_data_slot(nm, now) &&
+                now == data_ref::unpack(rec.veneer_slot) &&
+                size <= now.pages * flash_store::kSectorBytes) {
+                continue;
+            }
             if (sh->refcount > 0u) {
                 std::snprintf(last_symbol_, sizeof(last_symbol_), "%s", nm);
                 close_app();
                 return status::data_import;
             }
-            uint32_t ds = 0u, dva = 0u;
-            if (!get_or_alloc_data_slot(nm, ds, dva)) {
+            if (!get_or_alloc_data_slot(nm, size, now)) {
+                std::snprintf(last_symbol_, sizeof(last_symbol_), "%s", nm);
                 close_app();
                 return status::too_many_veneers;
             }
@@ -2313,7 +2332,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         for (uint32_t m = 0u; m < app.hdr.data_map_count && m < kMaxAppDataMaps; ++m) {
             const uint8_t* tpl = cfg_.flash->xip_ptr(app.extent_off + app.hdr.data_map_off[m]);
             if (!cfg_.tlb.map_shlib_cow(cfg_.tlb.ctx, app.tlb_space,
-                                        app.hdr.data_map_va[m], flash_store::kSectorBytes, tpl)) {
+                                        app.hdr.data_map_va[m], app.hdr.data_map_bytes[m], tpl)) {
                 unload_app(&app);
                 return status::out_of_memory;
             }
@@ -2446,6 +2465,7 @@ bool loader_engine::reset_cache() noexcept {
     std::memset(data_slots_, 0, sizeof(data_slots_));
     veneer_count_     = 0u;
     data_slot_count_  = 0u;
+    data_page_count_  = 0u;
     shlib_links_      = 0u;
     shlib_cache_hits_ = 0u;
     app_links_        = 0u;

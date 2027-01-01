@@ -24,7 +24,7 @@ The earlier full Unix-like prototype (`RP2350-UnixMixt`) proved that a Software 
 
 | Problem in the Full Unix-Like OS | Plain-English Impact | How `Agy-ShLib` Fixes It |
 |---|---|---|
-| **1. Too big (~13,500 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **184–224 KB firmware image** (about 5,700 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
+| **1. Too big (~13,500 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **202–245 KB firmware image** (about 5,700 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
 | **2. Shared libraries were copied over and over** | On no-PSRAM boards, ordinary `.lib` files were linked separately inside *every* app that used them — wasting Flash and relinking time. | **Single-copy by default (`FK_SHLIB`):** every `.lib` links **once** in **one** Flash location and is reused by every app. |
 | **3. Libraries couldn't freely call back into apps** | A single-copy shared library (`FK_LIBSHARE`) could not import symbols from a main app (e.g., subclassing an app's C++ virtual base class or calling an app-implemented method). | **Adaptive SRAM Veneers** let one Flash copy of a library call into *any* active app — even multiple apps concurrently — with zero Flash rewrites! |
 | **4. Slow linear symbol search & missing C++ ODR rules** | `scl::reloc` scanned `.symtab` linearly on every external reference and treated weak (`STB_WEAK`) and strong (`STB_GLOBAL`) C++ symbols identically. | **Unified FNV-1a Symbol Index** resolves symbols in **~1.01–1.09 probes ($O(1)$)** and enforces `STB_GLOBAL > STB_WEAK` canonical C++ vtable/RTTI rules. |
@@ -94,7 +94,7 @@ Both branches run the **exact same `agy-shlib/` architecture**, automatically ad
 |---|---|---|
 | **QSPI Flash / XIP Store** | 4 MB Flash → **3.5 MB** store (Pico 2) / 16 MB → **15.5 MB** (WeAct) | 16 MB Flash → **15.5 MB** persistent XIP store |
 | **Firmware Flash Size (measured)** | **183.9 KB** ARM / **222.2 KB** RISC-V | **185.2 KB** ARM / **224.0 KB** RISC-V |
-| **Tier 0 Dynamic SRAM Arena (measured)** | **248 KB** ARM (`62` elastic frames) / **220 KB** RISC-V (`55` frames) | **372 KB** ARM (`93` elastic frames) / **348 KB** RISC-V (`87` frames) — **+128 KB reclaimed!** |
+| **Tier 0 Dynamic SRAM Arena (measured)** | **236 KB** ARM (`59` elastic frames) / **208 KB** RISC-V (`52` frames) | **360 KB** ARM (`90` elastic frames) / **336 KB** RISC-V (`84` frames) — **+128 KB reclaimed!** |
 | **L2 Page Tables (2 KB each)** | 48 tables (**96 KB SRAM**) → **32 MB VRAM** | 256 tables (**512 KB PSRAM** @ `0x11000000`, 0 B SRAM!) → **256 MB VRAM** |
 | **Fixed Shared-Lib VA Window** | **4 MB** (`0x61B00000`–`0x61EFFFFF`) | **15 MB** (`0x6F000000`–`0x6FEFFFFF`) |
 | **Swap Bitmap (1 GB max)** | 32 KB in SRAM | 32 KB at top of PSRAM (`0x117F8000`, **0 B SRAM!**) |
@@ -204,7 +204,7 @@ cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm # Optional 
 4. At boot, the firmware initializes `mem_mgr` (auto-detecting 8 MB PSRAM when present), starts `libtlb_smmu` + Core 1 SMP, mounts FAT32, initializes the Flash XIP store, auto-runs `app_alpha`, `app_beta`, `app_gamma`, and warm-reloads `app_alpha`, printing full live telemetry:
    ```text
    === Agy-ShLib Status (RP2350 + 8 MB QMI PSRAM) ===
-     Tier 0 SRAM : 372 KB total, ... pages lent (TLB floor 16)
+     Tier 0 SRAM : 360 KB total, ... pages lent (TLB floor 16)
      Tier 1 PSRAM: ACTIVE (8 MB QMI) @ 125 MHz (dyn pool .../1024 KB, L2 512 KB -> 256 MB VRAM, swap 6624 KB)
      Tiered Swap : PSRAM fast R=... W=... | SD cold R=... W=...
      Flash XIP   : 15872 KB store, ..., 1 shlibs (1-copy), 3 apps
@@ -256,10 +256,10 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 31 passed, 0 failed | 32 passed, 0 failed | 7,852 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 30 passed, 0 failed | 31 passed, 0 failed | 5,392 B |
-| Pico 2 (no PSRAM) | ARM | 31 passed, 0 failed | 32 passed, 0 failed | 7,692 B |
-| Pico 2 (no PSRAM) | RISC-V | 30 passed, 0 failed | 31 passed, 0 failed | 5,520 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 39 passed, 0 failed | 40 passed, 0 failed | 7,716 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 38 passed, 0 failed | 39 passed, 0 failed | 5,440 B |
+| Pico 2 (no PSRAM) | ARM | 39 passed, 0 failed | 40 passed, 0 failed | 7,556 B |
+| Pico 2 (no PSRAM) | RISC-V | 38 passed, 0 failed | 39 passed, 0 failed | 5,392 B |
 | WeAct RP2350B (no PSRAM, prior suite) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
 | WeAct RP2350B (no PSRAM, prior suite) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
@@ -269,14 +269,15 @@ On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory
 
 ## 7.2 Limits
 
-- **A library CAN use an app's variables and type information (RTTI), up to 4 KB per symbol** (up to 32 slots total, 16 per app), when the app is built with `-fdata-sections -T agy_app_rel.ld` (the default for all `.elf` apps). Each imported app variable or `_ZTI*` record gets its own per-ASID 4 KB `tlb-smmu` page, so concurrent apps stay isolated while sharing one copy of the library. Objects larger than 4 KB (or apps built without `-fdata-sections`) are refused cleanly with `data_import` and the symbol's name. For hot values, a getter function is still faster than a ~2 µs virtual-memory trap.
+- **A library CAN use an app's variables and type information (RTTI)** (up to 32 in total, 16 per app, and 512 KB for all together), when the app is built with `-fdata-sections -T agy_app_rel.ld` (the default for all `.elf` apps). Each imported app variable or `_ZTI*` record gets its own per-ASID `tlb-smmu` pages, so concurrent apps stay isolated while sharing one copy of the library. Apps built without `-fdata-sections` are refused cleanly with `data_import` and the symbol's name. For hot values, a getter function is still faster than a ~2 µs virtual-memory trap.
 - **The loader looks at the first 64 `.lib` files of the ISA on the card.** Names may have up to 23 characters.
 - **A module can use only the functions that the firmware gives,** and those of other modules, among them `libcxx.lib`. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
-- **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map` and many others, one copy for all apps. Not there: `<iostream>`, `<sstream>`, `std::format`, `std::thread`, `std::mutex`, `thread_local`, `std::stod`, `to_string(double)`, the clocks of `<chrono>`, `std::any`. The full list, with what to use instead: `cpp-agy.md`, section 5.5.
+- **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map` and many others, one copy for all apps. Not there: `<iostream>`, `<sstream>`, `std::format`, `std::thread`, `std::mutex`, `thread_local`, and a date (the clocks count from the start of the board). The full list, with what to use instead: `cpp-agy.md`, section 5.5.
 - **`std::atomic` works between threads on both cores,** in apps and libraries, with three limits: it is slow in a library (virtual memory), not safe in the PSRAM, and 8 bytes or more use a mutex, so never in an interrupt.
 - **A `std::shared_ptr` used by two threads needs a lock** (`agy::rtos::Mutex`): its counter is not atomic.
 - **Stacks are small:** 8 KB for an app, 6 KB for a thread unless it asks for more. Big data goes in virtual memory (`agy_vmalloc`).
+- **The same app may run more than once at the same time.** Each has its own variables, and its own linked copy in the Flash.
 - **Two libraries that need each other** are not linked as one unit: one of them reaches the other through an SRAM veneer, so this works for functions, not for variables or type information.
 - **A changed file is noticed at the next start of an app.** A library that is in use stays as it is until the last app that uses it ends. A changed library also relinks the libraries that use it, and a changed firmware relinks everything.
 
-Why these limits exist, and how to write a test that respects them: `cpp-agy.md`.
+Why these limits exist, and how to write a test that respects them: `cpp-agy.md`. All the tests, and what each one brings: section 12 there.

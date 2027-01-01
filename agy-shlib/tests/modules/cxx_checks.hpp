@@ -6,7 +6,9 @@
 #include "../../examples/agy_rtos.hpp"
 
 #include <algorithm>
+#include <any>
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
@@ -14,6 +16,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <memory_resource>
 #include <numeric>
 #include <set>
 #include <unordered_map>
@@ -103,6 +106,25 @@ inline bool atomic_checks(Atomics& a) {
            a.i.is_lock_free() && !a.l.is_lock_free();
 }
 
+// Each thread writes and reads its own numbers; printf's part for them is shared.
+static void* double_worker(void* p) {
+    int&      result = *static_cast<int*>(p);
+    const int seed   = result;
+    int       bad    = 0;
+    char      text[40];
+    for (int i = 0; i < 300; ++i) {
+        const double x = (seed + i) * 1.0009765625;
+        std::snprintf(text, sizeof(text), "%.17g", x);
+        bad += std::strtod(text, nullptr) != x;
+        if (i % 16 == 0) agy::rtos::yield();
+    }
+    result = bad;
+    return nullptr;
+}
+
+struct alignas(32) Wide { char b[32]; };
+struct alignas(256) Page { char b[4096]; };
+
 inline int cxx_checks(int seed, const char* name) {
     // 1. vector, sort, numeric, function
     std::vector<int> v;
@@ -177,5 +199,76 @@ inline int cxx_checks(int seed, const char* name) {
     const auto from_new = std::make_unique<Atomics>();
     const bool psram    = (reinterpret_cast<uintptr_t>(from_new.get()) >> 24) == 0x11u; // no std::atomic there
     if (!psram && !atomic_checks(*from_new)) return 17;
+
+    // 9. Text and floating numbers, both ways; two threads at once
+    if (std::to_string(seed + 0.25) != std::to_string(seed) + ".250000" || std::to_string(-1.5f) != "-1.500000") return 18;
+    size_t used = 0;
+    if (std::stod("  -12.5e1xy", &used) != -125.0 || used != 9 || std::stof("0.1") != 0.1f || std::stod("0x1.8p3") != 12.0) return 19;
+    if (std::strtod("1.7976931348623157e308", nullptr) != 1.7976931348623157e308 || std::strtod("5e-324", nullptr) == 0.0 ||
+        std::strtod("9007199254740993", nullptr) != 9007199254740992.0 || std::stod("0.3") != 0.3) return 20;
+    got = 0;
+    try { (void)std::stod("1e999"); } catch (const std::out_of_range&) { got = 1; }
+    try { (void)std::stod("no"); } catch (const std::invalid_argument&) { got += 2; }
+    if (got != 3) return 21;
+    int wrong[2] = {seed, seed + 1000};
+    {
+        agy::rtos::Thread a("d1", double_worker, &wrong[0]), b("d2", double_worker, &wrong[1]);
+    }
+    if (wrong[0] || wrong[1]) return 22;
+
+    // 10. Time
+    using namespace std::chrono;
+    const auto t0 = steady_clock::now();
+    agy::rtos::sleep_ms(20);
+    const auto took = duration_cast<microseconds>(steady_clock::now() - t0).count();
+    if (took < 18000 || took > 2000000 || system_clock::now().time_since_epoch().count() <= 0) return 23;
+    for (auto last = steady_clock::now(); last < t0 + 30ms;) { // never back
+        const auto now = steady_clock::now();
+        if (now < last) return 24;
+        last = now;
+        agy::rtos::yield();
+    }
+
+    // 11. Alignment: small, large, arrays; and the usual one
+    {
+        std::vector<std::unique_ptr<Wide>> w16;
+        for (int i = 0; i < 20; ++i) {
+            w16.push_back(std::make_unique<Wide>());
+            w16.back()->b[0] = static_cast<char>(i);
+            if (reinterpret_cast<uintptr_t>(w16.back().get()) % alignof(Wide) != 0) return 25;
+        }
+        for (int i = 0; i < 20; ++i) if (w16[i]->b[0] != i) return 26;
+        const auto big = std::make_unique<Page[]>(3); // virtual memory
+        big[2].b[255]  = 7;
+        std::vector<Wide> many(9);
+        if (reinterpret_cast<uintptr_t>(big.get()) % alignof(Page) != 0 || reinterpret_cast<uintptr_t>(many.data()) % alignof(Wide) != 0) return 27;
+        for (size_t n = 1; n < 60; n += 7) {
+            const std::unique_ptr<char[]> c(new char[n]);
+            if (reinterpret_cast<uintptr_t>(c.get()) % __STDCPP_DEFAULT_NEW_ALIGNMENT__ != 0) return 28;
+        }
+    }
+
+    // 12. std::any and std::pmr
+    std::any any = seed;
+    if (std::any_cast<int>(any) != seed) return 29;
+    any = std::string(name);
+    got = 0;
+    try { (void)std::any_cast<int>(any); } catch (const std::bad_any_cast&) { got = 1; }
+    try { (void)std::any_cast<double>(any); } catch (const std::bad_cast& e) { got += std::strlen(e.what()) > 5 ? 2 : 0; }
+    if (got != 3 || std::any_cast<std::string>(any) != name || any.type() != typeid(std::string)) return 30;
+    {
+        std::pmr::vector<int> plain;
+        for (int i = 0; i < 100; ++i) plain.push_back(i);
+        alignas(8) char                     room[512];
+        std::pmr::monotonic_buffer_resource first_room(room, sizeof(room)); // then from new
+        std::pmr::list<std::pmr::string>    words_in(&first_room);
+        for (int i = 0; i < 40; ++i) words_in.emplace_back("a text longer than fifteen");
+        std::pmr::unsynchronized_pool_resource pool;
+        std::pmr::map<int, int>                m(&pool);
+        for (int i = 0; i < 100; ++i) m[i * 7 % 100] = i;
+        const auto* at = reinterpret_cast<const char*>(&words_in.front());
+        if (plain[99] != 99 || words_in.size() != 40 || words_in.back().size() != 26 || at < room || at >= room + sizeof(room) ||
+            m.size() != 100 || m.at(7) != 1) return 31;
+    }
     return 0;
 }

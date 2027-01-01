@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 449 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 35 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 37 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 31 passed, 0 failed; after a restart 32 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 30 passed, 0 failed; after a restart 31 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 483 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 41 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 43 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 39 passed, 0 failed; after a restart 40 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 38 passed, 0 failed; after a restart 39 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -163,7 +163,7 @@ int main(int, char**) {
 
 The reasons are in section 5.
 
-- **A library may call functions of the app AND use its variables or class RTTI** (up to 4 KB per variable/RTTI record, up to 32 slots total / 16 per app), provided the app is built with `-fdata-sections -T agy-shlib/ld/agy_app_rel.ld` (the default for all `.elf` apps). Each such object gets its own per-ASID `tlb-smmu` page, so two concurrent apps stay isolated even while sharing one Flash copy of the library. Variables larger than 4 KB, or apps built without `-fdata-sections`, are still refused cleanly with `data_import` and the symbol's name. (For hot counters, a getter or library-owned class is still faster because virtual memory traps take ~2 µs.)
+- **A library may call functions of the app AND use its variables or class RTTI** (of any size up to 512 KB for all together; up to 32 variables in total, 16 per app), provided the app is built with `-fdata-sections -T agy-shlib/ld/agy_app_rel.ld` (the default for all `.elf` apps). Each such object gets its own per-ASID `tlb-smmu` pages, so two concurrent apps stay isolated even while sharing one Flash copy of the library. Apps built without `-fdata-sections` are still refused cleanly with `data_import` and the symbol's name. (For hot counters, a getter or library-owned class is still faster because virtual memory traps take ~2 µs.)
 - **Give every shared virtual class an out-of-line destructor** in its owning `.cpp` file, not in the header. Otherwise the library and the app can emit duplicate weak vtables/RTTI records.
 - **Use only functions that somebody gives:** the firmware (the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`), the C++ library `libcxx` (the list `agy-shlib/libcxx/symbols.txt`), or your own libraries. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
 - **Share a variable between threads with `std::atomic` or a mutex,** never with a plain variable or `volatile`. Section 5.6 has the limits.
@@ -191,15 +191,16 @@ App A has its `app_var` at one place, app B has its own at another. The library 
 **For variables** a jump does not work — reading a jump would read machine code instead of the number. Instead, Agy uses **`libtlb_smmu` per-ASID virtual pages**, with zero GOT and zero `-fpic`:
 
 1. Each `.elf` app is compiled with `-fdata-sections` and linked with `agy_app_rel.ld`, so each global variable (`.data.<sym>`, `.bss.<sym>`) sits alone at offset 0 of its own section.
-2. When a library imports an app data symbol (`STT_OBJECT`), the loader assigns it one fixed 4 KB virtual slot at the top of the shared-library window (`0x61EFF000` downward on 32 MB Pico 2; `0x6FEFF000` downward on 256 MB PSRAM; up to 32 slots total, 16 per app).
-3. Both the single-copy library and each app relocate that symbol to the **same virtual address `VA_k`**, while each app's `tlb-smmu` address space maps `VA_k` privately to its own relocated 4 KB page template. Two concurrent apps sharing `libvar` each read and write their own private `app_var` at `VA_k`!
-4. If the variable is **larger than 4 KB** (or the app was built without `-fdata-sections`), it cannot fit on one per-ASID page, so the loader refuses it cleanly with `data_import` and prints the symbol's name.
+2. When a library imports an app data symbol (`STT_OBJECT`), the loader gives it a fixed place at the top of the shared-library window (`0x61EFF000` downward on 32 MB Pico 2; `0x6FEFF000` downward on 256 MB PSRAM): as many 4 KB pages, one after the other, as the variable needs. There are up to 32 such places (16 per app) and 128 pages (512 KB) for all together.
+3. Both the single-copy library and each app relocate that symbol to the **same virtual address `VA_k`**, while each app's `tlb-smmu` address space maps `VA_k` privately to its own pages, with its own first values. Two concurrent apps sharing `libvar` each read and write their own private `app_var` at `VA_k`!
+4. If the variable shares its section with others (the app was built without `-fdata-sections`), its page would hold the others too, so the loader refuses it with `data_import` and prints its name.
+5. If a later app has a **larger** variable of the same name, the loader gives it a new, larger place and links the library again. It cannot do that while another app uses the library: then the new app is refused with `data_import`. Start it again when the other one has ended.
 
 **Tip:** Accessing a per-ASID `tlb-smmu` page traps into the software MMU (~2 µs), so for hot inner-loop values a getter function (like `int32_t app_limit()`) or passing a pointer is still much faster.
 
 ## 5.2 The Same for App Type Information (RTTI)
 
-`catch` and `dynamic_cast` read a small `type_info` record (`_ZTI*`), which is **data, not code** (typically 8–16 bytes, well under 4 KB). Because `agy_app_rel.ld` keeps `.rodata._ZTI*` in its own section, the exact same per-ASID `tlb-smmu` data-page mechanism lets a single-copy library subclass an **app-owned** base class, run `dynamic_cast`, and `throw`/`catch` across the boundary in **both** directions (ARM and RISC-V). Putting shared base classes in the library is still slightly faster (direct Flash XIP read, 0 µs trap), and remains good practice when convenient.
+`catch` and `dynamic_cast` read a small `type_info` record (`_ZTI*`), which is **data, not code** (typically 8–16 bytes). Because `agy_app_rel.ld` keeps `.rodata._ZTI*` in its own section, the exact same per-ASID `tlb-smmu` data-page mechanism lets a single-copy library subclass an **app-owned** base class, run `dynamic_cast`, and `throw`/`catch` across the boundary in **both** directions (ARM and RISC-V). Putting shared base classes in the library is still slightly faster (direct Flash XIP read, 0 µs trap), and remains good practice when convenient.
 
 ## 5.3 The Destructor Goes in the `.cpp` File
 
@@ -223,10 +224,10 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 
 | | Arm | RISC-V |
 |---|---:|---:|
-| Code in the Flash, one time | 37 KB | 57 KB |
-| Variables, for each app | 96 bytes | 100 bytes |
+| Code in the Flash, one time | 45 KB | 67 KB |
+| Variables, for each app | 108 bytes | 112 bytes |
 
-**What works** (the tests use each of these): `vector`, `string`, `map`, `set`, `list`, `unordered_map`, `function`, `unique_ptr`, `shared_ptr`, `sort`, `to_string`, `stoi`, the standard error classes such as `std::out_of_range`, and the usual functions of `<cmath>`, `<cstring>` and `<cstdlib>`. `deque`, `queue`, `variant`, `optional`, `<random>` and simple coroutines also find all they need; no test runs them yet.
+**What works** (the tests use each of these): `vector`, `string`, `map`, `set`, `list`, `unordered_map`, `function`, `unique_ptr`, `shared_ptr`, `sort`, `to_string` (also of a `float` or `double`), `stoi`, `stod`, `stof`, the clocks of `<chrono>`, `std::any`, `std::pmr`, `new` of types with a large alignment (`alignas(32)`, `alignas(256)`), the standard error classes such as `std::out_of_range`, and the usual functions of `<cmath>`, `<cstring>` and `<cstdlib>`. `deque`, `queue`, `variant`, `optional`, `<random>` and simple coroutines also find all they need; no test runs them yet.
 
 **What does not:**
 
@@ -235,12 +236,7 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 | `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, `std::latch`, `std::counting_semaphore` | The compiler has no threads for bare metal | `agy::rtos::Thread`, `Mutex`, `CondVar`, `Semaphore` |
 | `thread_local` | The firmware keeps no such memory for each thread | A local variable, or one object for each thread |
 | `std::cout`, `<iostream>`, `<fstream>`, `<sstream>`, `<filesystem>`, `std::regex`, `std::format` | Very large | `printf`, `snprintf` |
-| `std::stod`, `std::stof`, `strtod` | They keep memory that never comes back, and two threads could damage it | Your own small function |
-| `std::to_string` of a `float` or `double` | Needs `vsnprintf`, which the firmware does not give | `snprintf` |
-| The clocks of `<chrono>` (`steady_clock::now()`) | The firmware gives no clock to them | `agy_ticks_ms()` |
-| `std::any` | Parts of it are not in `libcxx` | `std::variant`, `std::optional` |
-| `std::pmr` without your own memory resource | The default resource is not in `libcxx` | The normal containers |
-| `new` of a type that needs more than 8 bytes of alignment (`alignas(16)`, `std::atomic` of a 16-byte `struct`) | An app's heap aligns to 8 bytes | A global variable, or the stack |
+| The date and the time of day | The board does not know them: `steady_clock` and `system_clock` both count from its start | `steady_clock` for measuring |
 | C++17 (`-std=gnu++17`) with `std::string` | There, more of `std::string` must come from the library | `-std=gnu++20`, as the tests |
 
 "Not there" means one of two things: the program does not compile, or the loader says `symbol_not_found` at the start.
@@ -248,6 +244,10 @@ On a PC, a program brings the C++ library with it or finds it on the system. An 
 **If the loader says `symbol_not_found <name>`:** add that name to `agy-shlib/libcxx/symbols.txt`, build, and copy the new `libcxx` to the card. If the compiler's library has the function, this is all.
 
 > **Be careful with `std::shared_ptr` and threads.** It counts its users, and this compiler counts without protection, because it believes that there is only one thread. If two threads copy or drop the same `shared_ptr` at the same moment, the count can be wrong, and the object is freed too early or never. Put an `agy::rtos::Mutex` around it; `std::atomic` inside the object does not help. `std::unique_ptr` has no counter and no such problem.
+
+**Numbers with a point.** `printf`, `snprintf` and `to_string` of a `float` or `double` use memory that all threads share, so the firmware lets only one thread at a time do it. Other texts do not wait. `stod`, `stof` and `strtod` are our own: exact, without any memory from the heap.
+
+**Time.** Both clocks count microseconds from a counter that the two cores share, so time never goes back when a thread moves to the other core.
 
 **Static objects** (`static std::map<...> words;`) work in apps and in libraries. Each app has its own, and their destructors run when the app ends, the last one first.
 
@@ -292,18 +292,21 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | Apps at the same time | 8 |
 | Libraries for one app, with those that they need | 16 |
 | Functions of apps that libraries call, all together | 128 |
-| App variables / RTTI imported by libraries (per-ASID 4 KB pages) | 32 total (16 per app) |
+| App variables / RTTI imported by libraries | 32 total (16 per app), 128 pages of 4 KB for all together |
+| Sections in one file | 128 |
 | RISC-V: apps and libraries with exceptions, loaded at the same time | 32 |
+
+**The same app may run more than once at the same time.** Each running copy has its own variables in the SRAM, and its code in the Flash holds their addresses, so the Flash keeps one linked copy for each. Up to two of them stay there when they do not run, and the next start links nothing.
 
 ## 5.9 In Short
 
 | Limit | Real reason | Can it change? |
 |---|---|---|
-| App variables / RTTI imported by a library: ≤ 4 KB each, app built with `-fdata-sections` + `agy_app_rel.ld` | Each imported object gets one per-ASID 4 KB `tlb-smmu` page (no GOT) | Yes: multi-page mapping if ever needed; or pass a pointer / getter |
+| App variables / RTTI imported by a library: 512 KB for all together, app built with `-fdata-sections` + `agy_app_rel.ld` | Each imported object gets its own per-ASID `tlb-smmu` pages (no GOT) | Yes: the number of pages is a constant |
 | Destructor in the `.cpp` | How C++ compilers work | No |
 | Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Yes: add a name to `symbols.txt` |
 | No `iostream`, `std::thread`, `thread_local` | Size; the compiler has no threads | Use `printf` and `agy::rtos` |
-| No clocks, `std::any`, `to_string(double)` | Not in `libcxx` or the firmware | Yes, with a small addition |
+| No date | The board has no such clock | Yes, if something tells it the time |
 | `std::atomic`: slow in a library, not in the PSRAM, 8 bytes not in interrupts | How the chip works | No |
 | `shared_ptr` needs a lock | The compiler's library counts for one thread only | Only with another compiler library |
 | Stack size | Little SRAM | Yes, but it costs SRAM |
@@ -349,7 +352,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **35 and 37 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **41 and 43 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -378,7 +381,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`, the Lib→App variable/RTTI checks, and the four checks of the C++ library: **Arm 31 passed on a first start, 32 after a restart; RISC-V 30, then 31**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
+With `app_work`, the Lib→App variable/RTTI checks, and the four checks of the C++ library: **Arm 39 passed on a first start, 40 after a restart; RISC-V 38, then 39**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -391,7 +394,7 @@ A test that never fails proves nothing. Break something on purpose: in `app_work
 | What you see | What it means |
 |---|---|
 | The app returns 1 to 6 | The check with this number: see section 2 |
-| `data_import <symbol>` | The library imports an app variable/RTTI that is larger than 4 KB, or the app was built without `-fdata-sections -T agy_app_rel.ld`, or the library was already running while bound to a veneer |
+| `data_import <symbol>` | The app was built without `-fdata-sections -T agy_app_rel.ld`, or another app is using the library and it would have to be linked again (a larger variable, or a name that was a function before), or the variables need more than 128 pages together |
 | `symbol_not_found` | The library is not on the card, or the app uses a function that nobody gives: the loader prints its name, see section 5.5 |
 | `called unbound external app symbol veneer` | The library called a function that neither the app nor the firmware has |
 | `This header is not available in freestanding mode` | The module is built with `-ffreestanding`: leave that flag out |
@@ -407,3 +410,93 @@ A test that never fails proves nothing. Break something on purpose: in `app_work
 - Change the library on the card between two runs: the loader must link it again.
 
 `libbroker`, `libcompute` and `app_mt_cpp` in `agy-shlib/examples/` are a larger example of the same kind. The full rules are in `readme-agy-shared.md`, section 8.1.
+
+# 12. All the Tests: What Each One Brings
+
+The sources are in `agy-shlib/examples/` (*examples*, which stay on the card) and `agy-shlib/tests/modules/` (*tests*). "Gives" means what the other side uses from it.
+
+## 12.1 The Shared Libraries
+
+Each one is linked once into the Flash, for all apps.
+
+| Library | Where | What it gives | What it takes from the app | Used by |
+|------------|------------|--------------------------------|--------------------------|--------------------|
+| `libdsp` | example | Virtual base classes for filters, a pipeline | A virtual base class, and one function (`app_bias`) | `app_alpha`, `app_beta`, `app_gamma` |
+| `libbroker` | example | A job queue from templates, with a mutex and a condition variable; its own exception classes | One function that checks each job, and may throw | `app_mt_cpp`, `app_mt_cpp2`, `libcompute` |
+| `libcompute` | example | Tasks and statistics from templates | Nothing; it uses `libbroker` | `app_mt_cpp`, `app_mt_cpp2` |
+| `libcxx` | made by the build | The standard C++ library (section 5.5) | Nothing | `app_cxx1`, `app_cxx2`, `libwords` |
+| `libvar` | test | Functions that read and change a variable | The variable `app_var` | The four `app_var...` apps |
+| `librtti` | test | A class made from a class of the app | The base class `AppBase` and its type information | `app_rtti` |
+| `libwork` | test | The base class `Job`, an exception, a counter | One function (`app_limit`) | `app_work` |
+| `libwords` | test | A map of words, two atomic counters | Nothing; it uses `libcxx` | `app_cxx1`, `app_cxx2` |
+
+## 12.2 The Apps
+
+Each app returns 0 if all is well.
+
+| App | Libraries | What it brings: this is proven | PC | QEMU | Board |
+|-------------|----------------|---------------------------------------------|:-------:|:------:|:------:|
+| `app_alpha` | `libdsp` | Virtual calls in both directions, 2 MB of virtual memory; the second start links nothing and writes nothing | yes | yes | yes |
+| `app_beta` | `libdsp` | A second app on the same copy, with its own answers | yes | yes | yes |
+| `app_gamma` | `libdsp` | An app may leave out functions that the library would call but never does | yes | yes | yes |
+| `app_mt_cpp` | `libbroker`, `libcompute` | One library uses another; templates, threads, exceptions through the library and back, `dynamic_cast` | yes | yes | yes |
+| `app_mt_cpp2` | `libbroker`, `libcompute` | The same copies with another rule for the jobs | yes | yes | yes |
+| `app_var` | `libvar` | The library reads and changes a variable of the app | yes | yes | yes |
+| `app_var2` | `libvar` | The same name in another app is another variable | yes | yes | yes |
+| `app_var_big` | `libvar` | A variable of three pages (11 KB), full of pointers | yes | yes | yes |
+| `app_var_sec` | `libvar` | **Must be refused** with `data_import app_var`: its variable is not alone in its section | yes | yes | yes |
+| `app_rtti` | `librtti` | `dynamic_cast` and `catch` with a class of the app, both ways | yes | yes | yes |
+| `app_static` | none | Static objects made inside one another, and wanted by three threads at once | no | no | yes |
+| `app_vram` | none | 1 MB of virtual memory, more than the SRAM: written and read back | no | no | yes |
+| `app_work` | `libwork` | The example of this guide: virtual call, exception, own counter, two threads, 1 MB | by hand | yes | yes |
+| `app_cxx1` | `libwords`, `libcxx` | 31 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
+| `app_cxx2` | `libwords`, `libcxx` | The same checks with other data: it would see the data of `app_cxx1` if the two were mixed | yes | yes | yes |
+
+On the PC, the real Arm and RISC-V files are linked and checked, but their code does not run; `app_alpha`, `app_beta` and the two `app_mt_cpp` are also built for the PC itself and run there. `app_work` runs there by hand, as section 6 shows. QEMU runs the Arm code on one core. Only a board runs both kinds on two cores.
+
+## 12.3 Checks With More Than One App
+
+| Check | What it brings |
+|---|---|
+| `app_alpha` + `app_beta`, `app_mt_cpp` + `app_mt_cpp2`, `app_cxx1` + `app_cxx2` | Two apps use one copy of a library at the same time, and each gets its own functions and data |
+| `app_var` + `app_var2`, `app_var` + `app_var_big` | The same for variables, also when they have different sizes |
+| `app_var`, `app_alpha`, `app_cxx1`, each twice | The same app runs twice at once |
+| `app_alpha` alone, twice, alone | Nothing is linked again |
+| A changed `libbroker` on the card (board and PC) | It is linked again, and `libcompute` too, because it uses it |
+| The clock, read for one second on each core (board) | Time never goes back |
+| A reservation in virtual memory (board, Arm) | An atomic change of one thread is not taken for that of another |
+| The SRAM and the main stack at the end | Nothing is lost, and 1 KB or more of the stack was never used |
+
+## 12.4 How They Are Built
+
+You do not build them by hand: `make -C agy-shlib/tests` and CMake do it. Every module is made in two steps, a compile with a partial link (`-r`), and then `objcopy --strip-unneeded`, which takes away the names that nobody needs. All of them have `-Os -nostdlib -fno-pic -std=gnu++20 -r -Wl,--force-group-allocation` and the options of the processor.
+
+| | Library (`.lib`) | App (`.elf`) |
+|---|---|---|
+| Linker script | `ld/agy_et_rel.ld` | `ld/agy_app_rel.ld` |
+| Start code | none | `examples/crt0_agy.c` |
+| More options | none | `-fdata-sections`, so that each variable is alone in its section |
+
+| Kind of module | Options | Which ones |
+|---|---|---|
+| Small C++ | `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics` | `libdsp`, `app_alpha`, `app_beta`, `app_gamma` |
+| Full C++ | `-fexceptions -frtti -fno-builtin-printf` | All the others |
+| The C++ library | `libcxx/mk_libcxx.py`, which takes the parts of the compiler's own library | `libcxx` |
+
+| Processor | Options |
+|---|---|
+| Arm | `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls` |
+| RISC-V | `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0` |
+
+A complete command for your own module is in `readme-agy-shared.md`, section 8.
+
+## 12.5 How They Are Used
+
+| Where | Command | What happens |
+|---|---|---|
+| PC | `make -C agy-shlib/tests test` | Builds the modules for both processors and runs all PC checks |
+| QEMU | `make -C agy-shlib/tests qemu-test` | Puts the Arm modules on a card image and runs them, without and with PSRAM |
+| Board, all tests | `.claude/skills/agy-shlib/agy-brd.sh pizero arm` (or `pico2`, `weact`; `riscv`) | Builds the firmware with `-DAGY_BOARD_TEST=ON`, flashes it and reads the result. The firmware writes the modules to the card, runs them and removes the tests again; the examples stay |
+| Board, by hand | Copy the files to the card, then in the shell: `run app_work`, or `demo app_var app_var2` for two at once | The loader finds the libraries by itself |
+
+After a build, the examples and `libcxx` are in `build/<preset>/sdcard/`, and the tests, with `-DAGY_BOARD_TEST=ON`, in `test-modules/` next to it. To run a test by hand, copy the app **and** its libraries from the table in 12.2, all for the same processor (`-arm` or `-riscv`).

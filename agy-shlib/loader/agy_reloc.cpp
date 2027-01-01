@@ -1861,6 +1861,40 @@ bool loader_engine::get_veneer_info(uint32_t k, veneer_info& out) const noexcept
     return true;
 }
 
+uint32_t loader_engine::active_app_count() const noexcept {
+    uint32_t n = 0u;
+    for (const auto& a : apps_) {
+        if (a.active) ++n;
+    }
+    return n;
+}
+
+const app_instance* loader_engine::active_app_at(uint32_t idx) const noexcept {
+    if (idx >= kMaxActiveApps || !apps_[idx].active) return nullptr;
+    return &apps_[idx];
+}
+
+const shlib_handle* loader_engine::shlib_at(uint32_t idx) const noexcept {
+    if (idx >= 32u || !shlibs_[idx].in_use) return nullptr;
+    return &shlibs_[idx];
+}
+
+bool loader_engine::reset_cache() noexcept {
+    if (active_app_count() > 0u) return false;
+    std::memset(shlibs_, 0, sizeof(shlibs_));
+    std::memset(veneers_, 0, sizeof(veneers_));
+    veneer_count_     = 0u;
+    shlib_links_      = 0u;
+    shlib_cache_hits_ = 0u;
+    app_links_        = 0u;
+    app_cache_hits_   = 0u;
+    if (veneer_mem_) {
+        std::memset(veneer_mem_, 0, kMaxVeneerSlots * kVeneerStride);
+        veneer_sync_icache(veneer_mem_, kMaxVeneerSlots * kVeneerStride);
+    }
+    return true;
+}
+
 loader_stats loader_engine::stats() const noexcept {
     loader_stats st{};
     st.sym_lookups       = sym_lookups_;

@@ -15,6 +15,7 @@
  *      - Warm Flash cache hit (0 Flash erases, 0 Flash programs, 0 relinks!)
  */
 
+#include "../core/agy_shell.hpp"
 #include "../core/cpp_runtime.hpp"
 #include "../core/flash_store.hpp"
 #include "../core/mem_mgr.hpp"
@@ -809,6 +810,181 @@ void test_complex_cpp_multilib(const char* label, uint16_t machine,
                     : 0.0);
 }
 
+// ============================================================================
+// Test 8: Interactive UART Shell CLI (ls, rm <name|*>, run, demo, ps, libs,
+//         mem, flash-clear) on simulated microSD + Flash XIP + agy::reloc!
+// ============================================================================
+void test_interactive_shell(const std::string& dir) {
+    std::printf("[Test 8] agy_shell CLI: ls, rm (<name>, *.elf, *), run, demo, ps, libs, mem, flash-clear\n");
+
+    // 1. Glob matcher edge cases
+    CHECK(agy::shell_glob_match_ci("*", "anything.elf"), "glob * matches all");
+    CHECK(agy::shell_glob_match_ci("*.ELF", "app_alpha-arm.elf"), "glob *.ELF is case-insensitive");
+    CHECK(agy::shell_glob_match_ci("app_*-arm.elf", "app_mt_cpp-arm.elf"), "glob app_*-arm.elf matches");
+    CHECK(!agy::shell_glob_match_ci("*.lib", "app_alpha-arm.elf"), "glob *.lib rejects .elf");
+    CHECK(agy::shell_glob_match_ci("lib???.lib", "libdsp.lib"), "glob ? single-char wildcard");
+
+    sim_nor_flash nor(1024 * 1024);
+    agy::flash_store fstore;
+    CHECK(fstore.init(nor.ops(), 1024 * 1024, 0xA6700008u), "shell test flash init");
+
+    sim_sd_catalog sd;
+    CHECK(sd.add_disk_file("libdsp-arm.lib",    dir + "/libdsp-arm.lib"),    "shell sd: libdsp");
+    CHECK(sd.add_disk_file("app_alpha-arm.elf", dir + "/app_alpha-arm.elf"), "shell sd: app_alpha");
+    CHECK(sd.add_disk_file("app_beta-arm.elf",  dir + "/app_beta-arm.elf"),  "shell sd: app_beta");
+    CHECK(sd.add_disk_file("app_gamma-arm.elf", dir + "/app_gamma-arm.elf"), "shell sd: app_gamma");
+
+    sim_tlb_env tlb_env;
+    alignas(16) uint8_t veneer_sram[agy::reloc::kMaxVeneerSlots * agy::reloc::kVeneerStride]{};
+    uint16_t machine = agy::reloc::kMachineArm;
+    auto rt_find = [](void*, std::string_view nm, uint32_t& out) noexcept -> bool {
+        static const char* kSyms[] = {
+            "printf", "puts", "tlb_vmalloc", "tlb_vfree",
+            "_Znwj", "_ZdlPv", "_ZdlPvj", "__cxa_pure_virtual",
+            "__aeabi_f2d", "__aeabi_d2f", "__aeabi_dadd", "__aeabi_ddiv",
+            "__aeabi_ui2d", "__aeabi_fadd", "__aeabi_fmul", "memcpy", "memset",
+        };
+        for (uint32_t i = 0; i < sizeof(kSyms) / sizeof(kSyms[0]); ++i) {
+            if (nm == kSyms[i]) { out = (0x10002000u + i * 0x20u) | 1u; return true; }
+        }
+        return false;
+    };
+
+    agy::reloc::loader_config cfg{};
+    cfg.machine              = machine;
+    cfg.share_va_base        = 0x61B01000u;
+    cfg.share_va_end         = 0x61F00000u;
+    cfg.asid_veneer_va       = 0x61B00000u;
+    cfg.unresolved_trap_addr = 0x10001235u;
+    cfg.veneer_sram_buf      = veneer_sram;
+    cfg.veneer_run_base      = 0x20008000u;
+    cfg.app_globals_run_base = 0x20010000u;
+    cfg.flash                = &fstore;
+    cfg.catalog              = sd.ops();
+    cfg.runtime              = agy::reloc::runtime_resolver{rt_find, nullptr};
+    cfg.tlb                  = tlb_env.hooks();
+
+    agy::reloc::loader_engine eng;
+    CHECK(eng.init(cfg), "shell loader init");
+
+    struct sh_ctx_t {
+        sim_sd_catalog*            sd;
+        agy::reloc::loader_engine* eng;
+        std::string                out;
+        bool                       mem_called{false};
+        bool                       saw_mode_b_in_demo{false};
+        uint32_t                   ps_during_demo{0};
+    } sctx{&sd, &eng, {}, false, false, 0};
+
+    agy::shell_env env{};
+    env.machine = machine;
+    env.loader  = &eng;
+    env.flash   = &fstore;
+    env.ctx     = &sctx;
+    env.write_str = [](void* c, const char* s) noexcept {
+        static_cast<sh_ctx_t*>(c)->out += s;
+    };
+    env.sd_list = [](void* c, void (*cb)(const char*, uint32_t, void*), void* u) noexcept -> bool {
+        auto* sc = static_cast<sh_ctx_t*>(c);
+        for (const auto& f : sc->sd->files) {
+            cb(f.name.c_str(), static_cast<uint32_t>(f.bytes.size()), u);
+        }
+        return true;
+    };
+    env.sd_remove = [](void* c, const char* nm) noexcept -> int {
+        auto* sc = static_cast<sh_ctx_t*>(c);
+        for (auto it = sc->sd->files.begin(); it != sc->sd->files.end(); ++it) {
+            if (it->name == nm) {
+                sc->sd->files.erase(it);
+                return 0;
+            }
+        }
+        return -2;
+    };
+    env.run_app = [](void* c, const char* nm, int, char**) noexcept -> int {
+        auto* sc = static_cast<sh_ctx_t*>(c);
+        agy::reloc::app_instance* app = nullptr;
+        if (sc->eng->load_app(nm, app, 4096u, 4096u) != agy::reloc::status::ok) return -1;
+        sc->eng->unload_app(app);
+        return 0;
+    };
+    env.run_concurrent = [](void* c, const char* a1, const char* a2) noexcept -> int {
+        auto* sc = static_cast<sh_ctx_t*>(c);
+        agy::reloc::app_instance *p1 = nullptr, *p2 = nullptr;
+        if (sc->eng->load_app(a1, p1, 4096u, 4096u) != agy::reloc::status::ok) return -1;
+        if (sc->eng->load_app(a2, p2, 4096u, 4096u) != agy::reloc::status::ok) {
+            sc->eng->unload_app(p1);
+            return -1;
+        }
+        sc->ps_during_demo     = sc->eng->active_app_count();
+        sc->saw_mode_b_in_demo = (sc->eng->stats().veneers_mode_b > 0u);
+        sc->eng->unload_app(p1);
+        sc->eng->unload_app(p2);
+        return 0;
+    };
+    env.print_mem = [](void* c) noexcept {
+        static_cast<sh_ctx_t*>(c)->mem_called = true;
+    };
+
+    // 2. Test help, ls, ls *.lib, mem, ps
+    CHECK(agy::shell_exec_line(env, "help") == 0 && sctx.out.find("flash-clear") != std::string::npos,
+          "help prints command table");
+    sctx.out.clear();
+    CHECK(agy::shell_exec_line(env, "ls") == 0 && sctx.out.find("4 file(s)") != std::string::npos,
+          "ls lists all 4 SD files");
+    sctx.out.clear();
+    CHECK(agy::shell_exec_line(env, "ls *.lib") == 0 && sctx.out.find("1 file(s)") != std::string::npos,
+          "ls *.lib filters to 1 library");
+    CHECK(agy::shell_exec_line(env, "mem") == 0 && sctx.mem_called, "mem invokes telemetry callback");
+    sctx.out.clear();
+    CHECK(agy::shell_exec_line(env, "ps") == 0 && sctx.out.find("idle") != std::string::npos,
+          "ps reports idle when no apps active");
+
+    // 3. Test `run app_alpha` (short name auto-resolved to app_alpha-arm.elf!) & `libs`
+    CHECK(agy::shell_exec_line(env, "run app_alpha") == 0, "run app_alpha auto-resolves & loads");
+    sctx.out.clear();
+    CHECK(agy::shell_exec_line(env, "libs") == 0 &&
+          sctx.out.find("libdsp-arm.lib") != std::string::npos &&
+          sctx.out.find("ModeA(12ns)") != std::string::npos,
+          "libs prints single-copy Flash XIP shlib & Mode A veneers");
+
+    // 4. Test concurrent `demo` (default app_alpha + app_beta)
+    CHECK(agy::shell_exec_line(env, "demo") == 0, "demo runs concurrently");
+    CHECK(sctx.ps_during_demo == 2u && sctx.saw_mode_b_in_demo,
+          "demo had 2 active apps concurrently with Mode B per-ASID veneers!");
+
+    // 5. Test `flash-clear` refused while an app is active, succeeds when idle!
+    agy::reloc::app_instance* held = nullptr;
+    CHECK(eng.load_app("app_alpha-arm.elf", held, 4096u, 4096u) == agy::reloc::status::ok,
+          "hold app_alpha active");
+    sctx.out.clear();
+    CHECK(agy::shell_exec_line(env, "ps") == 0 && sctx.out.find("app_alpha-arm.elf") != std::string::npos,
+          "ps lists active app_alpha-arm.elf");
+    CHECK(agy::shell_exec_line(env, "flash-clear") != 0,
+          "flash-clear safely refused while app is active");
+    eng.unload_app(held);
+
+    CHECK(agy::shell_exec_line(env, "flash-clear") == 0, "flash-clear succeeds when idle");
+    CHECK(fstore.stats().shlib_count == 0u && fstore.stats().app_count == 0u &&
+          eng.stats().veneers_allocated == 0u,
+          "flash-clear wiped Flash store & loader cache cleanly");
+
+    // 6. Test `rm`: exact name -> glob (*.elf) -> wildcard (*)
+    CHECK(agy::shell_exec_line(env, "rm app_gamma-arm.elf") == 0 && sd.files.size() == 3u,
+          "rm <exact name> deleted app_gamma-arm.elf (3 files remain)");
+    CHECK(agy::shell_exec_line(env, "rm nonexistent.elf") != 0 && sd.files.size() == 3u,
+          "rm <missing> returns error without deleting anything");
+    CHECK(agy::shell_exec_line(env, "rm *.elf") == 0 && sd.files.size() == 1u &&
+          sd.files[0].name == "libdsp-arm.lib",
+          "rm *.elf deleted all remaining .elf apps while keeping libdsp-arm.lib!");
+    CHECK(agy::shell_exec_line(env, "rm *") == 0 && sd.files.empty(),
+          "rm * deleted all remaining files from microSD!");
+    CHECK(agy::shell_exec_line(env, "rm *") != 0,
+          "rm * on empty microSD cleanly reports no matches");
+
+    eng.shutdown();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -827,6 +1003,7 @@ int main(int argc, char** argv) {
     test_real_et_rel("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
     test_complex_cpp_multilib("ARM Cortex-M33",  agy::reloc::kMachineArm,   mod_dir, "arm");
     test_complex_cpp_multilib("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
+    test_interactive_shell(mod_dir);
 
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);

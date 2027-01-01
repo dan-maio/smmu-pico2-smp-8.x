@@ -136,6 +136,7 @@ endif ()
 
 add_executable (${FW_NAME}
   "${PROJECT_SOURCE_DIR}/core/main.cpp"
+  "${PROJECT_SOURCE_DIR}/core/agy_shell.cpp"
   "${PROJECT_SOURCE_DIR}/core/mem_mgr.cpp"
   "${PROJECT_SOURCE_DIR}/core/sd_fat_cache.cpp"
   "${PROJECT_SOURCE_DIR}/core/flash_store.cpp"

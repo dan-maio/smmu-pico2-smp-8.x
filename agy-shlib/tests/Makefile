@@ -120,9 +120,9 @@ $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf: $(OUT)/%-riscv.elf: ..
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-# ---- 5. Full agy::reloc / mem_mgr / flash_store / sd_fat_cache test binary --
-$(OUT)/test_agy_loader: test_agy_loader.cpp ../core/mem_mgr.cpp ../core/sd_fat_cache.cpp \
-                        ../core/flash_store.cpp ../loader/agy_reloc.cpp | $(OUT)
+# ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
+$(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp \
+                        ../core/sd_fat_cache.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp | $(OUT)
 	$(HOST_CXX) $(HOST_FLAGS) $^ -o $@
 
 test: all

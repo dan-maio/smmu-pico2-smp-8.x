@@ -279,6 +279,12 @@ public:
     /// Read current single-copy shared-library handle by name (if loaded).
     shlib_handle* find_shlib(const char* lib_name) noexcept;
 
+    /// Introspection & cache reset helpers (used by interactive agy_shell CLI).
+    uint32_t            active_app_count() const noexcept;
+    const app_instance* active_app_at(uint32_t idx) const noexcept;
+    const shlib_handle* shlib_at(uint32_t idx) const noexcept;
+    bool                reset_cache() noexcept;
+
     loader_stats stats() const noexcept;
 
 private:

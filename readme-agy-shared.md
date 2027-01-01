@@ -110,15 +110,16 @@ make -C agy-shlib/tests test
 1. **Native Linux C++ reciprocal virtual & multithreaded C++20 demos** (verifies the exact same C++20 source code compiles and executes cleanly with host `g++`):
    - `native_alpha` / `native_beta`: single `libdsp.so` + `AlphaFilter` (`avg=7.50`) / `BetaFilter` (`avg=-1.00`).
    - `native_mt_cpp` / `native_mt_cpp2`: multi-library `libcompute.so → libbroker.so` with `BoundedQueue<T, 16>`, `StatsReducer<float/int32_t>`, cross-library `broker::RangeError` exceptions + RTTI `dynamic_cast`, and concurrent worker threads (`mean=37.00` and `mean=135.00`).
-2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 264 assertions, 0 failures:**
+2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 294 assertions, 0 failures:**
    - **Test 1–5:** `mem_mgr` dynamic SRAM + 8 MB PSRAM extension, `sd_fat_cache` LRU cache, `flash_store` CRC-32 dual-copy persistence, and `sym_index` ODR weak/strong rules.
    - **Test 6 (Real ARM & RISC-V `ET_REL` — `libdsp` + 3 apps):** Loads `libdsp` **once** (`shlib_links=1`), links `app_alpha`, `app_beta`, and `app_gamma`, verifies Mode A/B veneers, `__agy_unresolved_trap`, Flash vtables, warm cache hit (`0` relinks), and ~98.5% SD cache hit rate.
    - **Test 7 (Real ARM & RISC-V `ET_REL` — Complex C++20 Multi-Lib + Templates + Exceptions + RTTI + µOS++ RTOS):** Loads `app_mt_cpp` and `app_mt_cpp2` concurrently, verifies **transitive lib-to-lib dependency resolution** (`libbroker` before `libcompute`, **0 veneers** between libs so RTTI `_ZTI*` resolves directly in Flash XIP!), verifies ARM `.ARM.exidx` AND zero-terminated RISC-V DWARF `.eh_frame` registration/unregistration, Mode A ↔ Mode B upgrade for `broker::app_validate_job`, and zero leaks.
+   - **Test 8 (Interactive Shell CLI):** Verifies `help`, `ls [glob]`, `run <short-name>`, concurrent `demo` (Mode B per-ASID active), `ps`, `libs`, `mem`, `flash-clear` (active-app guard + full format), and microSD `rm <exact>`, `rm *.elf`, and `rm *`.
 
 Look for the final summary line:
 
 ```text
-  Agy-ShLib Test Suite: 264 passed, 0 failed
+  Agy-ShLib Test Suite: 294 passed, 0 failed
 ```
 
 ---
@@ -165,10 +166,10 @@ Each build produces **both** the bootable RP2350 firmware `.elf` **and** the SD-
 
 | Preset | Firmware ELF | SD-Card Folder (`*.lib`, `*.elf`) | `.text` Size | Dynamic SRAM Arena |
 |---|---|---|---:|---:|
-| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 162,060 B | **260 KB** (65 frames) |
-| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 199,704 B | **236 KB** (59 frames) |
-| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 162,060 B | **260 KB** (65 frames) |
-| `agy-psram-arm` | `build/agy-psram-arm/agy-shlib-arm.elf` | `build/agy-psram-arm/sdcard/` | 163,132 B | **356 KB** (89 frames) + 8 MB PSRAM |
+| `agy-arm` | `build/agy-arm/agy-shlib-arm.elf` | `build/agy-arm/sdcard/` | 169,388 B | **256 KB** (64 frames) |
+| `agy-riscv` | `build/agy-riscv/agy-shlib-riscv.elf` | `build/agy-riscv/sdcard/` | 207,480 B | **232 KB** (58 frames) |
+| `agy-weact-arm` | `build/agy-weact-arm/agy-shlib-arm.elf` | `build/agy-weact-arm/sdcard/` | 169,388 B | **256 KB** (64 frames) |
+| `agy-psram-arm` | `build/agy-psram-arm/agy-shlib-arm.elf` | `build/agy-psram-arm/sdcard/` | 170,460 B | **356 KB** (89 frames) + 8 MB PSRAM |
 
 Each `sdcard/` directory contains **eight** pure-relocation (`ET_REL`) files (where `<arch>` is `arm` or `riscv`):
 
@@ -291,6 +292,22 @@ Sample final status block printed on UART0 (Pico 2 ARM, first boot on a fresh Fl
 ```
 
 Notice the key numbers: **`1 shlibs (1-copy)`**, **`shlib links=1 hits=3`** (linked once, shared across all four app launches!), and **`0 KB used`** in SRAM after the apps exit (zero memory leaks).
+
+## 7.4 Interactive UART0 Shell (`agy-arm:/# ` / `agy-riscv:/# `)
+
+After the boot self-check completes, the firmware drops straight into an interactive **UART0 CLI shell** (with line editing, `Ctrl-C`, `Ctrl-L`, and Up/Down command history):
+
+| Command | Description |
+|---|---|
+| `ls [pattern]` | List files on microSD FAT32 Partition 1 (supports `*` and `?` globs, e.g., `ls *.lib`) |
+| `rm <name \| pattern>` | Delete file(s) from microSD FAT32: exact filename (`rm app_gamma-arm.elf`), glob (`rm *.elf`), or wildcard all (`rm *`), also pruning stale idle Flash cache entries |
+| `run <app> [args...]` | Load and run an app (short names auto-resolve to `-arm.elf` / `-riscv.elf`, e.g., `run app_alpha` or `run app_mt_cpp`) |
+| `demo [app1 app2]` | Concurrent SMP multi-app demo (defaults to `app_alpha` + `app_beta`; try `demo app_mt_cpp app_mt_cpp2`) proving single-copy `.lib` sharing and live **Mode A → Mode B → Mode A** SRAM veneers |
+| `ps` | Show active running apps, ASID slots, Flash XIP addresses, and SRAM globals |
+| `libs` | Inspect all single-copy Flash XIP shared libraries (`refcount`, CoW VA) and every Adaptive SRAM Import Veneer slot (`ModeA(12ns)` vs. `ModeB(ASID)`) |
+| `mem` | Print full SRAM arena, PSRAM, tiered swap, Flash XIP store, and loader telemetry |
+| `flash-clear` | Format the persistent Flash XIP store and reset the loader cache (safely refused while apps are active) |
+| `clear` / `help` | Clear screen or show command summary |
 
 ---
 

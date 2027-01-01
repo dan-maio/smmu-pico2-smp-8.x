@@ -5,6 +5,7 @@
  *        SPI0 FAT32 Sector LRU Cache + Single-Copy Flash XIP Store + agy::reloc.
  */
 
+#include "agy_shell.hpp"
 #include "cpp_runtime.hpp"
 #include "flash_store.hpp"
 #include "mem_mgr.hpp"
@@ -252,8 +253,36 @@ void arm_unregister_exidx_cb(void*, uint32_t code_base) noexcept {
 }
 #endif
 
+bool sd_list_all_cb(void*, void (*cb)(const char* name, uint32_t size, void* u), void* u) noexcept {
+    if (!s_fs.mounted) return false;
+    struct actx {
+        void (*cb)(const char*, uint32_t, void*);
+        void* u;
+    } ctx{cb, u};
+    s_fs_mtx.lock();
+    const int rc = fat32_list_root(
+        &s_fs,
+        [](const fat32_dirent_info_t* e, void* c) {
+            auto* ac = static_cast<actx*>(c);
+            if ((e->attr & 0x10u) != 0u) return;
+            ac->cb(e->name, e->size, ac->u);
+        },
+        &ctx);
+    s_fs_mtx.unlock();
+    return rc == 0;
+}
+
+int sd_remove_cb(void*, const char* name) noexcept {
+    if (!s_fs.mounted || !name || !name[0]) return -1;
+    s_fs_mtx.lock();
+    const int rc = fat32_remove_file(&s_fs, name);
+    s_fs_mtx.unlock();
+    return rc;
+}
+
 // ---- Run one app from SD card in its own tlb-smmu ASID ---------------------
-int launch_app_by_name(const char* app_name) noexcept {
+int launch_app_argv(const char* app_name, int argc, char** argv) noexcept {
+    const uint32_t t0 = static_cast<uint32_t>(os::rtos::sysclock.now());
     agy::reloc::app_instance* app = nullptr;
     const auto st = s_loader.load_app(app_name, app, 8192u, 8192u);
     if (st != agy::reloc::status::ok) {
@@ -269,14 +298,97 @@ int launch_app_by_name(const char* app_name) noexcept {
     tlb_uos_bind_thread(th, sp);
     tlb_activate(sp);
 
-    char* argv_arr[2] = {const_cast<char*>(app_name), nullptr};
-    const int rc = agy::run_loaded_app(*app, 1, argv_arr);
+    char* fallback_argv[2] = {const_cast<char*>(app_name), nullptr};
+    int   use_argc         = (argc > 0 && argv) ? argc : 1;
+    char** use_argv        = (argc > 0 && argv) ? argv : fallback_argv;
+    const int rc           = agy::run_loaded_app(*app, use_argc, use_argv);
 
     tlb_activate(tlb_global_space());
     tlb_uos_unbind_thread(th);
     s_loader.unload_app(app);
-    std::printf("[agy] '%s' exited with rc=%d\n", app_name, rc);
+    const uint32_t dt = static_cast<uint32_t>(os::rtos::sysclock.now()) - t0;
+    std::printf("[agy] '%s' exited with rc=%d (%lu ms)\n",
+                app_name, rc, static_cast<unsigned long>(dt));
     return rc;
+}
+
+int launch_app_by_name(const char* app_name) noexcept {
+    return launch_app_argv(app_name, 0, nullptr);
+}
+
+// ---- Concurrent SMP multi-app demo (proves Mode A -> Mode B -> Mode A!) ----
+int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcept {
+    agy::reloc::app_instance *a1 = nullptr, *a2 = nullptr;
+    const uint32_t t0 = static_cast<uint32_t>(os::rtos::sysclock.now());
+
+    auto st1 = s_loader.load_app(app1_name, a1, 8192u, 8192u);
+    if (st1 != agy::reloc::status::ok || !a1) {
+        std::printf("[demo] failed to load '%s': %s\n", app1_name, agy::reloc::status_name(st1));
+        return -1;
+    }
+    auto st2 = s_loader.load_app(app2_name, a2, 8192u, 8192u);
+    if (st2 != agy::reloc::status::ok || !a2) {
+        std::printf("[demo] failed to load '%s': %s\n", app2_name, agy::reloc::status_name(st2));
+        s_loader.unload_app(a1);
+        return -1;
+    }
+
+    const auto ls_conc = s_loader.stats();
+    std::printf("[demo] BOTH '%s' (ASID %u) & '%s' (ASID %u) loaded concurrently!\n"
+                "       veneers: total=%lu ModeA=%lu ModeB=%lu (per-ASID active!)\n",
+                app1_name, static_cast<unsigned>(a1->asid_slot),
+                app2_name, static_cast<unsigned>(a2->asid_slot),
+                static_cast<unsigned long>(ls_conc.veneers_allocated),
+                static_cast<unsigned long>(ls_conc.veneers_mode_a),
+                static_cast<unsigned long>(ls_conc.veneers_mode_b));
+
+    struct run_ctx {
+        agy::reloc::app_instance* app;
+        int                       rc;
+    };
+    run_ctx c1{a1, -1}, c2{a2, -1};
+
+    auto worker = [](void* raw) -> void* {
+        auto* rc = static_cast<run_ctx*>(raw);
+        auto* sp = static_cast<tlb_space_t*>(rc->app->tlb_space);
+        auto* th = &os::rtos::this_thread::thread();
+        tlb_uos_bind_thread(th, sp);
+        tlb_activate(sp);
+        char* av[2] = {rc->app->name, nullptr};
+        rc->rc = agy::run_loaded_app(*rc->app, 1, av);
+        tlb_activate(tlb_global_space());
+        tlb_uos_unbind_thread(th);
+        return nullptr;
+    };
+
+    constexpr uint32_t kStk = 8192u;
+    void* stk1 = agy::global_mem().alloc(kStk, 8u, agy::mem_tier::sram_only);
+    void* stk2 = agy::global_mem().alloc(kStk, 8u, agy::mem_tier::sram_only);
+    if (stk1 && stk2) {
+        os::rtos::thread::attributes at1{}, at2{};
+        at1.th_stack_address = stk1; at1.th_stack_size_bytes = kStk;
+        at2.th_stack_address = stk2; at2.th_stack_size_bytes = kStk;
+        os::rtos::thread th1("demo-1", worker, &c1, at1);
+        os::rtos::thread th2("demo-2", worker, &c2, at2);
+        (void)th1.join();
+        (void)th2.join();
+    } else {
+        std::printf("[demo] insufficient SRAM for 2 thread stacks; running sequentially while both loaded\n");
+        (void)worker(&c1);
+        (void)worker(&c2);
+    }
+    if (stk1) agy::global_mem().free(stk1);
+    if (stk2) agy::global_mem().free(stk2);
+
+    s_loader.unload_app(a1);
+    s_loader.unload_app(a2);
+    const auto ls_post = s_loader.stats();
+    const uint32_t dt  = static_cast<uint32_t>(os::rtos::sysclock.now()) - t0;
+    std::printf("[demo] finished in %lu ms: '%s' rc=%d, '%s' rc=%d | veneers ModeA=%lu ModeB=%lu\n",
+                static_cast<unsigned long>(dt), app1_name, c1.rc, app2_name, c2.rc,
+                static_cast<unsigned long>(ls_post.veneers_mode_a),
+                static_cast<unsigned long>(ls_post.veneers_mode_b));
+    return (c1.rc == 0 && c2.rc == 0) ? 0 : -1;
 }
 
 void print_status() noexcept {
@@ -418,6 +530,22 @@ int os_main(int, char**) {
         (void)launch_app_by_name(a5);
         print_status();
     }
+
+    // 7. Enter interactive UART0 CLI shell (ls, rm <name|*>, run, demo, ps, libs, mem, flash-clear)!
+    agy::shell_env sh{};
+    sh.machine        = kHostMachine;
+    sh.loader         = &s_loader;
+    sh.flash          = &s_flash;
+    sh.sd_list        = sd_list_all_cb;
+    sh.sd_remove      = sd_remove_cb;
+    sh.run_app        = [](void*, const char* nm, int ac, char** av) noexcept {
+        return launch_app_argv(nm, ac, av);
+    };
+    sh.run_concurrent = [](void*, const char* a1, const char* a2) noexcept {
+        return launch_concurrent_demo(a1, a2);
+    };
+    sh.print_mem      = [](void*) noexcept { print_status(); };
+    agy::shell_run_uart0(sh);
 
     for (;;) {
         os::rtos::sysclock.sleep_for(1000u);

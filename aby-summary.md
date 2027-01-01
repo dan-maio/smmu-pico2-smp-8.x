@@ -8,7 +8,7 @@ date: "1 January 2027"
 
 Imagine you have a tiny microcontroller board — a **Raspberry Pi Pico 2** (520 KB RAM, 4 MB Flash, no PSRAM) or a **Waveshare RP2350-PiZero** (520 KB RAM, 16 MB Flash, **8 MB PSRAM**) — with a microSD card plugged in. You want to put your programs (`.elf`) and reusable C++ shared libraries (`.lib`) on the SD card, plug it in, and run them — **without recompiling or reflashing your board**, **without wasting Flash by duplicating libraries**, and **without running out of 520 KB RAM** when an app processes megabytes of data.
 
-Normally on a microcontroller like the RP2350, that is very hard because the chip has **no hardware MMU** (the silicon block that Linux PCs use to isolate processes and fake huge memory). The **`agy-tlb-smmu-shared-8.x`** branch solves this cleanly in a minimal runtime of about 5,700 lines (**`agy-shlib/`**) that works in **both** repositories:
+Normally on a microcontroller like the RP2350, that is very hard because the chip has **no hardware MMU** (the silicon block that Linux PCs use to isolate processes and fake huge memory). The **`agy-tlb-smmu-shared-8.x`** branch solves this cleanly in a minimal runtime of about 7,600 lines (**`agy-shlib/`**) that works in **both** repositories:
 
 - **Without PSRAM** (`/home/dan/Downloads/PICO2/mmu-pico2-smp-8.x`, branch `agy-tlb-smmu-shared-8.x` based on **patch-free `smp-8.1`**): standard **Pico 2** (4 MB Flash) and **WeAct RP2350B** (16 MB Flash), using only the 520 KB internal SRAM + Flash + microSD.
 - **With 8 MB PSRAM** (`/home/dan/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x`, branch `agy-tlb-smmu-shared-8.x` based on **patch-free `smp-8.1`**): **Waveshare RP2350-PiZero** (16 MB Flash + **8 MB QMI QSPI PSRAM**), using the exact same code and API to unlock **256 MB virtual memory**, **+128 KB more free SRAM**, PSRAM-backed caches, and **10×–15× faster swap**. Both repos require **zero local patches** — all µOS++ and SCL commits are upstreamed and fetched directly by `scripts/clone-deps.sh`.
@@ -24,10 +24,10 @@ The earlier full Unix-like prototype (`RP2350-UnixMixt`) proved that a Software 
 
 | Problem in the Full Unix-Like OS | Plain-English Impact | How `Agy-ShLib` Fixes It |
 |---|---|---|
-| **1. Too big (~13,500 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **207–249 KB firmware image** (about 5,700 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
+| **1. Too big (~13,300 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **168–211 KB firmware image** (about 7,600 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
 | **2. Shared libraries were copied over and over** | On no-PSRAM boards, ordinary `.lib` files were linked separately inside *every* app that used them — wasting Flash and relinking time. | **Single-copy by default (`FK_SHLIB`):** every `.lib` links **once** in **one** Flash location and is reused by every app. |
 | **3. Libraries couldn't freely call back into apps** | A single-copy shared library (`FK_LIBSHARE`) could not import symbols from a main app (e.g., subclassing an app's C++ virtual base class or calling an app-implemented method). | **Adaptive SRAM Veneers** let one Flash copy of a library call into *any* active app — even multiple apps concurrently — with zero Flash rewrites! |
-| **4. Slow linear symbol search & missing C++ ODR rules** | `scl::reloc` scanned `.symtab` linearly on every external reference and treated weak (`STB_WEAK`) and strong (`STB_GLOBAL`) C++ symbols identically. | **Unified FNV-1a Symbol Index** resolves symbols in **~1.01–1.09 probes ($O(1)$)** and enforces `STB_GLOBAL > STB_WEAK` canonical C++ vtable/RTTI rules. |
+| **4. Slow linear symbol search & missing C++ ODR rules** | `scl::reloc` scanned `.symtab` linearly on every external reference and treated weak (`STB_WEAK`) and strong (`STB_GLOBAL`) C++ symbols identically. | **Unified FNV-1a Symbol Index** resolves symbols in **1 to 2 probes ($O(1)$)** and enforces `STB_GLOBAL > STB_WEAK` canonical C++ vtable/RTTI rules. |
 | **5. Rigid static SRAM slices** | Fixed `.bss` arrays (like a 24 KB region permanently reserved for *idle* cached apps' globals) wasted scarce SRAM. | **One unified dynamic memory manager (`mem_mgr`)** dynamically balances SRAM between apps and elastic TLB frames — and automatically plugs in 8 MB PSRAM when present! |
 
 ![Comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
@@ -80,8 +80,8 @@ Whenever an app or library calls `tlb_vmalloc(2 * 1024 * 1024)` (for example, a 
 
 1. **C1 — 16 KB Hardware QMI XIP Cache:** Accelerates Flash XIP code, C++ vtables, and cached PSRAM reads automatically in silicon (~4–8 ns).
 2. **C2 — Per-Core 32-Entry Soft-TLB:** Remembers recent `(ASID, page)` translations on Core 0 and Core 1 (~2.1 µs vs. ~4 µs page walk; zero-IPI shootdown).
-3. **C3 — Unified Hashed Symbol Index + Flash Export Tables:** Replaces slow linear ELF scans with **$O(1)$ FNV-1a lookups** (measured **1.01 probes/lookup** on ARM, **1.09** on RISC-V!).
-4. **C4 — FAT32 Sector LRU Cache (`sd_fat_cache`):** Caches 8 sectors (4 KB in SRAM) or **16 sectors (8 KB in PSRAM)** while reading `.elf`/`.lib` files from microSD — measured **98.3%–98.5% cache hit rate!**
+3. **C3 — Unified Hashed Symbol Index + Flash Export Tables:** Replaces slow linear ELF scans with **$O(1)$ FNV-1a lookups** (measured for `libdsp` and its apps: **1.07 probes/lookup** on ARM, **1.18** on RISC-V; 1.6 to 1.7 for the larger `libbroker` example).
+4. **C4 — FAT32 Sector LRU Cache (`sd_fat_cache`):** Caches 8 sectors (4 KB in SRAM) or **16 sectors (8 KB in PSRAM)** while reading `.elf`/`.lib` files from microSD — measured **98% cache hit rate!**
 5. **C5 — Persistent Dual-Copy Flash Store (`flash_store`) + Tiered Swap:** Linked `FK_SHLIB` and `FK_APP` images survive power cuts and reboots. On a **warm launch**, the loader checks the SD CRC32 and jumps straight to Flash XIP with **0 relinks and 0 Flash writes!**
 
 ## 3.6 With PSRAM vs. Without PSRAM — Side-by-Side Comparison
@@ -93,7 +93,7 @@ Both branches run the **exact same `agy-shlib/` architecture**, automatically ad
 | Feature | Without PSRAM (`mmu-pico2-smp-8.x`, Pico 2 / WeAct) | With 8 MB PSRAM (`cortex-m33-pico2-smp-8.x`, Waveshare RP2350-PiZero) |
 |---|---|---|
 | **QSPI Flash / XIP Store** | 4 MB Flash → **3.5 MB** store (Pico 2) / 16 MB → **15.5 MB** (WeAct) | 16 MB Flash → **15.5 MB** persistent XIP store |
-| **Firmware Flash Size (measured)** | **183.9 KB** ARM / **222.2 KB** RISC-V | **185.2 KB** ARM / **224.0 KB** RISC-V |
+| **Firmware Flash Size (measured)** | **168.4 KB** ARM / **209.1 KB** RISC-V | **169.7 KB** ARM / **210.8 KB** RISC-V |
 | **Tier 0 Dynamic SRAM Arena (measured)** | **264 KB** ARM (`66` elastic frames) / **240 KB** RISC-V (`60` frames) | **392 KB** ARM (`98` elastic frames) / **364 KB** RISC-V (`91` frames) — **+128 KB reclaimed!** |
 | **L2 Page Tables (2 KB each)** | 48 tables (**96 KB SRAM**) → **32 MB VRAM** | 256 tables (**512 KB PSRAM** @ `0x11000000`, 0 B SRAM!) → **256 MB VRAM** |
 | **Fixed Shared-Lib VA Window** | **4 MB** (`0x61B00000`–`0x61EFFFFF`) | **15 MB** (`0x6F000000`–`0x6FEFFFFF`) |
@@ -164,7 +164,7 @@ What this single command builds and verifies:
 
 1. Compiles `libdsp.so`, `native_alpha`, and `native_beta` natively on Linux and runs them to confirm reciprocal C++ virtual dispatch (`[ALPHA] avg=7.50`, `[BETA] avg=-1.00`).
 2. Cross-compiles the **real** ARM Cortex-M33 and RISC-V Hazard3 `ET_REL` binaries (`libdsp-{arm,riscv}.lib` and `app_{alpha,beta,gamma}-{arm,riscv}.elf`) with `-fno-pic -r`.
-3. Runs `test_agy_loader` (**417 checks in `cortex-m33-pico2-smp-8.x`**, **416 in `mmu-pico2-smp-8.x`**), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`).
+3. Runs `test_agy_loader` (**1,462 checks**, the same in both repositories), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`). It also tests the C++ library, libraries that need each other, the sizes of the tables, and libraries named in the arguments. All tests in tables: `cpp-agy.md`, section 12.
 
 ## 5.2 Build the RP2350 Firmware & SD-Card Modules
 
@@ -180,10 +180,10 @@ cmake --preset agy-arm   && cmake --build --preset agy-arm
 cmake --preset agy-riscv && cmake --build --preset agy-riscv
 ```
 
-Outputs:
+Outputs, in the main folder of the repository:
 
 - Firmware ELF: `build/agy-arm/agy-shlib-arm.elf` (or `build/agy-riscv/agy-shlib-riscv.elf`)
-- SD-card files: `build/agy-arm/sdcard/{libdsp-arm.lib, app_alpha-arm.elf, app_beta-arm.elf, app_gamma-arm.elf}`
+- SD-card files: `build/agy-arm/sdcard/{libdsp-arm.lib, app_alpha-arm.elf, app_beta-arm.elf, app_gamma-arm.elf}`, and the larger C++ example `{libbroker-arm.lib, libcompute-arm.lib, app_mt_cpp-arm.elf, app_mt_cpp2-arm.elf}`, and the C++ library `libcxx-arm.lib`
 
 ### On Standard Pico 2 / WeAct RP2350B (No PSRAM — `mmu-pico2-smp-8.x`)
 
@@ -201,7 +201,7 @@ cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm # Optional 
 1. Format your microSD card with **Partition 1 = FAT32** and (optionally) **Partition 2 = raw swap (`0x82`, up to 1 GB)** using `scripts/format-sdcard.sh`.
 2. Copy the built `sdcard/*.lib` and `sdcard/*.elf` files onto Partition 1's root directory.
 3. Flash `agy-shlib-arm.elf` (or `agy-shlib-riscv.elf`) over SWD/OpenOCD (or UF2) and open UART0 at **115200 8N1**.
-4. At boot, the firmware initializes `mem_mgr` (auto-detecting 8 MB PSRAM when present), starts `libtlb_smmu` + Core 1 SMP, mounts FAT32, initializes the Flash XIP store, auto-runs `app_alpha`, `app_beta`, `app_gamma`, and warm-reloads `app_alpha`, printing full live telemetry:
+4. At boot, the firmware initializes `mem_mgr` (auto-detecting 8 MB PSRAM when present), starts `libtlb_smmu` + Core 1 SMP, mounts FAT32, initializes the Flash XIP store, auto-runs `app_alpha`, `app_beta`, `app_gamma`, `app_alpha` again from the Flash, then `app_mt_cpp` and `app_mt_cpp2`, and prints its status. With only `libdsp` and its three apps on the card, on a PSRAM board:
    ```text
    === Agy-ShLib Status (RP2350 + 8 MB QMI PSRAM) ===
      Tier 0 SRAM : 392 KB total, ... pages lent (TLB floor 16)
@@ -229,12 +229,12 @@ cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm # Optional 
    xpacks/.bin/arm-none-eabi-g++ -mcpu=cortex-m33 -mthumb -mfloat-abi=hard \
      -mfpu=fpv5-sp-d16 -mlong-calls -Os -ffreestanding -nostdlib -fno-pic \
      -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics \
-     -r -Wl,--force-group-allocation -T agy-shlib/ld/agy_et_rel.ld \
+     -fdata-sections -r -Wl,--force-group-allocation -T agy-shlib/ld/agy_app_rel.ld \
      -x c++ agy-shlib/examples/crt0_agy.c myapp.cpp -o myapp.full
    xpacks/.bin/arm-none-eabi-objcopy --strip-unneeded -R .comment -R .ARM.attributes \
      myapp.full myapp-arm.elf
    ```
-4. **Copy `mylib-arm.lib` and `myapp-arm.elf` onto the microSD card** — the loader automatically discovers `mylib-arm.lib` by undefined symbols, links it once in Flash, binds any `Lib → App` callbacks through SRAM veneers, and shares it across every app you build!
+4. **Copy `mylib-arm.lib` and `myapp-arm.elf` onto the microSD card** — the loader automatically discovers `mylib-arm.lib` by undefined symbols, links it once in Flash (faster the first time with `run myapp mylib`), binds any `Lib → App` callbacks through SRAM veneers, and shares it across every app you build!
 
 ---
 
@@ -260,8 +260,8 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 | RP2350-PiZero (8 MB PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,088 B |
 | Pico 2 (no PSRAM) | ARM | 52 passed, 0 failed | 53 passed, 0 failed | 5,644 B |
 | Pico 2 (no PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,056 B |
-| WeAct RP2350B (no PSRAM, prior suite) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
-| WeAct RP2350B (no PSRAM, prior suite) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
+| WeAct RP2350B (no PSRAM) | ARM | 52 passed, 0 failed | 53 passed, 0 failed | 5,516 B |
+| WeAct RP2350B (no PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,040 B |
 
 The main stack is 12,288 bytes.
 

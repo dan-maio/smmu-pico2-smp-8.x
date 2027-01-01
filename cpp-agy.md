@@ -20,8 +20,8 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | PC (`g++`) | returns 0 (`test_agy_loader`: 1462 passed, 0 failed) |
 | QEMU, Arm, without PSRAM | 53 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 55 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 52 passed, 0 failed; after a restart 52 or 53 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 51 passed, 0 failed, also after a restart |
+| RP2350-PiZero, Pico 2 and WeAct, Arm | whole board test: 52 passed, 0 failed; after a restart 52 or 53 passed, 0 failed |
+| RP2350-PiZero, Pico 2 and WeAct, RISC-V | whole board test: 51 passed, 0 failed, also after a restart |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -163,7 +163,7 @@ int main(int, char**) {
 
 The reasons are in section 5.
 
-- **A library may call functions of the app AND use its variables or class RTTI** (of any size up to 512 KB for all together; up to 32 variables in total, 16 per app), provided the app is built with `-fdata-sections -T agy-shlib/ld/agy_app_rel.ld` (the default for all `.elf` apps). Each such object gets its own per-ASID `tlb-smmu` pages, so two concurrent apps stay isolated even while sharing one Flash copy of the library. Apps built without `-fdata-sections` are still refused cleanly with `data_import` and the symbol's name. (For hot counters, a getter or library-owned class is still faster because virtual memory traps take ~2 µs.)
+- **A library may call functions of the app AND use its variables or class RTTI** (of any size, up to 1 MB for all together; up to 128 in total, 32 per app), provided the app is built with `-fdata-sections -T agy-shlib/ld/agy_app_rel.ld` (the default for all `.elf` apps). Each such object gets its own per-ASID `tlb-smmu` pages, so two concurrent apps stay isolated even while sharing one Flash copy of the library. Apps built without `-fdata-sections` are still refused cleanly with `data_import` and the symbol's name. (For hot counters, a getter or library-owned class is still faster because virtual memory traps take ~2 µs.)
 - **Give every shared virtual class an out-of-line destructor** in its owning `.cpp` file, not in the header. Otherwise the library and the app can emit duplicate weak vtables/RTTI records.
 - **Use only functions that somebody gives:** the firmware (the `AGY_EXP` list in `agy-shlib/core/cpp_runtime.cpp`), the C++ library `libcxx` (the list `agy-shlib/libcxx/symbols.txt`), or your own libraries. If an **app** uses another function, the loader refuses it with `symbol_not_found`. If a **library** does, the loader takes it for a function of the app: the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
 - **Share a variable between threads with `std::atomic` or a mutex,** never with a plain variable or `volatile`. Section 5.6 has the limits.
@@ -191,7 +191,7 @@ App A has its `app_var` at one place, app B has its own at another. The library 
 **For variables** a jump does not work — reading a jump would read machine code instead of the number. Instead, Agy uses **`libtlb_smmu` per-ASID virtual pages**, with zero GOT and zero `-fpic`:
 
 1. Each `.elf` app is compiled with `-fdata-sections` and linked with `agy_app_rel.ld`, so each global variable (`.data.<sym>`, `.bss.<sym>`) sits alone at offset 0 of its own section.
-2. When a library imports an app data symbol (`STT_OBJECT`), the loader gives it a fixed place at the top of the shared-library window (`0x61EFF000` downward on 32 MB Pico 2; `0x6FEFF000` downward on 256 MB PSRAM): as many 4 KB pages, one after the other, as the variable needs. There are up to 32 such places (16 per app) and 128 pages (512 KB) for all together.
+2. When a library imports an app data symbol (`STT_OBJECT`), the loader gives it a fixed place at the top of the shared-library window (`0x61EFF000` downward on 32 MB Pico 2; `0x6FEFF000` downward on 256 MB PSRAM): as many 4 KB pages, one after the other, as the variable needs. There are up to 128 such places (32 per app) and 256 pages (1 MB) for all together.
 3. Both the single-copy library and each app relocate that symbol to the **same virtual address `VA_k`**, while each app's `tlb-smmu` address space maps `VA_k` privately to its own pages, with its own first values. Two concurrent apps sharing `libvar` each read and write their own private `app_var` at `VA_k`!
 4. If the variable shares its section with others (the app was built without `-fdata-sections`), its page would hold the others too, so the loader refuses it with `data_import` and prints its name.
 5. If a later app has a **larger** variable of the same name, the loader gives it a new, larger place and links the library again. It cannot do that while another app uses the library: then the new app is refused with `data_import`. Start it again when the other one has ended.
@@ -434,7 +434,7 @@ The test is `app_pair`, with `libpair_a`, `libpair_b` and `libpair_c` in `agy-sh
 
 ## 5.10 In Short
 
-**These limits are gone** (all tested on the PiZero and the Pico 2, Arm and RISC-V, 1 January 2027):
+**These limits are gone** (all tested on the PiZero, the Pico 2 and the WeAct, Arm and RISC-V, 1 January 2027):
 
 | Before | Now |
 |---|---|
@@ -490,8 +490,8 @@ For `app_work` this is done; for your own test, use its names instead.
 
 **In `agy-shlib/tests/Makefile`**, three changes:
 
-1. In the rule that starts with `$(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib:`, add `$(OUT)/libwork-arm.lib` before the first colon.
-2. In the rule that starts with `$(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf:`, add `$(OUT)/app_work-arm.elf` before the first colon.
+1. In the rule that starts with `$(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib`, add `$(OUT)/libwork-arm.lib` before the first colon.
+2. In the rule that starts with `$(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf`, add `$(OUT)/app_work-arm.elf` before the first colon.
 3. Add both files at the end of `QEMU_ARM_MODS`. The line before needs a `\` at its end:
 
 ```make
@@ -520,7 +520,7 @@ This too is done for `app_work`.
 
 **In `agy-shlib/CMakeLists.txt`**, in the `AGY_BOARD_TEST` part:
 
-1. Add `libwork` and `app_work` to the list `libvar librtti app_var app_rtti app_static app_vram`. A name that starts with `lib` becomes a `.lib`, any other an `.elf`.
+1. Add `libwork` and `app_work` to the list that starts with `libvar librtti app_var`. A name that starts with `lib` becomes a `.lib`, any other an `.elf`.
 2. Add `"${BT_DIR}/modules/work_iface.hpp"` next to `"${BT_DIR}/modules/rtti_iface.hpp"`.
 
 **In `agy-shlib/tests/board/board_test.cpp`**, before the comment `// Fault 1.`:
@@ -541,7 +541,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`, the Lib→App variable/RTTI checks, and the six checks of the C++ library: **Arm 52 passed, RISC-V 51**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
+With `app_work`, the Lib→App variable/RTTI checks, and the checks of the C++ library: **Arm 52 passed, RISC-V 51**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -565,7 +565,7 @@ A test that never fails proves nothing. Break something on purpose: in `app_work
 # 11. Make It Harder
 
 - Use the C++ library: `app_cxx1`, `app_cxx2` and `libwords` in `agy-shlib/tests/modules/` are a complete example. Two apps and a library share one `libcxx`, each with its own data.
-- Add a second library that uses the first one.
+- Add a second library that uses the first one. Then start the app with the names of both after it (section 5.8).
 - Add a second app, `app_work2`, with another `app_limit()`, and run both at the same time with `demo app_work app_work2` in the shell. Each app must get its own limit and its own counter.
 - Change the library on the card between two runs: the loader must link it again.
 
@@ -598,7 +598,7 @@ Each app returns 0 if all is well.
 
 | App | Libraries | What it brings: this is proven | PC | QEMU | Board |
 |-------------|----------------|---------------------------------------------|:-------:|:------:|:------:|
-| `app_alpha` | `libdsp` | Virtual calls in both directions, 2 MB of virtual memory; the second start links nothing and writes nothing | yes | yes | yes |
+| `app_alpha` | `libdsp` | Virtual calls in both directions, 16 KB of virtual memory; the second start links nothing and writes nothing | yes | yes | yes |
 | `app_beta` | `libdsp` | A second app on the same copy, with its own answers | yes | yes | yes |
 | `app_gamma` | `libdsp` | An app may leave out functions that the library would call but never does | yes | yes | yes |
 | `app_mt_cpp` | `libbroker`, `libcompute` | One library uses another; templates, threads, exceptions through the library and back, `dynamic_cast` | yes | yes | yes |

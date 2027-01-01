@@ -269,5 +269,10 @@ The main stack is 12,288 bytes.
 
 - **A library cannot use a variable or the type information (RTTI) of an app.** A call from the library to the app goes through a small jump in SRAM; a variable has no such jump. The loader refuses the app with `data_import` and prints the symbol's name. Use a function of the app that returns the value, and define the key function of a shared base class in the library.
 - **The loader looks at the first 64 `.lib` files of the ISA on the card.** Names may have up to 23 characters.
+- **A module can use only the functions that the firmware gives,** and those of other modules. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
+- **`std::vector`, `std::string` and `std::map` cannot be used:** the modules are built without the full C++ library. Arrays, `new` and your own templates work.
+- **Stacks are small:** 8 KB for an app, 6 KB for a thread unless it asks for more. Big data goes in virtual memory (`agy_vmalloc`).
 - **Two libraries that need each other** are not linked as one unit: one of them reaches the other through an SRAM veneer, so this works for functions, not for variables or type information.
 - **A changed file is noticed at the next start of an app.** A library that is in use stays as it is until the last app that uses it ends. A changed library also relinks the libraries that use it, and a changed firmware relinks everything.
+
+Why these limits exist, and how to write a test that respects them: `cpp-agy.md`.

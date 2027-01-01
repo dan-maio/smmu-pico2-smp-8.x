@@ -370,6 +370,11 @@ You can build your own shared libraries and applications without modifying the f
 5. **Extended virtual memory:** Any app or library can call `agy_vmalloc(size)` / `agy_vfree(ptr)` (declared in `agy-shlib/examples/agy_rt.h`) to allocate megabytes of virtual data in the `libtlb_smmu` window (32 MB on Pico 2, 256 MB with PSRAM).
 6. **A library never uses a variable or the type information of an app.** Only calls can go through an SRAM veneer. The loader refuses such an app (`data_import`, with the symbol's name). Let the app give the value through a function, and define the key function of a base class that the library derives from or casts to in the library (`-fno-rtti` modules need no type information).
 7. **File names:** up to 23 characters, ending in `-arm.lib` / `-riscv.lib` for libraries. The loader looks at up to 64 libraries of its ISA on the card.
+8. **Only the functions of the firmware:** a module can use what is in the `AGY_EXP` list of `agy-shlib/core/cpp_runtime.cpp`, and what other modules export. If an app needs another function, the loader refuses it (`symbol_not_found`). If a library does, the app starts, and stops with `called unbound external app symbol veneer` when the function is called.
+9. **No `std::vector`, `std::string` or `std::map`:** the modules are built with `-ffreestanding`, and the compiler refuses these headers. Headers such as `<array>`, `<span>`, `<optional>`, `<atomic>`, `<tuple>` and `<algorithm>` do compile.
+10. **Small stacks:** 8 KB for an app, 6 KB for an `agy::rtos::Thread` unless it asks for more. Put big data in `agy_vmalloc()`.
+
+The reasons for these limits are in `cpp-agy.md`, section 5.
 
 ## 8.2 Exact Standalone Compile Commands
 
@@ -460,4 +465,6 @@ pandoc readme-agy-shared.md -o readme-agy-shared.pdf --from=markdown \
 - **`warning: no FAT32 card detected` on UART0:** Verify SPI0 wiring (`GP16`–`GP19`), 3.3 V power, and that Partition 1 was formatted with `scripts/format-sdcard.sh`.
 - **OpenOCD cannot attach to a stuck board:** Always run Step 1 (`set RESCUE 1`) before Step 2 (`program ... verify`).
 - **`load '...' failed: data_import <symbol>`:** a library uses a variable or the type information of the app: see rule 6 in section 8.1.
-- **`load '...' failed: symbol_not_found`:** the `.lib` that has the symbol is not on the card, its name is longer than 23 characters, or there are more than 64 libraries of this ISA on the card.
+- **`load '...' failed: symbol_not_found`:** the `.lib` that has the symbol is not on the card, its name is longer than 23 characters, there are more than 64 libraries of this ISA on the card, or the app uses a function that the firmware does not have (rule 8 in section 8.1).
+- **`called unbound external app symbol veneer`:** a library called a function that neither the app nor the firmware has.
+- **`This header is not available in freestanding mode`:** a header such as `<vector>` or `<string>`: see rule 9 in section 8.1.

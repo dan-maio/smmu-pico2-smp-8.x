@@ -7,22 +7,22 @@ namespace agy {
 
 namespace {
 
-bool name_eq_ci(const char* a, const char* b) noexcept {
-    while (*a && *b) {
-        char ca = (*a >= 'A' && *a <= 'Z') ? static_cast<char>(*a - 'A' + 'a') : *a;
-        char cb = (*b >= 'A' && *b <= 'Z') ? static_cast<char>(*b - 'A' + 'a') : *b;
-        if (ca != cb) return false;
-        ++a;
-        ++b;
-    }
-    return *a == '\0' && *b == '\0';
-}
-
 inline uint32_t round_up_sector(uint32_t n) noexcept {
     return (n + flash_store::kSectorBytes - 1u) & ~(flash_store::kSectorBytes - 1u);
 }
 
 } // namespace
+
+name_key key_of(const char* name) noexcept {
+    uint32_t h = 0x9747B28Cu; // the steps of Murmur3: another kind of hash than FNV-1a
+    for (const char* s = name; *s; ++s) {
+        uint32_t k = static_cast<uint8_t>((*s >= 'A' && *s <= 'Z') ? *s - 'A' + 'a' : *s) * 0xCC9E2D51u;
+        k = (k << 15 | k >> 17) * 0x1B873593u;
+        h ^= k;
+        h = (h << 13 | h >> 19) * 5u + 0xE6546B64u;
+    }
+    return name_key{fnv1a_32_ci(name), h};
+}
 
 bool flash_store::init(const flash_ops& ops, uint32_t store_bytes, uint32_t build_id) noexcept {
     if (!ops.xip_ptr || !ops.xip_run_addr || !ops.erase_sector || !ops.program_page) {
@@ -36,7 +36,10 @@ bool flash_store::init(const flash_ops& ops, uint32_t store_bytes, uint32_t buil
     page_programs_ = 0u;
     commit_count_  = 0u;
     reserved_count_ = 0u;
-    std::memset(entries_, 0, sizeof(entries_));
+    active_copy_   = 1u; // The first commit in an empty flash writes copy 0
+    dir_gen_       = 0u;
+    next_ent_gen_  = 1u;
+    for (auto& e : entries_) e = flash_dir_entry{};
     std::memset(pins_, 0, sizeof(pins_));
     std::memset(pin_counts_, 0, sizeof(pin_counts_));
 
@@ -56,7 +59,7 @@ bool flash_store::load_directory() noexcept {
         if (!raw) continue;
         flash_superblock sb{};
         std::memcpy(&sb, raw, sizeof(sb));
-        if (sb.magic != kMagic || sb.version != 1u || sb.entry_count != kMaxEntries) continue;
+        if (sb.magic != kMagic || sb.version != 2u || sb.entry_count != kMaxEntries) continue;
         if (sb.store_bytes != store_bytes_) continue;
         const uint32_t crc = crc32_ieee(raw + sizeof(sb), kMaxEntries * sizeof(flash_dir_entry));
         if (crc != sb.dir_crc) continue;
@@ -83,10 +86,9 @@ bool flash_store::load_directory() noexcept {
 }
 
 bool flash_store::format() noexcept {
-    std::memset(entries_, 0, sizeof(entries_));
-    active_copy_  = 1u; // First commit writes copy 0
-    dir_gen_      = 0u;
-    next_ent_gen_ = 1u;
+    for (auto& e : entries_) e = flash_dir_entry{};
+    // The counters go on: the next start takes the copy with the higher number, and
+    // the other one still has the old entries.
     return flush_directory();
 }
 
@@ -99,7 +101,7 @@ bool flash_store::flush_directory() noexcept {
 
     flash_superblock sb{};
     sb.magic       = kMagic;
-    sb.version     = 1u;
+    sb.version     = 2u;
     sb.generation  = dir_gen_ + 1u;
     sb.entry_count = kMaxEntries;
     sb.dir_crc     = crc32_ieee(entries_, sizeof(entries_));
@@ -127,12 +129,12 @@ bool flash_store::flush_directory() noexcept {
 
 const flash_dir_entry* flash_store::find(flash_kind kind, uint16_t machine, const char* name,
                                          uint32_t key_size, uint32_t key_crc) const noexcept {
-    const uint32_t nh = fnv1a_32_ci(name);
+    const name_key nk = key_of(name);
     for (uint32_t i = 0; i < kMaxEntries; ++i) {
         const auto& e = entries_[i];
         if (e.kind == static_cast<uint8_t>(kind) && e.machine == machine &&
-            e.name_hash == nh && e.key_size == key_size && e.key_crc == key_crc &&
-            e.build_id == build_id_ && name_eq_ci(e.name, name)) {
+            e.name == nk && e.key_size == key_size && e.key_crc == key_crc &&
+            e.build_id == build_id_) {
             return &e;
         }
     }
@@ -141,11 +143,11 @@ const flash_dir_entry* flash_store::find(flash_kind kind, uint16_t machine, cons
 
 const flash_dir_entry* flash_store::find_by_name(flash_kind kind, uint16_t machine,
                                                  const char* name) const noexcept {
-    const uint32_t nh = fnv1a_32_ci(name);
+    const name_key nk = key_of(name);
     for (uint32_t i = 0; i < kMaxEntries; ++i) {
         const auto& e = entries_[i];
         if (e.kind == static_cast<uint8_t>(kind) && e.machine == machine &&
-            e.name_hash == nh && name_eq_ci(e.name, name)) {
+            e.name == nk) {
             return &e;
         }
     }
@@ -158,24 +160,25 @@ const flash_dir_entry* flash_store::entry_at(uint32_t idx) const noexcept {
     return &entries_[idx];
 }
 
-void flash_store::pin_extent(uint32_t extent_off) noexcept {
-    for (uint32_t i = 0; i < 32u; ++i) {
+bool flash_store::pin_extent(uint32_t extent_off) noexcept {
+    for (uint32_t i = 0; i < kMaxEntries; ++i) {
         if (pin_counts_[i] > 0u && pins_[i] == extent_off) {
-            if (pin_counts_[i] < 255u) ++pin_counts_[i];
-            return;
+            ++pin_counts_[i];
+            return true;
         }
     }
-    for (uint32_t i = 0; i < 32u; ++i) {
+    for (uint32_t i = 0; i < kMaxEntries; ++i) {
         if (pin_counts_[i] == 0u) {
             pins_[i]       = extent_off;
             pin_counts_[i] = 1u;
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 void flash_store::unpin_extent(uint32_t extent_off) noexcept {
-    for (uint32_t i = 0; i < 32u; ++i) {
+    for (uint32_t i = 0; i < kMaxEntries; ++i) {
         if (pin_counts_[i] > 0u && pins_[i] == extent_off) {
             --pin_counts_[i];
             return;
@@ -184,34 +187,23 @@ void flash_store::unpin_extent(uint32_t extent_off) noexcept {
 }
 
 bool flash_store::is_pinned(uint32_t extent_off) const noexcept {
-    for (uint32_t i = 0; i < 32u; ++i) {
+    for (uint32_t i = 0; i < kMaxEntries; ++i) {
         if (pin_counts_[i] > 0u && pins_[i] == extent_off) return true;
     }
     return false;
 }
 
-bool flash_store::evict_one() noexcept {
-    // Evict oldest unpinned FK_APP first, then oldest unpinned FK_SHLIB.
-    for (int pass = 0; pass < 2; ++pass) {
-        const uint8_t target = (pass == 0) ? static_cast<uint8_t>(flash_kind::app)
-                                           : static_cast<uint8_t>(flash_kind::shlib);
-        int      victim   = -1;
-        uint32_t best_gen = 0xFFFFFFFFu;
-        for (uint32_t i = 0; i < kMaxEntries; ++i) {
-            const auto& e = entries_[i];
-            if (e.kind != target) continue;
-            if (is_pinned(e.extent_off)) continue;
-            if (e.generation < best_gen) {
-                best_gen = e.generation;
-                victim   = static_cast<int>(i);
-            }
-        }
-        if (victim >= 0) {
-            std::memset(&entries_[victim], 0, sizeof(flash_dir_entry));
-            return flush_directory();
-        }
+/// The oldest one of this kind that is not pinned.
+bool flash_store::evict_one(flash_kind kind) noexcept {
+    int victim = -1;
+    for (uint32_t i = 0; i < kMaxEntries; ++i) {
+        const auto& e = entries_[i];
+        if (e.kind != static_cast<uint8_t>(kind) || is_pinned(e.extent_off)) continue;
+        if (victim < 0 || e.generation < entries_[victim].generation) victim = static_cast<int>(i);
     }
-    return false;
+    if (victim < 0) return false;
+    entries_[victim] = flash_dir_entry{};
+    return flush_directory();
 }
 
 bool flash_store::alloc_extent(uint32_t bytes, uint32_t& out_off) noexcept {
@@ -312,8 +304,7 @@ bool flash_store::place_entry(const flash_dir_entry& ent) noexcept {
     uint32_t idle = 0u;
     for (uint32_t i = 0; i < kMaxEntries && slot < 0; ++i) {
         const auto& e = entries_[i];
-        if (e.kind != ent.kind || e.machine != ent.machine || e.name_hash != ent.name_hash ||
-            !name_eq_ci(e.name, ent.name)) {
+        if (e.kind != ent.kind || e.machine != ent.machine || e.name != ent.name) {
             continue;
         }
         if (e.kind != static_cast<uint8_t>(flash_kind::app)) {
@@ -354,13 +345,13 @@ bool flash_store::place_entry(const flash_dir_entry& ent) noexcept {
 }
 
 bool flash_store::remove_entry(flash_kind kind, uint16_t machine, const char* name) noexcept {
-    const uint32_t nh = fnv1a_32_ci(name);
+    const name_key nk = key_of(name);
     for (uint32_t i = 0; i < kMaxEntries; ++i) {
         const auto& e = entries_[i];
         if (e.kind == static_cast<uint8_t>(kind) && e.machine == machine &&
-            e.name_hash == nh && name_eq_ci(e.name, name)) {
+            e.name == nk) {
             if (is_pinned(e.extent_off)) return false;
-            std::memset(&entries_[i], 0, sizeof(flash_dir_entry));
+            entries_[i] = flash_dir_entry{};
             return flush_directory();
         }
     }

@@ -179,7 +179,8 @@ target_compile_definitions (${FW_NAME} PRIVATE
   "TLB_SRAM_L2_TABLES=48u"
   "VRAM_WINDOW_MB=32u"
   "TLB_PSRAM_SWAP_OFF=0x180000u"
-  "TLB_MAX_THREAD_BINDS=16u"
+  "TLB_MAX_THREAD_BINDS=64u" # 48 threads of apps and the main threads of 16 apps (core/cpp_runtime.cpp)
+  "DL_EXIDX_MAX=80"          # exception tables: kMaxLinkedImages (loader/agy_reloc.hpp)
   "AGY_STORE_BASE=${AGY_STORE_BASE}u"
   "AGY_STORE_BYTES=${AGY_STORE_BYTES}u"
   ${MAIN_STACK_DEF}
@@ -377,7 +378,7 @@ if (AGY_BOARD_TEST)
   set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
   set (BT_MODULES ${SD_MODULES})
   file (GLOB STDCPP_SUITES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/stdcpp/mtp-stdcpp/*.cpp")
-  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_static app_vram libwork app_work libpair_a libpair_b libpair_c app_pair app_pair2 libwords app_cxx1 app_cxx2 app_stdcpp)
+  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_static app_vram libwork app_work libpair_a libpair_b libpair_c app_pair app_pair2 app_many libwords app_cxx1 app_cxx2 app_stdcpp)
     if (_m MATCHES "^lib")
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
       set (_crt)
@@ -396,10 +397,37 @@ if (AGY_BOARD_TEST)
               "-I${BT_DIR}/modules" -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
       DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp"
-              "${BT_DIR}/modules/pair_iface.hpp" "${BT_DIR}/modules/pair_checks.hpp"
+              "${BT_DIR}/modules/pair_iface.hpp" "${BT_DIR}/modules/pair_checks.hpp" "${BT_DIR}/modules/many_iface.hpp"
               "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" "${BT_DIR}/modules/mtp_board.hpp" ${STDCPP_SUITES} ${_crt}
               ${CXX_HEADERS}
               "${_mld}"
+      VERBATIM)
+    list (APPEND BT_MODULES "${_o}")
+  endforeach ()
+  # app_many: 32 libraries from one source; the name of the first has 63 characters, the most that there can be.
+  foreach (_i RANGE 0 31)
+    set (_k ${_i})
+    set (_next ${_i})
+    if (_i LESS 16)
+      math (EXPR _next "(${_i} + 1) % 16")
+    endif ()
+    foreach (_v IN ITEMS _k _next)
+      if (${_v} LESS 10)
+        set (${_v} "0${${_v}}")
+      endif ()
+    endforeach ()
+    set (_name "libmany_${_k}_with_a_long_name")
+    if (_i EQUAL 0)
+      set (_name "libmany_00_a_name_as_long_as_the_driver_of_a_card_can")
+    endif ()
+    set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_name}-${MOD_SUF}.lib")
+    add_custom_command (
+      OUTPUT "${_o}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/test-modules"
+      COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS} -DMANY_K=${_k} -DMANY_NEXT=${_next}
+              "${BT_DIR}/modules/libmany.cpp" -o "${_o}.full"
+      COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
+      DEPENDS "${BT_DIR}/modules/libmany.cpp" "${BT_DIR}/modules/many_iface.hpp" "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
       VERBATIM)
     list (APPEND BT_MODULES "${_o}")
   endforeach ()

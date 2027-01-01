@@ -4,6 +4,7 @@
  *        The results are in memory, so that no serial port is needed.
  */
 #include "board_test.hpp"
+#include "core/cpp_runtime.hpp"
 #include "core/atomic_rt.hpp"
 #include "core/mem_mgr.hpp"
 #include "core/sd_fat_cache.hpp"
@@ -20,6 +21,8 @@
 
 extern "C" {
 uint64_t agy_time_us();
+void* agy_thread_create(const char* name, void* (*fn)(void*), void* arg, uint32_t stack_bytes);
+int   agy_thread_join(void* handle, void** out_ret);
 volatile uint32_t agy_bt_pass = 0u;
 volatile uint32_t agy_bt_fail = 0u;
 volatile uint32_t agy_bt_done = 0u;
@@ -219,6 +222,57 @@ bool reservation_of_thread() noexcept {
 }
 #endif
 
+// 16 apps loaded at the same time; one more is refused. Without PSRAM the page tables end
+// before: then an app is refused while it is loaded. Each one that was loaded runs.
+bool crowd(reloc::loader_engine& eng, const char* a, const char* b) noexcept {
+    using namespace reloc;
+    app_instance* all[kMaxActiveApps]{};
+    app_instance* more = nullptr;
+    bool          ok   = true;
+    for (uint32_t i = 0u; i < kMaxActiveApps; ++i) {
+        const auto st = eng.load_app(i % 2u ? b : a, all[i], 1024u, 0u);
+        if (st != status::ok) std::printf("[test] app %lu: %s\n", static_cast<unsigned long>(i), status_name(st));
+        if (st != status::ok) {
+            ok = !AGY_BT_PSRAM && st == status::out_of_memory && i > 8u;
+            break;
+        }
+    }
+    if (all[kMaxActiveApps - 1u]) ok = eng.load_app(a, more, 1024u, 0u) == status::too_many_apps;
+    auto* me = &os::rtos::this_thread::thread();
+    for (auto* app : all) {
+        if (!app || !ok) continue;
+        auto* sp = static_cast<tlb_space_t*>(app->tlb_space);
+        ok       = tlb_uos_bind_thread(me, sp) == TLB_OK;
+        tlb_activate(sp);
+        char* av[2] = {app->name, nullptr};
+        agy_bt_rc   = ok ? run_loaded_app(*app, 1, av) : -1;
+        ok          = ok && agy_bt_rc == 0;
+        tlb_activate(tlb_global_space());
+        tlb_uos_unbind_thread(me);
+    }
+    for (auto* app : all) if (app) eng.unload_app(app);
+    return ok;
+}
+
+// Threads of apps: 48, or fewer if the SRAM ends first. Then one more is refused and nothing is lost.
+bool many_threads() noexcept {
+    static std::atomic<uint32_t> ran;
+    static std::atomic<bool>     go;
+    ran = 0u;
+    go  = false;
+    void*    th[64]{};
+    uint32_t n = 0u;
+    while (n < 64u && (th[n] = agy_thread_create("many", [](void*) -> void* {
+        while (!go) os::rtos::sysclock.sleep_for(2u);
+        ++ran;
+        return nullptr;
+    }, nullptr, 4096u)) != nullptr) ++n;
+    go = true;
+    for (uint32_t i = 0u; i < n; ++i) (void)agy_thread_join(th[i], nullptr);
+    std::printf("[test] %lu threads\n", static_cast<unsigned long>(n));
+    return n > 16u && n <= 48u && ran == n;
+}
+
 } // namespace
 
 void board_test(shell_env& env, const void* fat_vol) noexcept {
@@ -318,6 +372,10 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run("app_static") == 0, "static objects inside one another, and in three threads");
     check(run("app_vram") == 0, "1 MB of virtual memory");
 
+    char  a0[] = "app_work", a1[] = "libwork";
+    char* named[] = {a0, a1, nullptr};
+    agy_bt_rc = env.run_app(env.ctx, app("app_work", nm), 2, named);
+    check(agy_bt_rc == 0, "app_work, with the name of its library");
     check(run("app_work") == 0, "app_work: virtual calls, exception, threads, 1 MB");
 
 #if defined(__arm__)
@@ -330,6 +388,12 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run("app_pair2") == 0, "app_pair2: the same three, with a larger variable of the app");
     check(run2("app_pair", "app_pair2") == 0, "app_pair and app_pair2 together");
     check(env.loader->stats().shlib_links <= pr0.shlib_links + 6u, "the three libraries: linked once, and once more for the larger variable");
+
+    // The tables of the loader: 32 libraries (16 of them in a ring), 320 functions, 32 variables; 16 apps.
+    check(run("app_many") == 0, "app_many: 32 libraries");
+    check(run2("app_many", "app_many") == 0, "app_many twice together");
+    check(crowd(*env.loader, app("app_var", nm), app("app_var2", nm2)), "16 apps together, or as many as page tables");
+    check(many_threads(), "more than 16 threads, one too many is refused");
 
     // The standard C++ library (libcxx), one copy for two apps and for libwords.
     const auto cxx0 = env.loader->stats();
@@ -347,8 +411,11 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
 
     // The test's own modules leave the card; the examples stay.
-    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_static", "app_vram", "app_work", "app_pair", "app_pair2", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_static", "app_vram", "app_work", "app_pair", "app_pair2", "app_many", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
     for (const char* b : {"libvar", "librtti", "libwork", "libpair_a", "libpair_b", "libpair_c", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
+    for (uint32_t i = 0u; i < agy_module_count; ++i) {
+        if (std::strncmp(agy_modules[i].name, "libmany_", 8u) == 0) (void)fat32_remove_file(vol, agy_modules[i].name);
+    }
     std::printf("=== Agy-ShLib board test: %lu passed, %lu failed, %lu bytes of main stack never used ===\n",
                 static_cast<unsigned long>(agy_bt_pass), static_cast<unsigned long>(agy_bt_fail),
                 static_cast<unsigned long>(agy_bt_stack_left));

@@ -129,8 +129,8 @@ def build_image(out_path: str, input_files: list[str]) -> None:
     fat[0] = 0x0FFFFFF8
     fat[1] = 0x0FFFFFFF
 
-    # Reserve 8 clusters (4 KB = 128 dirents) for root directory!
-    root_clus_cnt = 8
+    # 32 clusters (512 directory entries) for the root directory: a long name takes up to 6
+    root_clus_cnt = 32
     for i in range(root_clus_cnt):
         c = root_clus + i
         fat[c] = (c + 1) if (i + 1 < root_clus_cnt) else 0x0FFFFFFF

@@ -9,6 +9,7 @@
 #include "cpp_runtime.hpp"
 #include "flash_store.hpp"
 #include "mem_mgr.hpp"
+#include "tlb_tables.hpp"
 #include "wait_list.hpp"
 #include "sd_fat_cache.hpp"
 #include "../loader/agy_reloc.hpp"
@@ -236,7 +237,7 @@ bool tlb_map_shlib_cow_cb(void*, void* vsp, uint32_t share_va, uint32_t share_by
                            share_bytes, TLB_PROT_RW,
                            TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_DIRECT | TLB_MAP_LIB,
                            flash_template, 0u);
-    return r != TLB_MAP_FAILED;
+    return r != TLB_MAP_FAILED && agy::tlb_take_tables(sp, share_va, share_bytes);
 }
 
 bool tlb_write_asid_slot_cb(void*, void* vsp, uint32_t asid_va_base,
@@ -293,7 +294,7 @@ int sd_remove_cb(void*, const char* name) noexcept {
 int launch_app_argv(const char* app_name, int argc, char** argv) noexcept {
     const uint32_t t0 = static_cast<uint32_t>(os::rtos::sysclock.now());
     agy::reloc::app_instance* app = nullptr;
-    const auto st = s_loader.load_app(app_name, app, 8192u, 8192u);
+    const auto st = s_loader.load_app(app_name, app, 8192u, 8192u, argc, argv);
     if (st != agy::reloc::status::ok) {
         std::printf("[agy] load '%s' failed: %s %s\n", app_name, agy::reloc::status_name(st),
                     s_loader.last_symbol());

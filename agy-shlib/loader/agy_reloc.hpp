@@ -25,15 +25,17 @@
 
 namespace agy::reloc {
 
-inline constexpr uint32_t kMaxSections     = 128u;
-inline constexpr uint32_t kMaxModulesInSet = 16u;
-inline constexpr uint32_t kMaxAttachedLibs = 16u;
-inline constexpr uint32_t kMaxVeneerSlots  = 128u; // Up to 1,024 fit in one 4 KB ASID page
-inline constexpr uint32_t kMaxDataSlots    = 32u;  // Variables of apps that libraries use, by name
-inline constexpr uint32_t kMaxDataPages    = 128u; // ... and their 4 KB per-ASID pages, all together
-inline constexpr uint32_t kMaxAppDataMaps  = 16u;  // Up to 16 such variables per app
-inline constexpr uint32_t kMaxActiveApps   = 8u;
-inline constexpr uint32_t kObjMagic        = 0x41475935u; // "AGY5": libraries that need each other
+inline constexpr uint32_t kMaxActiveApps   = 16u;
+inline constexpr uint32_t kMaxAttachedLibs = 32u;  // Libraries of one app
+inline constexpr uint32_t kMaxShlibs       = 64u;  // Libraries in use by all running apps
+inline constexpr uint32_t kMaxLinkDepth    = flash_store::kMaxReserved; // One needs another, and so on
+inline constexpr uint32_t kMaxVeneerSlots  = 512u; // Functions of apps that libraries call, by name.
+                                                   // 16 bytes of SRAM each; one 4 KB ASID page has room for 1,024
+inline constexpr uint32_t kMaxDataSlots    = 128u; // Variables of apps that libraries use, by name
+inline constexpr uint32_t kMaxDataPages    = 256u; // ... and their 4 KB per-ASID pages: 1 MB, one L2 table
+inline constexpr uint32_t kMaxAppDataMaps  = 32u;  // Such variables of one app
+inline constexpr uint32_t kMaxLinkedImages = kMaxActiveApps + kMaxShlibs; // Exception tables in use
+inline constexpr uint32_t kObjMagic        = 0x41475936u; // "AGY6": names of 63 letters
 inline constexpr uint32_t kExportIsData    = 0x80000000u; // in flash_export_rec::name_off
 inline constexpr uint32_t kImportIsData    = 0x80000000u; // in flash_import_rec::veneer_slot
 
@@ -66,6 +68,8 @@ enum class status : uint8_t {
     too_many_veneers,
     bad_header,
     data_import, ///< a library uses a variable (or type information) of the app
+    too_many_apps,
+    name_too_long,
 };
 
 const char* status_name(status s) noexcept;
@@ -86,12 +90,13 @@ struct flash_import_rec {
 };
 static_assert(sizeof(flash_import_rec) == 12, "flash_import_rec must be 12 bytes");
 
-/// Sector 0 metadata header for every FK_SHLIB or FK_APP extent in Flash.
-struct flash_obj_header {
+/// What the header of an object says about the object itself.
+struct obj_info {
     uint32_t magic;         ///< kObjMagic ("AGYO")
     uint32_t kind;          ///< flash_kind::shlib or flash_kind::app
     uint16_t machine;       ///< kMachineArm (40) or kMachineRiscv (243)
     uint16_t dep_count;     ///< Number of attached FK_SHLIB dependencies
+    char     name[kNameMax];///< File name
     uint32_t code_off;      ///< Byte offset of code from extent start (always 4096)
     uint32_t code_bytes;    ///< Packed .text/.rodata + sorted .ARM.exidx bytes
     uint32_t code_run;      ///< Permanent Flash XIP run address of code
@@ -114,7 +119,11 @@ struct flash_obj_header {
     uint32_t init_count;    ///< Number of 4-byte constructor pointers
     uint32_t fini_base;     ///< .fini_array run address
     uint32_t fini_count;    ///< Number of 4-byte destructor pointers
-    char     dep_names[kMaxAttachedLibs][24];
+};
+
+/// Sector 0 of every FK_SHLIB or FK_APP extent in Flash: this, and what the object needs.
+struct flash_obj_header : obj_info {
+    char     dep_names[kMaxAttachedLibs][kNameMax];
     uint32_t dep_extent[kMaxAttachedLibs]; ///< Where each dependency was when this was linked ...
     uint32_t dep_gen[kMaxAttachedLibs];    ///< ... and which copy it was: another one means a relink
     uint32_t data_map_count;               ///< FK_APP: per-ASID Lib->App data/RTTI
@@ -122,34 +131,46 @@ struct flash_obj_header {
     uint32_t data_map_off[kMaxAppDataMaps];///< Byte offset of its template in Flash extent
     uint32_t data_map_bytes[kMaxAppDataMaps];///< Its size in whole pages
 };
+static_assert(sizeof(flash_obj_header) <= flash_store::kSectorBytes, "the header has one sector");
+
+/// A library that is being linked. Many can wait for each other: this is small.
+struct link_work : obj_info {
+    uint8_t deps[kMaxAttachedLibs]; ///< Which libraries it needs (dep_count of them), by their place in shlibs_
+};
 
 /// Single-copy shared library handle tracked in RAM while resident/cached.
 struct shlib_handle {
-    char             name[24];
+    name_key         key;
     uint16_t         machine;
     uint16_t         refcount;       ///< Number of active running apps using this single copy
     uint32_t         extent_off;     ///< Flash store offset
     uint32_t         generation;     ///< Flash store generation
-    flash_obj_header hdr;
+    const flash_obj_header* hdr;     ///< In the flash: read it only while is_resident(). nullptr: `linking`
+    link_work*       work;           ///< While `linking`
     uint32_t         epoch;          ///< Load during which it was last checked against the card
     bool             in_use;
-    bool             linking;        ///< Being linked now: no copy in the flash yet. hdr.dep_names is filled.
+    bool             linking;        ///< Being linked now: no copy in the flash yet
     uint8_t          link_low;       ///< Lowest depth of the search that it reaches, itself or through others
     uint8_t          link_pos;       ///< 1, 2, ... in the order in which the searches ended; 0: not yet
+    uint8_t          dir_index;      ///< Its entry in the directory of the flash store
+    const obj_info&  info() const noexcept { return linking ? static_cast<const obj_info&>(*work) : *hdr; }
+    const char*      name() const noexcept { return info().name; }
 };
 
 /// Active running app instance (owns dynamic SRAM globals/heap/stack & ASID space).
 struct app_instance {
-    char          name[24];
+    char          name[kNameMax];
     uint16_t      machine;
     uint16_t      asid_slot;         ///< 0..kMaxActiveApps-1
     uint32_t      extent_off;
-    flash_obj_header hdr;
+    const flash_obj_header* hdr;     ///< In the flash, pinned while the app runs
     void*         sram_globals;      ///< Dynamic SRAM block (freed on unload!)
     void*         sram_heap;         ///< Dynamic SRAM/PSRAM heap
     void*         sram_stack;        ///< Dynamic SRAM stack
     shlib_handle* libs[kMaxAttachedLibs];
     uint32_t      nlibs;
+    uint32_t*     targets;           ///< For each function slot its address in this app; 0: not used
+    uint32_t      ntargets;
     void*         tlb_space;         ///< Opaque tlb_space_t* managed by platform hooks
     bool          active;
     bool          cache_hit;         ///< True when launched directly from Flash cache
@@ -291,15 +312,17 @@ public:
     status ensure_shlib(const char* lib_name, shlib_handle*& out) noexcept;
 
     /// Load (or reuse cached) main app, attach single-copy libs, bind SRAM veneers.
+    /// The libraries that the arguments argv[1]... name are searched first.
     status load_app(const char* app_name, app_instance*& out,
-                    uint32_t heap_bytes = 8192u, uint32_t stack_bytes = 8192u) noexcept;
+                    uint32_t heap_bytes = 8192u, uint32_t stack_bytes = 8192u,
+                    int argc = 0, const char* const* argv = nullptr) noexcept;
 
     /// Unload an active app: frees dynamic SRAM & ASID space, updates veneers,
     /// keeps all FK_SHLIB copies intact in Flash for future apps!
     void unload_app(app_instance* app) noexcept;
 
     /// Look up any symbol exported by a Flash object (FK_SHLIB or FK_APP) in O(N_small)/hash.
-    bool find_obj_export(const flash_obj_header& hdr, uint32_t extent_off,
+    bool find_obj_export(const obj_info& hdr, uint32_t extent_off,
                          std::string_view name, uint32_t& out_addr,
                          bool* out_is_data = nullptr) const noexcept;
 
@@ -321,24 +344,39 @@ public:
     loader_stats stats() const noexcept;
 
 private:
-    struct veneer_slot_t {
-        char        name[128];
-        uint32_t    hash;
-        uint16_t    machine;
-        veneer_mode mode;
-        uint32_t    direct_target;
-        uint32_t    app_targets[kMaxActiveApps];
-        bool        app_bound[kMaxActiveApps];
-        bool        in_use;
+    /// A name without its letters: two different hashes and the length. The letters are in
+    /// the flash, in the import tables of the libraries.
+    struct sym_key {
+        uint32_t hash, hash2;
+        uint16_t len;
+        bool operator==(const sym_key&) const = default;
     };
+    static sym_key key_of_symbol(std::string_view name) noexcept;
+    /// `fresh`: given out during the present load, maybe for a library not yet in the flash.
+    enum class slot_use : uint8_t { free = 0, used, fresh };
 
+    struct veneer_slot_t {
+        sym_key     key;
+        veneer_mode mode;
+        slot_use    use;
+        uint32_t    direct_target;
+    };
     struct data_slot_t {
-        char     name[128];
-        uint32_t hash;
+        sym_key  key;
         uint16_t page;   ///< Of its lowest address (see data_ref)
         uint16_t pages;
-        bool     in_use;
+        slot_use use;
     };
+
+    /// fn(rec, name) for each import of each library in the flash.
+    template <class F> void each_flash_import(F&& fn) const noexcept;
+    /// A new load begins: what the last one gave out is in the flash, or not needed.
+    void     begin_load() noexcept;
+    /// Frees the slots that no library in the flash uses.
+    uint32_t reclaim_slots() noexcept;
+    /// The same; when that frees nothing, idle libraries leave the flash. False: all are in use.
+    bool     make_room() noexcept;
+    bool     find_pages(uint32_t pages, uint32_t& out_page) const noexcept;
 
     bool     get_or_alloc_veneer(std::string_view name, uint32_t& out_slot,
                                  uint32_t& out_exec_addr) noexcept;
@@ -361,14 +399,23 @@ private:
     status   find_current(const char* lib_name, bool& current) noexcept;
     /// Finds and brings up to date what the file `src` of `self` needs.
     status   find_deps(shlib_handle& self, loader::byte_source& src, uint32_t depth) noexcept;
+    void     listed_first(int argc, const char* const* argv) noexcept;
+    status   link_waiting(uint32_t before) noexcept;
     status   link_group(shlib_handle* const* members, uint32_t n) noexcept;
-    bool     lib_defines(const char* lib_name, std::string_view sym, char (&buf)[384]) noexcept;
+    status   lib_defines(const char* lib_name, std::string_view sym, bool& defines) noexcept;
     bool     hold(uint32_t extent_off) noexcept;
     /// True while the flash store still holds the copy that `sh` describes.
     bool          is_resident(const shlib_handle& sh) const noexcept;
     shlib_handle* free_handle() noexcept;
-    status   attach_shlib_with_deps(shlib_handle* sh, shlib_handle** attached,
-                                    uint32_t& nattached, uint32_t& visited) noexcept;
+    void          fill_handle(shlib_handle& sh, const char* name, uint32_t extent_off, uint32_t generation) noexcept;
+    struct        pin_scope;
+    status   attach_shlib_with_deps(shlib_handle* sh, shlib_handle** attached, uint32_t& nattached,
+                                    uint64_t& visited, pin_scope& pins) noexcept;
+    /// The names of the libraries on the card, read once for each load.
+    struct        card_scope;
+    struct        card_lib;
+    status   list_card() noexcept;
+    static void   drop_work(shlib_handle& sh) noexcept;
 
     /// `plan` and `finish`: for libraries that need each other. The plan gives one its place and
     /// writes its export table; when all have theirs, each is linked against those addresses.
@@ -379,8 +426,7 @@ private:
                                 uint32_t ndep, uint32_t data_run_override,
                                 uint8_t* data_stage_buf, uint32_t data_stage_cap,
                                 uint32_t& out_extent_off,
-                                flash_obj_header& out_hdr,
-                                link_step step = link_step::whole,
+                                link_step step = link_step::whole, obj_info* out_plan = nullptr,
                                 flash_dir_entry* out_entry = nullptr) noexcept;
 
     loader_config cfg_{};
@@ -394,12 +440,17 @@ private:
     uint32_t      data_page_count_{0};
     /// Bytes of a variable (or type information) of the app that is being loaded; 0 = it has none.
     uint32_t    (*cur_app_data_size_)(void* ctx, std::string_view name) noexcept = nullptr;
+    bool        (*cur_app_has_)(void* ctx, std::string_view name) noexcept = nullptr;
     void*         cur_app_data_ctx_{nullptr};
 
-    shlib_handle  shlibs_[32]{};
+    shlib_handle  shlibs_[kMaxShlibs]{};
+    card_lib*     card_{nullptr};
+    uint32_t      card_count_{0};
+    uint32_t      card_named_{0}; ///< The first ones: named by the arguments of the app
+    bool          card_listed_{false};
     uint32_t      epoch_{0};
     uint32_t      link_seq_{0};
-    uint32_t      holds_[32]{};      ///< Extents that stay until the end of ensure_shlib_impl
+    uint32_t      holds_[kMaxShlibs]{}; ///< Extents that stay until the end of ensure_shlib_impl
     uint32_t      hold_count_{0};
     char          last_symbol_[96]{};
     app_instance  apps_[kMaxActiveApps]{};

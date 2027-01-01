@@ -63,15 +63,23 @@ words () { local a=$1 n=$2 i
   else for ((i = 0; i < n; i += 3)); do
     VIDPID="$V" PASS=$(printf 0x%x $((a+4*i))) FAIL=$(printf 0x%x $((a+4*i+4))) SKIP=$(printf 0x%x $((a+4*i+8))) \
       openocd -f "$RV" 2>&1 | sed -n 's/^R //p' | tr ' ' '\n'; done; fi; }
-text () { words $1 15 | python3 -c 'import sys
+# The text may start at any address: on Arm it is read as bytes.
+bytes4 () { if [ $ISA = arm ]; then ocd -f target/rp2350.cfg -c init -c "echo \"W [read_memory $1 8 60]\"" -c shutdown 2>&1 |
+    sed -n 's/^W //p' | python3 -c 'import sys
+b=[int(x,0) for x in sys.stdin.read().split()]
+for i in range(0,len(b),4): print("%08x" % int.from_bytes(bytes(b[i:i+4]),"little"))'; else words $1 15; fi; }
+text () { bytes4 $1 | python3 -c 'import sys
 print(b"".join(int(x,16).to_bytes(4,"little") for x in sys.stdin.read().split()).split(b"\0")[0].decode(errors="replace"))'; }
 if [ $ISA = arm ]; then
   three () { ocd -f target/rp2350.cfg -c init -c "echo [format {R %d %d %d} [read_memory $P 32 1] [read_memory $F 32 1] [read_memory $D 32 1]]" -c shutdown 2>&1 | sed -n 's/^R //p'; }
 else
   three () { VIDPID="$V" PASS=$P FAIL=$F SKIP=$D openocd -f "$RV" 2>&1 | sed -n 's/^R //p' | { read -r a b c && echo $((16#$a)) $((16#$b)) $((16#$c)); }; }
 fi
-for i in $(seq 1 24); do sleep 6; read -r p f d <<< "$(three)"
-  echo "$(date +%T) passed ${p:-?} failed ${f:-?}"; [ "$d" = 1 ] && break; done
+# Until the end, or until nothing has changed for 90 s.
+same=0; last=
+while [ $same -lt 15 ]; do sleep 6; read -r p f d <<< "$(three)"
+  echo "$(date +%T) passed ${p:-?} failed ${f:-?}"; [ "$d" = 1 ] && break
+  [ "$p/$f" = "$last" ] && same=$((same + 1)) || same=0; last=$p/$f; done
 echo "last check: $(text $(sym agy_bt_current))"
 [ "$d" = 1 ] || { echo "NOT FINISHED: $B $ISA"; exit 1; }
 [ "$f" = 0 ] || echo "first fail: $(text $(sym agy_bt_first_fail))"

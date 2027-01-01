@@ -24,9 +24,11 @@
 #include "../core/sd_fat_cache.hpp"
 #include "../loader/agy_reloc.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -115,6 +117,7 @@ struct sim_sd_catalog {
     std::vector<sim_sd_file> files;
     uint32_t total_cache_hits{0};
     uint32_t total_cache_misses{0};
+    uint32_t opens{0};
 
     bool add_disk_file(const std::string& sd_name, const std::string& disk_path) {
         std::ifstream ifs(disk_path, std::ios::binary | std::ios::ate);
@@ -144,6 +147,7 @@ struct sim_sd_catalog {
                 auto* sd = static_cast<sim_sd_catalog*>(c);
                 for (const auto& f : sd->files) {
                     if (f.name == name) {
+                        ++sd->opens;
                         auto* tok = new sim_open_token{};
                         tok->file = &f;
                         agy::file_reader_ops rops{
@@ -371,14 +375,13 @@ void test_flash_store_dual_dir() {
     uint32_t ext = 0u;
     CHECK(fs.alloc_extent(8192u, ext), "alloc 8 KB extent");
     agy::flash_dir_entry ent{};
-    ent.name_hash    = agy::fnv1a_32_ci("libdsp-arm.lib");
+    ent.name         = agy::key_of("libdsp-arm.lib");
     ent.key_size     = 1234u;
     ent.key_crc      = 0xAABBCCDDu;
     ent.extent_off   = ext;
     ent.extent_bytes = 8192u;
     ent.machine      = 40u;
     ent.kind         = static_cast<uint8_t>(agy::flash_kind::shlib);
-    std::snprintf(ent.name, sizeof(ent.name), "libdsp-arm.lib");
     CHECK(fs.commit_entry(ent), "commit entry gen 2 (dir copy 1)");
 
     // Simulate power cut corrupting dir copy 1 (at 0x1000); copy 0 must still recover cleanly!
@@ -387,6 +390,14 @@ void test_flash_store_dual_dir() {
     CHECK(fs2.init(nor.ops(), 256 * 1024, 0x12345678u), "recovers from valid alternate dir copy");
     CHECK(fs2.find(agy::flash_kind::shlib, 40u, "libdsp-arm.lib", 1234u, 0xAABBCCDDu) == nullptr,
           "rolled back cleanly to prior committed generation after simulated power cut");
+
+    // After a format the next start finds nothing, whichever copy was the last one.
+    for (int commits = 1; commits <= 2; ++commits) {
+        for (int i = 0; i < commits; ++i) CHECK(fs2.commit_entry(ent), "commit");
+        CHECK(fs2.format(), "format");
+        agy::flash_store fs3;
+        CHECK(fs3.init(nor.ops(), 256 * 1024, 0x12345678u) && fs3.stats().shlib_count == 0u, "a formatted store stays empty after a restart");
+    }
 }
 
 // ============================================================================
@@ -492,8 +503,8 @@ void test_real_et_rel(const char* label, uint16_t machine, const std::string& di
     CHECK(eng.stats().shlib_links == 1u, "libdsp linked ONCE");
     CHECK(fstore.stats().shlib_count == 1u, "exactly 1 FK_SHLIB entry in Flash store");
 
-    const uint32_t lib_extent_addr = alpha->libs[0]->hdr.code_run;
-    const uint32_t lib_share_va    = alpha->libs[0]->hdr.data_run;
+    const uint32_t lib_extent_addr = alpha->libs[0]->hdr->code_run;
+    const uint32_t lib_share_va    = alpha->libs[0]->hdr->data_run;
     CHECK(lib_share_va == 0x61B01000u, "libdsp writable globals placed at fixed VA 0x61B01000");
 
     // Verify all late-bound Lib->App external symbols received Mode A (~12 ns) SRAM veneers!
@@ -522,7 +533,7 @@ void test_real_et_rel(const char* label, uint16_t machine, const std::string& di
     // Verify relocated C++ vtable _ZTVN3dsp8PipelineE in libdsp's Flash .rodata
     // ACTUALLY contains the SRAM veneer address for Pipeline::app_bias()!
     uint32_t vtv_pipe_addr = 0u;
-    CHECK(eng.find_obj_export(alpha->libs[0]->hdr, alpha->libs[0]->extent_off,
+    CHECK(eng.find_obj_export(*alpha->libs[0]->hdr, alpha->libs[0]->extent_off,
                               "_ZTVN3dsp8PipelineE", vtv_pipe_addr),
           "libdsp exports _ZTVN3dsp8PipelineE");
     const uint32_t vtv_flash_off = vtv_pipe_addr - sim_nor_flash::kRunBase;
@@ -546,7 +557,7 @@ void test_real_et_rel(const char* label, uint16_t machine, const std::string& di
     auto st2 = eng.load_app(beta_name.c_str(), beta, 4096u, 4096u);
     CHECK(st2 == agy::reloc::status::ok && beta != nullptr, "app_beta loads concurrently");
     CHECK(beta->libs[0] == alpha->libs[0], "app_beta shares EXACT SAME shlib_handle as app_alpha!");
-    CHECK(beta->libs[0]->hdr.code_run == lib_extent_addr, "EXACT SAME Flash XIP code address!");
+    CHECK(beta->libs[0]->hdr->code_run == lib_extent_addr, "EXACT SAME Flash XIP code address!");
     CHECK(beta->libs[0]->refcount == 2u, "libdsp refcount == 2 (shared concurrently)");
     CHECK(eng.stats().shlib_links == 1u && fstore.stats().shlib_count == 1u,
           "libdsp STILL linked only ONCE (0 duplicates!)");
@@ -744,7 +755,7 @@ void test_complex_cpp_multilib(const char* label, uint16_t machine,
     const auto st1 = eng.load_app(app1_name.c_str(), a1, 8192u, 8192u);
     CHECK(st1 == agy::reloc::status::ok && a1 != nullptr, "app_mt_cpp loads cleanly");
     CHECK(a1->nlibs == 2u, "app_mt_cpp attached BOTH single-copy libs (libbroker + libcompute)");
-    CHECK(std::string(a1->libs[0]->name) == brk_name && std::string(a1->libs[1]->name) == cmp_name,
+    CHECK(std::string(a1->libs[0]->name()) == brk_name && std::string(a1->libs[1]->name()) == cmp_name,
           "topological dependency order: libbroker BEFORE libcompute!");
     CHECK(eng.stats().shlib_links == 2u && fstore.stats().shlib_count == 2u,
           "each shared library linked exactly ONCE in Flash XIP");
@@ -766,18 +777,18 @@ void test_complex_cpp_multilib(const char* label, uint16_t machine,
 
     // Verify C++ exception unwind tables registered for BOTH libs AND app!
     if (machine == agy::reloc::kMachineArm) {
-        CHECK(a1->libs[0]->hdr.exidx_count > 0u && a1->libs[1]->hdr.exidx_count > 0u &&
-              a1->hdr.exidx_count > 0u,
+        CHECK(a1->libs[0]->hdr->exidx_count > 0u && a1->libs[1]->hdr->exidx_count > 0u &&
+              a1->hdr->exidx_count > 0u,
               "ARM .ARM.exidx tables present in libbroker, libcompute, and app_mt_cpp");
         CHECK(tlb_env.exidx_regs.size() == 3u,
               "all 3 ARM .ARM.exidx tables registered with __gnu_Unwind_Find_exidx");
     } else {
-        CHECK(a1->libs[0]->hdr.eh_frame_bytes > 4u && a1->libs[1]->hdr.eh_frame_bytes > 4u &&
-              a1->hdr.eh_frame_bytes > 4u,
+        CHECK(a1->libs[0]->hdr->eh_frame_bytes > 4u && a1->libs[1]->hdr->eh_frame_bytes > 4u &&
+              a1->hdr->eh_frame_bytes > 4u,
               "RISC-V DWARF .eh_frame tables preserved in libbroker, libcompute, and app_mt_cpp");
         CHECK(tlb_env.eh_frame_regs.size() == 3u,
               "all 3 RISC-V .eh_frame tables registered with __register_frame_info");
-        const auto& h = a1->libs[0]->hdr;
+        const auto& h = *a1->libs[0]->hdr;
         const uint8_t* ep = fstore.xip_ptr(a1->libs[0]->extent_off + h.code_off + h.eh_frame_off);
         const uint32_t term = agy::reloc::rd32_le(ep + h.eh_frame_bytes - 4u);
         CHECK(term == 0u, "RISC-V .eh_frame ends with exact 0x00000000 DWARF terminator in Flash!");
@@ -1014,7 +1025,7 @@ bool rt_find(void* ctx, std::string_view nm, uint32_t& out) noexcept {
     static std::map<std::string, uint32_t> known;
     const uint16_t m = ctx ? *static_cast<const uint16_t*>(ctx) : kMachineArm;
     const std::string s(nm);
-    for (const char* own : {"app_", "broker", "compute", "dsp", "AppBase", "lib_", "make_lib", "pair"}) {
+    for (const char* own : {"app_", "broker", "compute", "dsp", "AppBase", "lib_", "make_lib", "pair", "many", "4work", "_read_var", "_add_var", "_word_at", "_add_at"}) {
         if (s.find(own) != std::string::npos) return false; // of a module, not of the firmware
     }
     auto it = known.find(s);
@@ -1073,14 +1084,14 @@ void run(const std::string& dir) {
         for (const char* f : {"libdsp-arm.lib", "app_alpha-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
         g.boot(1u);
         CHECK(g.eng.load_app("app_alpha-arm.elf", app) == status::ok, "app_alpha with the first firmware");
-        CHECK(app && g.words(app->hdr, app->extent_off, 0x10002000u, 0x10004000u) > 0u, "it calls the first firmware");
+        CHECK(app && g.words(*app->hdr, app->extent_off, 0x10002000u, 0x10004000u) > 0u, "it calls the first firmware");
         g.eng.unload_app(app);
         g_shift = 0x4000u;
         g.boot(2u);
         CHECK(g.eng.load_app("app_alpha-arm.elf", app) == status::ok && !app->cache_hit, "new firmware: app linked again");
-        CHECK(app && g.words(app->hdr, app->extent_off, 0x10002000u, 0x10004000u) == 0u, "app: no address of the old firmware");
+        CHECK(app && g.words(*app->hdr, app->extent_off, 0x10002000u, 0x10004000u) == 0u, "app: no address of the old firmware");
         const auto* sh = g.eng.find_shlib("libdsp-arm.lib");
-        CHECK(sh && g.words(sh->hdr, sh->extent_off, 0x10002000u, 0x10004000u) == 0u, "library: no address of the old firmware");
+        CHECK(sh && g.words(*sh->hdr, sh->extent_off, 0x10002000u, 0x10004000u) == 0u, "library: no address of the old firmware");
         g.eng.unload_app(app);
         g.boot(2u);
         CHECK(g.eng.load_app("app_alpha-arm.elf", app) == status::ok && app->cache_hit, "same firmware: from the flash");
@@ -1094,9 +1105,9 @@ void run(const std::string& dir) {
         for (const char* f : {"libbroker-arm.lib", "libcompute-arm.lib", "app_mt_cpp-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
         g.boot(1u);
         CHECK(g.eng.load_app("app_mt_cpp-arm.elf", app) == status::ok, "app_mt_cpp");
-        const auto     old = g.eng.find_shlib("libbroker-arm.lib")->hdr;
+        const auto     old = *g.eng.find_shlib("libbroker-arm.lib")->hdr;
         const auto*    co0 = g.eng.find_shlib("libcompute-arm.lib");
-        const uint32_t calls = g.words(co0->hdr, co0->extent_off, old.code_run, old.code_run + old.code_bytes);
+        const uint32_t calls = g.words(*co0->hdr, co0->extent_off, old.code_run, old.code_run + old.code_bytes);
         g.sd.files[0].bytes.push_back(0u); // another libbroker on the card
         app_instance* second = nullptr;
         CHECK(g.eng.load_app("app_mt_cpp-arm.elf", second) == status::ok && g.eng.stats().shlib_links == 2u,
@@ -1107,8 +1118,8 @@ void run(const std::string& dir) {
         CHECK(g.eng.load_app("app_mt_cpp-arm.elf", app) == status::ok, "app_mt_cpp with the other libbroker");
         const auto* br = g.eng.find_shlib("libbroker-arm.lib");
         const auto* co = g.eng.find_shlib("libcompute-arm.lib");
-        CHECK(br && co && br->hdr.code_run != old.code_run, "libbroker linked at another place");
-        CHECK(co && g.words(co->hdr, co->extent_off, br->hdr.code_run, br->hdr.code_run + br->hdr.code_bytes) == calls && calls > 0u,
+        CHECK(br && co && br->hdr->code_run != old.code_run, "libbroker linked at another place");
+        CHECK(co && g.words(*co->hdr, co->extent_off, br->hdr->code_run, br->hdr->code_run + br->hdr->code_bytes) == calls && calls > 0u,
               "libcompute: all its addresses of libbroker are the new ones");
         g.eng.unload_app(app);
         const uint32_t erases = g.nor.erases;
@@ -1134,8 +1145,8 @@ void run(const std::string& dir) {
         if (a1 && a2) {
             CHECK(a1->libs[0] == a2->libs[0] && a1->libs[0]->refcount == 2u && g->eng.stats().shlib_links == 1u,
                   "libvar linked ONCE and shared concurrently by app_var and app_var2");
-            CHECK(a1->hdr.data_map_count == 1u && a2->hdr.data_map_count == 1u &&
-                  a1->hdr.data_map_va[0] == 0x6FEFF000u && a2->hdr.data_map_va[0] == 0x6FEFF000u,
+            CHECK(a1->hdr->data_map_count == 1u && a2->hdr->data_map_count == 1u &&
+                  a1->hdr->data_map_va[0] == 0x6FEFF000u && a2->hdr->data_map_va[0] == 0x6FEFF000u,
                   "both apps pin app_var at identical fixed VA 0x6FEFF000");
             auto* sp1 = static_cast<sim_tlb_space*>(a1->tlb_space);
             auto* sp2 = static_cast<sim_tlb_space*>(a2->tlb_space);
@@ -1157,22 +1168,22 @@ void run(const std::string& dir) {
         const uint32_t links = g->eng.stats().shlib_links;
         CHECK(g->eng.load_app(big_name.c_str(), big) == status::ok && big != nullptr, "3 pages");
         if (big) {
-            const uint32_t va = big->hdr.data_map_va[0];
+            const uint32_t va = big->hdr->data_map_va[0];
             CHECK(g->eng.stats().shlib_links == links + 1u, "libvar linked again, once");
-            CHECK(big->hdr.data_map_count == 1u && big->hdr.data_map_bytes[0] == 12288u && va == 0x6FEFC000u, "its place");
+            CHECK(big->hdr->data_map_count == 1u && big->hdr->data_map_bytes[0] == 12288u && va == 0x6FEFC000u, "its place");
             auto* spb = static_cast<sim_tlb_space*>(big->tlb_space);
             CHECK(spb->cow_maps[va] == 12288u, "mapped with its whole size");
             const uint8_t* t = spb->cow_tpls[va];
             const uint32_t even = rd32_le(t), odd = rd32_le(t + 8);
-            bool same = even >= big->hdr.code_run && odd >= big->hdr.code_run && even != odd &&
-                        even < big->hdr.code_run + big->hdr.code_bytes && odd < big->hdr.code_run + big->hdr.code_bytes;
+            bool same = even >= big->hdr->code_run && odd >= big->hdr->code_run && even != odd &&
+                        even < big->hdr->code_run + big->hdr->code_bytes && odd < big->hdr->code_run + big->hdr->code_bytes;
             for (uint32_t i = 0u; i < 1400u; ++i) {
                 same = same && rd32_le(t + 8u * i) == (i % 2u ? odd : even) && rd32_le(t + 8u * i + 4u) == 2u - i % 2u;
             }
             for (uint32_t i = 11200u; i < 12288u; ++i) same = same && t[i] == 0u;
             CHECK(same, "every pointer and number in all 3 pages");
             CHECK(g->eng.load_app(("app_var-" + s + ".elf").c_str(), a1) == status::ok && a1 &&
-                  a1->hdr.data_map_va[0] == va && a1->hdr.data_map_bytes[0] == 4096u, "the small one beside it, same address");
+                  a1->hdr->data_map_va[0] == va && a1->hdr->data_map_bytes[0] == 4096u, "the small one beside it, same address");
             g->eng.unload_app(a1);
             g->eng.unload_app(big);
         }
@@ -1185,7 +1196,7 @@ void run(const std::string& dir) {
         CHECK(g->eng.load_app(("app_rtti-" + s + ".elf").c_str(), ar) == status::ok && ar != nullptr,
               "Lib->App RTTI (app_rtti) loads cleanly via per-ASID tlb-smmu data page");
         if (ar) {
-            CHECK(ar->hdr.data_map_count == 1u && ar->hdr.data_map_va[0] == 0x6FEFB000u,
+            CHECK(ar->hdr->data_map_count == 1u && ar->hdr->data_map_va[0] == 0x6FEFB000u,
                   "_ZTI7AppBase pinned at next free per-ASID data page 0x6FEFB000");
             auto* spr = static_cast<sim_tlb_space*>(ar->tlb_space);
             CHECK(spr->cow_maps[0x6FEFB000u] == 4096u &&
@@ -1219,10 +1230,10 @@ void run(const std::string& dir) {
         std::vector<uint8_t> was[3];
         for (int i = 0; i < 3; ++i) {
             const uint8_t* c = g.store.xip_ptr(t[i]->extent_off);
-            was[i].assign(c, c + t[i]->hdr.code_off + t[i]->hdr.code_bytes);
+            was[i].assign(c, c + t[i]->hdr->code_off + t[i]->hdr->code_bytes);
         }
         CHECK(t[0]->extent_off != t[1]->extent_off && t[1]->extent_off != t[2]->extent_off && t[0]->extent_off != t[2]->extent_off &&
-              t[0]->sram_globals != t[1]->sram_globals && t[0]->hdr.data_run != t[1]->hdr.data_run, "each has its own copy and variables");
+              t[0]->sram_globals != t[1]->sram_globals && t[0]->hdr->data_run != t[1]->hdr->data_run, "each has its own copy and variables");
         app_instance* other = nullptr;
         CHECK(g.eng.load_app("app_beta-arm.elf", other) == status::ok && other, "another app is linked meanwhile");
         bool whole = true;
@@ -1244,7 +1255,7 @@ void run(const std::string& dir) {
         static rig g;
         for (int i = 0; i < 20; ++i) {
             char other[24];
-            std::snprintf(other, sizeof(other), "other%02d-arm.lib", i);
+            std::snprintf(other, sizeof(other), "other%02d-arm.lib", i % 100);
             CHECK(g.sd.add_disk_file(other, dir + "/libvar-arm.lib"), other);
         }
         for (const char* f : {"libdsp-arm.lib", "app_alpha-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
@@ -1291,7 +1302,7 @@ struct pair_rig : rig {
     uint32_t addr(char l, const char* sym) {
         uint32_t    a  = 0u;
         const auto* sh = eng.find_shlib(lib(l).c_str());
-        return sh && eng.find_obj_export(sh->hdr, sh->extent_off, sym, a) ? a : 0u;
+        return sh && eng.find_obj_export(*sh->hdr, sh->extent_off, sym, a) ? a : 0u;
     }
     uint32_t word(uint32_t at) const { // of the linked code, in the flash
         constexpr uint32_t base = sim_nor_flash::kRunBase;
@@ -1313,9 +1324,9 @@ struct pair_rig : rig {
         for (int i = 0; i < 3; ++i) {
             const auto* sh = eng.find_shlib(lib(static_cast<char>('a' + i)).c_str());
             if (!sh) return false;
-            lo[i] = sh->hdr.data_run;
-            hi[i] = lo[i] + sh->hdr.share_bytes;
-            const auto* e = store.find_by_name(agy::flash_kind::shlib, machine, sh->name);
+            lo[i] = sh->hdr->data_run;
+            hi[i] = lo[i] + sh->hdr->share_bytes;
+            const auto* e = store.find_by_name(agy::flash_kind::shlib, machine, sh->name());
             ok = ok && e && e->extent_off == sh->extent_off && e->generation == sh->generation && !sh->linking;
             for (int k = 0; k < i; ++k) ok = ok && (hi[k] <= lo[i] || hi[i] <= lo[k]);
         }
@@ -1343,7 +1354,7 @@ void pairs(const std::string& dir, uint16_t mach, const std::string& isa) {
     CHECK(g->eng.stats().shlib_links == 3u && a->nlibs == 3u, "each linked once");
     CHECK(g->right(), "variables and types: every address of another library is right");
     uint32_t imports = 0u;
-    for (uint32_t i = 0u; i < a->nlibs; ++i) imports += a->libs[i]->hdr.import_count;
+    for (uint32_t i = 0u; i < a->nlibs; ++i) imports += a->libs[i]->hdr->import_count;
     CHECK(imports == 1u && g->eng.stats().veneers_allocated == 0u, "no jump between them; only the variable of the app is open");
     CHECK(g->load("2", b) == status::data_import && !b, "a larger variable while the ring is in use: refused");
     CHECK(g->right(), "the ring in use did not change");
@@ -1455,6 +1466,311 @@ void pairs(const std::string& dir, uint16_t mach, const std::string& isa) {
         CHECK(ok, "a small flash store");
     }
     CHECK(g->tlb.spaces_alive == 0u && agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+}
+
+// ============================================================================
+// Test 14: the sizes of the tables
+// ============================================================================
+struct large_rig : rig {
+    std::string s;
+    large_rig(uint16_t mach, const std::string& isa) : s(isa) {
+        nor     = sim_nor_flash{8u * 1024u * 1024u};
+        machine = mach;
+    }
+    void start(uint32_t store_kb = 8192u) {
+        store.init(nor.ops(), store_kb * 1024u, 1u);
+        loader_config c = cfg();
+        eng.init(c);
+    }
+    loader_config cfg() {
+        loader_config c{};
+        c.machine              = machine;
+        c.share_va_base        = 0x6F001000u;
+        c.share_va_end         = 0x6FF00000u;
+        c.asid_veneer_va       = 0x6F000000u;
+        c.unresolved_trap_addr = (machine == kMachineArm) ? 0x10001235u : 0x10001234u;
+        c.veneer_sram_buf      = veneers;
+        c.veneer_run_base      = 0x20008000u;
+        c.flash                = &store;
+        c.catalog              = sd.ops();
+        c.runtime              = runtime_resolver{rt_find, &machine};
+        c.tlb                  = tlb.hooks();
+        return c;
+    }
+    // A file from the disk; `names` gives its symbols other names of the same length.
+    bool add(const std::string& dir, const std::string& file, const std::string& as = "",
+             const std::vector<std::pair<std::string, std::string>>& names = {}) {
+        if (!sd.add_disk_file(as.empty() ? file : as, dir + "/" + file)) return false;
+        auto& b = sd.files.back().bytes;
+        for (const auto& [from, to] : names) {
+            for (auto it = b.begin(); (it = std::search(it, b.end(), from.begin(), from.end())) != b.end();) {
+                it = std::copy(to.begin(), to.end(), it);
+            }
+        }
+        return true;
+    }
+    // Every function and variable of the app that its libraries use leads to this very app.
+    // Returns how many there are, 0 if one is wrong.
+    uint32_t bound(const app_instance& app) const {
+        const auto* sp   = static_cast<const sim_tlb_space*>(app.tlb_space);
+        uint32_t    good = 0u;
+        for (uint32_t i = 0u; i < app.nlibs; ++i) {
+            const auto*    sh   = app.libs[i];
+            const uint8_t* blob = store.xip_ptr(sh->extent_off + sh->hdr->import_off);
+            for (uint32_t j = 0u; j < sh->hdr->import_count; ++j) {
+                flash_import_rec rec{};
+                std::memcpy(&rec, blob + j * sizeof(rec), sizeof(rec));
+                const char* nm   = reinterpret_cast<const char*>(blob + rec.name_off);
+                uint32_t    addr = 0u;
+                if (!eng.find_obj_export(*app.hdr, app.extent_off, nm, addr)) return 0u;
+                if (rec.veneer_slot & kImportIsData) {
+                    const auto     r  = data_ref::unpack(rec.veneer_slot);
+                    const uint32_t va = 0x6FF00000u - (r.page + 1u) * 4096u;
+                    if (addr != va || sp->cow_maps.count(va) == 0u) return 0u;
+                } else {
+                    const auto it = sp->asid_slots.find(rec.veneer_slot);
+                    if (it == sp->asid_slots.end() || it->second != addr) return 0u;
+                    veneer_info vi{};
+                    if (!eng.get_veneer_info(rec.veneer_slot, vi) || std::strcmp(vi.name, nm) != 0) return 0u;
+                    if (vi.mode == veneer_mode::direct_fast && vi.direct_target != addr) return 0u;
+                }
+                ++good;
+            }
+        }
+        return good;
+    }
+};
+
+/// Three libraries that need each other and the app: any of them named, in any order. The app
+/// uses the libraries, they use the app, and each library uses the others, both ways.
+void combinations(const std::string& dir, uint16_t mach, const std::string& isa) {
+    std::printf("[Test 16 - %s] libraries named in every combination\n", isa.c_str());
+    alignas(4096) static uint8_t arena[512 * 1024];
+    uint32_t n = 0u, right = 0u, imports = 0u;
+    for (int code = 0; code < 64; ++code) { // three places, each: a, b, c or nothing
+        const char* args[4] = {"app_pair"};
+        int         argc    = 1;
+        bool        good    = true;
+        const char* lib[3]  = {"libpair_a", "libpair_b", "libpair_c"};
+        for (int p = 0, c = code; p < 3; ++p, c /= 4) {
+            if (c % 4 == 3) { good = good && (p == 2 || c / 4 % 4 == 3); continue; }
+            for (int k = 1; k < argc; ++k) good = good && std::strcmp(args[k], lib[c % 4]) != 0;
+            args[argc++] = lib[c % 4];
+        }
+        if (!good) continue;
+        ++n;
+        agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+        auto g = std::make_unique<pair_rig>(dir, isa);
+        g->boot(1u, mach, 0u);
+        app_instance* a  = nullptr;
+        const auto    st = g->eng.load_app(g->app("").c_str(), a, 8192u, 8192u, argc, args);
+        uint32_t      im = 0u;
+        for (uint32_t i = 0u; a && i < a->nlibs; ++i) im += a->libs[i]->hdr->import_count;
+        if (n == 1u) imports = im;
+        const bool ok = st == status::ok && a && a->nlibs == 3u && g->right() && im == imports && g->eng.stats().shlib_links == 3u;
+        right += ok;
+        if (!ok) std::printf("  wrong: %s %s %s\n", argc > 1 ? args[1] : "-", argc > 2 ? args[2] : "-", argc > 3 ? args[3] : "-");
+        if (a) g->eng.unload_app(a);
+    }
+    std::printf("  %u combinations, %u right\n", n, right);
+    CHECK(n == 16u && right == 16u, "any names in any order: every address is right");
+}
+
+/// The arguments of an app name its libraries: only those files are read.
+void named(const std::string& dir, uint16_t mach, const std::string& isa) {
+    std::printf("[Test 15 - %s] the arguments name the libraries\n", isa.c_str());
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    const std::string app = "app_work-" + isa + ".elf";
+    const std::string full = "LIBWORK-" + isa + ".lib";
+    uint32_t          opens[5]{}, bound[5]{};
+    const char*       args[5][4] = {{"app_work"}, {"app_work", "libwork"}, {"app_work", "-v", full.c_str(), "x"}, {"app_work", "libno", "12"}, {"app_work", "libdsp"}};
+    const int         argc[5]    = {1, 2, 4, 3, 2};
+    for (int i = 0; i < 5; ++i) {
+        auto g = std::make_unique<large_rig>(mach, isa);
+        for (const auto& e : std::filesystem::directory_iterator(dir)) {
+            const std::string n = e.path().filename().string();
+            const std::string s = "-" + isa + ".lib";
+            if (n == app || (n.size() > s.size() && n.compare(n.size() - s.size(), s.size(), s) == 0)) CHECK(g->add(dir, n), n.c_str());
+        }
+        g->start();
+        app_instance* a = nullptr;
+        const auto    st = g->eng.load_app(app.c_str(), a, 8192u, 8192u, argc[i], args[i]);
+        CHECK(st == status::ok && a && a->nlibs == 1u, (std::string("app_work: ") + status_name(st) + " " + g->eng.last_symbol()).c_str());
+        if (!a) return;
+        opens[i] = g->sd.opens;
+        bound[i] = g->bound(*a);
+        g->eng.unload_app(a);
+        CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+    }
+    std::printf("  files opened: %u without a name, %u with it\n", opens[0], opens[1]);
+    CHECK(opens[1] <= 7u && opens[2] == opens[1] && opens[0] > 30u, "only the app and its library are read");
+    CHECK(opens[3] == opens[0], "other arguments change nothing");
+    CHECK(opens[4] <= opens[0], "a wrong library: the others are searched too");
+    CHECK(bound[0] > 0u && bound[1] == bound[0] && bound[2] == bound[0] && bound[3] == bound[0] && bound[4] == bound[0], "the same result each time");
+}
+
+void tables(const std::string& dir, uint16_t mach, const std::string& isa) {
+    std::printf("[Test 14 - %s] the sizes of the tables\n", isa.c_str());
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    app_instance* a = nullptr;
+    std::string   lib0;
+    { // 32 libraries, 320 functions, 32 variables, a ring of 16, a name of 63 characters
+        auto g = std::make_unique<large_rig>(mach, isa);
+        for (const auto& e : std::filesystem::directory_iterator(dir)) {
+            const std::string n = e.path().filename().string();
+            if (n.find("many") != std::string::npos && n.find("-" + isa + ".") != std::string::npos) CHECK(g->add(dir, n), n.c_str());
+            if (n.rfind("libmany_00", 0) == 0 && n.find("-" + isa + ".") != std::string::npos) lib0 = n;
+        }
+        CHECK(g->sd.files.size() == 33u && lib0.size() == (mach == kMachineRiscv ? 63u : 61u), "app_many and 32 libraries, one with the longest name");
+        g->start();
+        const std::string app = "app_many-" + isa + ".elf";
+        const auto        st  = g->eng.load_app(app.c_str(), a);
+        CHECK(st == status::ok && a, (std::string("app_many: ") + status_name(st) + " " + g->eng.last_symbol()).c_str());
+        if (!a) return;
+        // To open a file is to read all of it: on a real card the time of a load is mostly this.
+        std::printf("  first load: %u files opened, %u sectors read\n", g->sd.opens, g->sd.total_cache_misses);
+        CHECK(g->sd.opens <= 33u * 8u, "a file is not opened again for each function");
+        CHECK(g->sd.total_cache_misses <= 8000u, "the symbols of the app are not read again for each name");
+        CHECK(a->nlibs == 32u && g->eng.stats().shlib_links == 32u && a->hdr->data_map_count == 32u, "32 libraries, 32 variables of the app");
+        CHECK(g->bound(*a) == 352u && g->eng.stats().veneers_allocated == 320u, "320 functions: each library calls the right one");
+        CHECK((mach == kMachineArm ? g->tlb.exidx_regs.size() : g->tlb.eh_frame_regs.size()) == 33u, "33 exception tables");
+        bool ring = true;
+        for (uint32_t i = 0u; i < 32u; ++i) {
+            uint32_t at = 0u, own = 0u;
+            char     p[24], o[24];
+            const uint32_t k = static_cast<uint32_t>(std::atoi(a->libs[i]->name() + 8));
+            std::snprintf(p, sizeof(p), "many_%02u_ptr", k % 100u);
+            std::snprintf(o, sizeof(o), "many_%02u_own", (k < 16u ? (k + 1u) % 16u : k) % 100u);
+            ring = ring && g->eng.find_obj_export(*a->libs[i]->hdr, a->libs[i]->extent_off, p, at);
+            for (uint32_t j = 0u; j < 32u && own == 0u; ++j) (void)g->eng.find_obj_export(*a->libs[j]->hdr, a->libs[j]->extent_off, o, own);
+            const uint32_t in_flash = a->libs[i]->extent_off + a->libs[i]->hdr->template_off + (at - a->libs[i]->hdr->data_run);
+            ring = ring && own != 0u && rd32_le(g->nor.mem.data() + in_flash) == own;
+        }
+        CHECK(ring, "a ring of 16: each has the address of the next one's variable");
+        app_instance* b = nullptr;
+        CHECK(g->eng.load_app(app.c_str(), b) == status::ok && b && g->bound(*b) == 352u && g->bound(*a) == 352u, "the same app twice");
+        if (b) g->eng.unload_app(b);
+        g->eng.unload_app(a);
+        CHECK(g->store.pin_extent(0x12345000u), "a place for a pin");
+        g->store.unpin_extent(0x12345000u);
+        const uint32_t erases = g->nor.erases;
+        g->start();
+        g->sd.opens = 0u;
+        CHECK(g->eng.load_app(app.c_str(), a) == status::ok && a && g->bound(*a) == 352u && g->nor.erases == erases, "after a restart: from the flash");
+        std::printf("  after a restart: %u files opened\n", g->sd.opens);
+        CHECK(g->sd.opens <= 33u * 4u, "after a restart: few files opened");
+        if (a) g->eng.unload_app(a);
+
+        // Little memory: refused or right, nothing lost.
+        uint32_t fine = 0u, refused = 0u, bad = 0u;
+        for (uint32_t kb = 16u; kb <= 160u; kb += 4u) {
+            if (!agy::global_mem().init(arena, kb * 1024u, 0u, nullptr, 0u)) ++bad;
+            g->store.format();
+            g->start();
+            if (g->store.stats().shlib_count != 0u) ++bad;
+            if (g->eng.load_app(app.c_str(), a) == status::ok) ++fine; else ++refused;
+            if (fine == 1u && a) std::printf("  app_many is linked with %u KB\n", kb);
+            if (a && g->bound(*a) != 352u) ++bad;
+            if (a) g->eng.unload_app(a);
+            if (agy::global_mem().stats().sram_used_bytes != 0u) ++bad;
+        }
+        CHECK(fine > 0u && refused > 0u && bad == 0u, "little memory: refused or right, nothing lost");
+        agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    }
+    { // Names
+        auto g = std::make_unique<large_rig>(mach, isa);
+        const std::string tail = "-" + isa + ".elf", x(63u - tail.size(), 'x');
+        CHECK(g->add(dir, "app_var-" + isa + ".elf", x + tail) && g->add(dir, "app_var-" + isa + ".elf", x + "y" + tail), "two files with long names");
+        CHECK(g->add(dir, "app_var2-" + isa + ".elf", x.substr(1u) + "z" + tail) && g->add(dir, "libvar-" + isa + ".lib"), "a third one, different only at the end");
+        g->start();
+        app_instance* b = nullptr;
+        CHECK(g->eng.load_app((x + tail).c_str(), a) == status::ok && a && a->name == x + tail, "63 characters");
+        CHECK(g->eng.load_app((x.substr(1u) + "z" + tail).c_str(), b) == status::ok && b && b->extent_off != a->extent_off, "two long names that are almost the same");
+        if (a) g->eng.unload_app(a);
+        if (b) g->eng.unload_app(b);
+        CHECK(g->eng.load_app((x + "y" + tail).c_str(), a) == status::name_too_long && !a, "64 characters: refused by name");
+        shlib_handle* sh = nullptr;
+        CHECK(g->eng.ensure_shlib((x + "y-" + isa + ".lib").c_str(), sh) == status::name_too_long && !sh, "a library too");
+    }
+    { // 16 apps at the same time
+        auto g = std::make_unique<large_rig>(mach, isa);
+        for (const char* f : {"app_var-", "app_var2-"}) CHECK(g->add(dir, f + isa + ".elf"), f);
+        CHECK(g->add(dir, "libvar-" + isa + ".lib"), "libvar");
+        g->start();
+        app_instance* all[17]{};
+        bool          ok = true;
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            ok = ok && g->eng.load_app(((i % 2u ? "app_var2-" : "app_var-") + isa + ".elf").c_str(), all[i], 4096u, 4096u) == status::ok;
+        }
+        CHECK(ok && g->eng.active_app_count() == 16u && g->eng.find_shlib(("libvar-" + isa + ".lib").c_str())->refcount == 16u, "16 apps together, one library");
+        CHECK(g->eng.load_app(("app_var-" + isa + ".elf").c_str(), all[16]) == status::too_many_apps, "one more is refused by name");
+        for (uint32_t i = 0u; i < 16u; ++i) ok = ok && all[i] && g->bound(*all[i]) == 1u;
+        CHECK(ok, "each has its own variable");
+        for (auto*& p : all) if (p) g->eng.unload_app(p);
+        CHECK(g->tlb.spaces_alive == 0u && agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+    }
+    // Many libraries one after the other, while one app runs: their places in the tables are used
+    // again, and the running app keeps its own.
+    for (uint32_t store_kb : {1024u, 8192u}) {
+        auto g = std::make_unique<large_rig>(mach, isa);
+        for (const std::string& f : {"app_alpha-" + isa + ".elf", "libdsp-" + isa + ".lib"}) CHECK(g->add(dir, f), f.c_str());
+        g->start(store_kb);
+        CHECK(g->eng.load_app(("app_alpha-" + isa + ".elf").c_str(), a) == status::ok && a, "app_alpha");
+        if (!a) return;
+        const uint32_t links = g->bound(*a);
+        auto           code  = [](uint32_t i) { return std::string{static_cast<char>('A' + i / 26u), static_cast<char>('a' + i % 26u)}; };
+        bool           ok = true, still = true;
+        for (uint32_t i = 0u; i < 150u && ok; ++i) { // 1,650 names of functions
+            const std::string n = "libc" + code(i) + "-" + isa + ".lib";
+            ok = ok && g->add(dir, "libmany_31_with_a_long_name-" + isa + ".lib", n, {{"many_31_", "many_" + code(i) + "_"}});
+            shlib_handle* sh = nullptr;
+            const auto    st = g->eng.ensure_shlib(n.c_str(), sh);
+            ok    = ok && st == status::ok && sh && sh->hdr->import_count == 11u;
+            if (!ok) std::printf("  library %u: %s %s\n", i, status_name(st), g->eng.last_symbol());
+            still = still && links > 0u && g->bound(*a) == links;
+            g->sd.files.pop_back();
+        }
+        CHECK(ok, "150 libraries one after the other, 1,650 functions");
+        CHECK(still, "the running app keeps its functions");
+        CHECK(g->eng.stats().veneers_allocated == kMaxVeneerSlots, "the table was full");
+        ok = still = true;
+        for (uint32_t i = 0u; i < 150u && ok; ++i) { // 150 variables of 3 pages
+            const std::string n = "app_v" + code(i), l = "libv" + code(i) + "-" + isa + ".lib";
+            const std::vector<std::pair<std::string, std::string>> names{{"app_var", n}, {"lib_", "l" + code(i) + "_"}};
+            ok = ok && g->add(dir, "app_var_big-" + isa + ".elf", n + "-" + isa + ".elf", names) &&
+                 g->add(dir, "libvar-" + isa + ".lib", l, names);
+            app_instance* b = nullptr;
+            const auto st = g->eng.load_app((n + "-" + isa + ".elf").c_str(), b);
+            ok    = ok && st == status::ok && b && g->bound(*b) == 1u;
+            if (!ok) std::printf("  app %u: %s %s\n", i, status_name(st), g->eng.last_symbol());
+            still = still && g->bound(*a) == links;
+            if (b) g->eng.unload_app(b);
+            g->sd.files.pop_back();
+            g->sd.files.pop_back();
+        }
+        CHECK(ok, "150 apps one after the other, each with a variable of 3 pages");
+        CHECK(still, "the running app is not disturbed");
+        g->eng.unload_app(a);
+        g->start(store_kb);
+        CHECK(g->eng.load_app(("app_alpha-" + isa + ".elf").c_str(), a) == status::ok && a && g->bound(*a) == links, "and after a restart");
+        if (a) g->eng.unload_app(a);
+        CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+    }
+    { // Not one place more than there is: an app with 33 libraries
+        auto g = std::make_unique<large_rig>(mach, isa);
+        for (const auto& e : std::filesystem::directory_iterator(dir)) {
+            const std::string n = e.path().filename().string();
+            if (n.find("many") != std::string::npos && n.find("-" + isa + ".") != std::string::npos) (void)g->add(dir, n);
+        }
+        // libmany_31 finds its last function in a library, not in the app.
+        CHECK(g->add(dir, "libmany_16_with_a_long_name-" + isa + ".lib", "libmore-" + isa + ".lib",
+                     {{"many_16_own", std::string("many_31_f9") + '\0'}, {"many_16_", "many_xx_"}}), "one more library");
+        g->start();
+        CHECK(g->eng.load_app(("app_many-" + isa + ".elf").c_str(), a) == status::too_many_libs && !a, "refused by name");
+        CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+    }
 }
 
 } // namespace regress
@@ -1648,9 +1964,9 @@ void libcxx(const std::string& dir, uint16_t machine, const std::string& suf) {
     CHECK(s1 == status::ok && s2 == status::ok, (std::string("two C++ apps: ") + status_name(s1) + " " + g->eng.last_symbol()).c_str());
     if (!a || !b) return;
     CHECK(g->eng.stats().shlib_links == 2u && a->nlibs == 2u && b->nlibs == 2u, "libcxx and libwords, linked once");
-    CHECK(a->libs[0] == b->libs[0] && a->libs[1] == b->libs[1] && std::string(a->libs[0]->name) == "libcxx-" + suf + ".lib",
+    CHECK(a->libs[0] == b->libs[0] && a->libs[1] == b->libs[1] && std::string(a->libs[0]->name()) == "libcxx-" + suf + ".lib",
           "both apps use the same copies, libcxx first");
-    for (auto* l : {a->libs[0], a->libs[1]}) CHECK(l->hdr.import_count == 0u, "nothing is missing in the library");
+    for (auto* l : {a->libs[0], a->libs[1]}) CHECK(l->hdr->import_count == 0u, "nothing is missing in the library");
     if (machine == kMachineRiscv) {
         // The unwind tables as an exception reads them: each entry has its head, and
         // names a function inside the same module.
@@ -1672,8 +1988,8 @@ void libcxx(const std::string& dir, uint16_t machine, const std::string& suf) {
             }
             wrong += at + 4u != end;
         };
-        for (auto* l : {a->libs[0], a->libs[1]}) walk(l->extent_off, l->hdr);
-        walk(a->extent_off, a->hdr);
+        for (auto* l : {a->libs[0], a->libs[1]}) walk(l->extent_off, *l->hdr);
+        walk(a->extent_off, *a->hdr);
         CHECK(entries > 100u && wrong == 0u, "unwind tables: every entry is right");
     }
     void* pa = agy::app_heap_alloc(a->tlb_space, 100u);
@@ -1741,6 +2057,12 @@ int main(int argc, char** argv) {
     regress::run(mod_dir);
     regress::pairs(mod_dir, agy::reloc::kMachineArm, "arm");
     regress::pairs(mod_dir, agy::reloc::kMachineRiscv, "riscv");
+    regress::tables(mod_dir, agy::reloc::kMachineArm, "arm");
+    regress::named(mod_dir, agy::reloc::kMachineArm, "arm");
+    regress::combinations(mod_dir, agy::reloc::kMachineArm, "arm");
+    regress::combinations(mod_dir, agy::reloc::kMachineRiscv, "riscv");
+    regress::tables(mod_dir, agy::reloc::kMachineRiscv, "riscv");
+    regress::named(mod_dir, agy::reloc::kMachineRiscv, "riscv");
     cxx::heap();
     cxx::atomics();
     cxx::libcxx(mod_dir, agy::reloc::kMachineArm, "arm");

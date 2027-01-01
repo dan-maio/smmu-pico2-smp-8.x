@@ -59,8 +59,14 @@ ET_MODS := \
     $(OUT)/libbroker-arm.lib  $(OUT)/libcompute-arm.lib  $(OUT)/app_mt_cpp-arm.elf  $(OUT)/app_mt_cpp2-arm.elf \
     $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf
 
-TEST_MODS := $(foreach i,arm riscv,$(OUT)/libpair_a-$(i).lib $(OUT)/libpair_b-$(i).lib $(OUT)/libpair_c-$(i).lib $(OUT)/app_pair-$(i).elf $(OUT)/app_pair2-$(i).elf $(OUT)/libvar-$(i).lib $(OUT)/librtti-$(i).lib \
+TEST_MODS := $(foreach i,arm riscv,$(OUT)/libwork-$(i).lib $(OUT)/app_work-$(i).elf $(OUT)/libpair_a-$(i).lib $(OUT)/libpair_b-$(i).lib $(OUT)/libpair_c-$(i).lib $(OUT)/app_pair-$(i).elf $(OUT)/app_pair2-$(i).elf $(OUT)/libvar-$(i).lib $(OUT)/librtti-$(i).lib \
              $(OUT)/app_var-$(i).elf $(OUT)/app_var2-$(i).elf $(OUT)/app_var_big-$(i).elf $(OUT)/app_var_sec-$(i).elf $(OUT)/app_rtti-$(i).elf)
+# app_many and its 32 libraries. The name of the first one has 63 characters, the most that there can be.
+MANY_K    := 00 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+many_name  = libmany_$(1)_$(if $(filter 00,$(1)),a_name_as_long_as_the_driver_of_a_card_can,with_a_long_name)
+many_next  = $(if $(filter 15,$(1)),00,$(if $(filter-out 0% 10 11 12 13 14,$(1)),$(1),$(shell printf %02d $$((1$(1) - 99)))))
+MANY_ARM  := $(foreach k,$(MANY_K),$(OUT)/$(call many_name,$(k))-arm.lib) $(OUT)/app_many-arm.elf
+MANY_RV   := $(foreach k,$(MANY_K),$(OUT)/$(call many_name,$(k))-riscv.lib) $(OUT)/app_many-riscv.elf
 CXX_MODS  := $(foreach i,arm riscv,$(OUT)/libcxx-$(i).lib $(OUT)/libwords-$(i).lib $(OUT)/app_cxx1-$(i).elf $(OUT)/app_cxx2-$(i).elf $(OUT)/app_stdcpp-$(i).elf)
 
 NATIVE_BINS := \
@@ -69,7 +75,7 @@ NATIVE_BINS := \
 
 .PHONY: all test qemu-test clean
 
-all: $(OUT)/test_agy_loader $(ET_MODS) $(TEST_MODS) $(CXX_MODS) $(NATIVE_BINS)
+all: $(OUT)/test_agy_loader $(ET_MODS) $(TEST_MODS) $(MANY_ARM) $(MANY_RV) $(CXX_MODS) $(NATIVE_BINS)
 
 $(OUT):
 	mkdir -p $(OUT)
@@ -160,6 +166,29 @@ $(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf 
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
+# ---- app_many: 32 libraries from one source
+MANY_DEPS := modules/many_iface.hpp ../examples/agy_rt.h
+define many_rules
+$(OUT)/$(call many_name,$(1))-arm.lib: modules/libmany.cpp $$(MANY_DEPS) $$(ET_LD) | $$(OUT)
+	$$(ARM_CXX) $$(ARM_ET_EH_FLAGS) -Wall -Wextra -DMANY_K=$(1) -DMANY_NEXT=$(call many_next,$(1)) $$< -o $$@.full
+	$$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $$@.full $$@
+	rm -f $$@.full
+$(OUT)/$(call many_name,$(1))-riscv.lib: modules/libmany.cpp $$(MANY_DEPS) $$(ET_LD) | $$(OUT)
+	$$(RV_CXX) $$(RV_ET_EH_FLAGS) -Wall -Wextra -DMANY_K=$(1) -DMANY_NEXT=$(call many_next,$(1)) $$< -o $$@.full
+	$$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $$@.full $$@
+	rm -f $$@.full
+endef
+$(foreach k,$(MANY_K),$(eval $(call many_rules,$(k))))
+
+$(OUT)/app_many-arm.elf: modules/app_many.cpp ../examples/crt0_agy.c $(MANY_DEPS) $(APP_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
+	rm -f $@.full
+$(OUT)/app_many-riscv.elf: modules/app_many.cpp ../examples/crt0_agy.c $(MANY_DEPS) $(APP_LD) | $(OUT)
+	$(RV_CXX) $(RV_APP_EH_FLAGS) -Wall -Wextra -x c++ ../examples/crt0_agy.c $< -o $@.full
+	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
+	rm -f $@.full
+
 # ---- The standard C++ library, and two apps and a library that use it
 GTHR := $(filter-out %/bits,$(wildcard ../libcxx/include/* ../libcxx/include/bits/*))
 LIBCXX_SRC := $(GTHR) ../libcxx/mk_libcxx.py ../libcxx/symbols.txt ../libcxx/glue.cpp ../libcxx/tls.cpp ../libcxx/stdcpp.cpp $(wildcard ../stdcpp/stateos-stdc++/src/*.cc) ../core/cpp_runtime.cpp ../core/atomic_rt.hpp $(ET_LD)
@@ -193,8 +222,8 @@ $(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf $(OUT)/app_stdcpp-riscv.elf:
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
 $(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
                         ../core/sd_fat_cache.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
-                        ../core/cpp_runtime.cpp ../core/atomic_rt.cpp | $(OUT)
-	$(HOST_CXX) $(HOST_FLAGS) -pthread $^ -o $@
+                        ../core/cpp_runtime.cpp ../core/atomic_rt.cpp $(wildcard ../core/*.hpp ../loader/*.hpp) | $(OUT)
+	$(HOST_CXX) $(HOST_FLAGS) -pthread $(filter %.cpp,$^) -o $@
 
 test: all
 	@echo "=== 1. Native Linux Reciprocal C++ Virtual Class Tests (1 libdsp.so, app_alpha & app_beta) ==="
@@ -243,6 +272,7 @@ QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-
                  $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf \
                  $(OUT)/libpair_a-arm.lib $(OUT)/libpair_b-arm.lib $(OUT)/libpair_c-arm.lib $(OUT)/app_pair-arm.elf $(OUT)/app_pair2-arm.elf \
                  $(OUT)/libcxx-arm.lib $(OUT)/libwords-arm.lib $(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf $(OUT)/app_stdcpp-arm.elf
+QEMU_ARM_MODS += $(MANY_ARM)
 QEMU_LDFLAGS  := -nostartfiles --specs=nano.specs -u _printf_float -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
                  -T qemu/mps2_an505.ld
 
@@ -252,20 +282,20 @@ $(QOUT):
 $(QOUT)/sdcard.img: $(QEMU_ARM_MODS) qemu/mk_sdcard_img.py | $(QOUT)
 	python3 qemu/mk_sdcard_img.py $@ $(QEMU_ARM_MODS)
 
-$(QOUT)/tlb_sram.o: $(QEMU_C_SRCS) $(QEMU_S_SRCS) | $(QOUT)
+$(QOUT)/tlb_sram.o: $(QEMU_C_SRCS) $(QEMU_S_SRCS) Makefile | $(QOUT)
 	$(ARM_CC) $(QEMU_ARCH) -std=gnu11 -Wno-missing-field-initializers $(QEMU_INCS) \
-	  -DTLB_SRAM_L2_TABLES=48u -DVRAM_WINDOW_MB=32u -r -nostdlib $(QEMU_C_SRCS) $(QEMU_S_SRCS) -o $@
+	  -DDL_EXIDX_MAX=80 -DTLB_SRAM_L2_TABLES=48u -DVRAM_WINDOW_MB=32u -r -nostdlib $(QEMU_C_SRCS) $(QEMU_S_SRCS) -o $@
 
-$(QOUT)/tlb_psram.o: $(QEMU_C_SRCS) $(QEMU_S_SRCS) | $(QOUT)
+$(QOUT)/tlb_psram.o: $(QEMU_C_SRCS) $(QEMU_S_SRCS) Makefile | $(QOUT)
 	$(ARM_CC) $(QEMU_ARCH) -std=gnu11 -Wno-missing-field-initializers $(QEMU_INCS) \
-	  -DVRAM_WINDOW_MB=256u -r -nostdlib $(QEMU_C_SRCS) $(QEMU_S_SRCS) -o $@
+	  -DDL_EXIDX_MAX=80 -DVRAM_WINDOW_MB=256u -r -nostdlib $(QEMU_C_SRCS) $(QEMU_S_SRCS) -o $@
 
-$(QOUT)/qemu_sram.elf: $(QEMU_CXX_SRCS) $(QOUT)/tlb_sram.o qemu/mps2_an505.ld | $(QOUT)
+$(QOUT)/qemu_sram.elf: $(QEMU_CXX_SRCS) $(wildcard ../core/*.hpp ../loader/*.hpp) $(QOUT)/tlb_sram.o qemu/mps2_an505.ld | $(QOUT)
 	$(ARM_CXX) $(QEMU_ARCH) -std=gnu++20 $(QEMU_INCS) -DAGY_QEMU_PSRAM=0 -DTLB_SRAM_L2_TABLES=48u -DVRAM_WINDOW_MB=32u \
 	  -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
 	  $(QEMU_LDFLAGS) $(QEMU_CXX_SRCS) $(QOUT)/tlb_sram.o "$(ARM_LIBSUP)" -lm -o $@
 
-$(QOUT)/qemu_psram.elf: $(QEMU_CXX_SRCS) $(QOUT)/tlb_psram.o qemu/mps2_an505.ld | $(QOUT)
+$(QOUT)/qemu_psram.elf: $(QEMU_CXX_SRCS) $(wildcard ../core/*.hpp ../loader/*.hpp) $(QOUT)/tlb_psram.o qemu/mps2_an505.ld | $(QOUT)
 	$(ARM_CXX) $(QEMU_ARCH) -std=gnu++20 $(QEMU_INCS) -DAGY_QEMU_PSRAM=1 -DVRAM_WINDOW_MB=256u \
 	  -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
 	  $(QEMU_LDFLAGS) $(QEMU_CXX_SRCS) $(QOUT)/tlb_psram.o "$(ARM_LIBSUP)" -lm -o $@

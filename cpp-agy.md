@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 651 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 47 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 49 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 47 passed, 0 failed; after a restart 48 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 46 passed, 0 failed; after a restart 47 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 1452 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 52 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 54 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 52 passed, 0 failed; after a restart 52 or 53 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 51 passed, 0 failed, also after a restart |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -172,7 +172,7 @@ The reasons are in section 5.
 - **For threads and locks use either `std::thread`, `std::mutex` and the others, or `agy::rtos`.** Both are the same threads and locks inside. `agy::rtos` needs no C++ library, and lets you choose the stack (section 5.5).
 - **Put big data in `agy_vmalloc()`,** not on the stack. An app has 8 KB of stack, a thread 6 KB unless you ask for more.
 - **Free everything.** What an app forgets comes back when it ends, but until then the memory is missing. The board test checks that no SRAM is lost.
-- **File names have up to 23 characters,** with the ending (`-arm.lib`, `-riscv.elf`).
+- **File names have up to 63 characters,** with the ending (`-arm.lib`, `-riscv.elf`).
 
 # 5. Why These Limits Exist
 
@@ -326,7 +326,7 @@ int two_at_once() {
 
 - Each use is a function call, so copy the value to a local variable in a fast loop.
 - Do not share one between two modules with `extern thread_local`. Let the library give a reference to it from a function, as `words::per_thread()` in `libwords` does.
-- At most 24 threads in the whole system can use `thread_local` or throw exceptions at the same time. One more gets a `std::system_error`.
+- Every thread of an app can use `thread_local` and throw exceptions. There are up to 48 threads for all apps together, if there is SRAM for their stacks; one more gets a `std::system_error`.
 
 These parts come from the StateOS stdc++ package for µOS++ III, which is complete in `agy-shlib/stdcpp`; its `README.md` says which files are used.
 
@@ -375,21 +375,40 @@ The SRAM has only 520 KB for everything, and large stacks for several apps and t
 
 ## 5.8 Names and Number of Libraries
 
-The loader has tables of fixed size. A name has 24 places: 23 characters and an end mark. Fixed tables use a known amount of memory; larger ones cost more.
+A file name has up to 63 characters, the most that the card driver gives. A longer name is shown in its short form (`LIBLON~1.LIB`) and is not found. The other tables of the loader are large, and most of the time the memory ends first. What is over a limit is refused with an error.
 
 | Table | Places |
 |---|---:|
-| Libraries on the card, for each ISA | 64 |
-| Apps at the same time | 8 |
-| Libraries for one app, with those that they need | 16 |
-| Functions of apps that libraries call, all together | 128 |
-| App variables / RTTI imported by libraries | 32 total (16 per app), 128 pages of 4 KB for all together |
-| Sections in one file | 128 |
-| RISC-V: apps and libraries with exceptions, loaded at the same time | 32 |
-| Libraries loaded at the same time, for all apps together | 32 |
-| A library that needs a library that needs a library ... | 8 deep |
-| Libraries that all need each other | 8 |
-| Threads that use `thread_local` or throw exceptions, at the same time | 24 |
+| Libraries on the card | no limit |
+| Sections in one file | no limit |
+| Apps at the same time | 16; without PSRAM about 11, see below |
+| Libraries for one app, with those that they need | 32 |
+| Libraries in use at the same time, for all apps together | 64 |
+| Functions of apps that libraries call, all together | 512 |
+| App variables and type information for libraries | 128 (32 for one app), 256 pages of 4 KB for all together |
+| A library that needs a library that needs a library ... | 16 deep |
+| Libraries that all need each other | 16 |
+| Threads of all apps together | 48 |
+| Linked apps and libraries that the Flash keeps | 91; the oldest that is not in use makes room |
+
+A place for a function or a variable is used again when no library needs it any more.
+
+**Without PSRAM, the page tables end first.** There are 48 of them in the SRAM, and a small app with a library and a shared variable takes 4, so about 11 such apps fit. One more is refused while it is loaded (`out_of_memory`); the others go on.
+
+**Name the libraries to start faster.** The loader finds the libraries by itself: it reads each file on the card once and looks which one has the missing functions. If you write their names after the app, it looks there first:
+
+```text
+run app_work libwork
+run app_pair libpair_a libpair_b libpair_c
+```
+
+- Any number of libraries, in any order, with or without the ending `-arm.lib`. The shell takes a line of 200 characters.
+- They are searched for the app and for each other: the app uses a library, a library uses the app, and two libraries use each other.
+- If something is still missing, the other files are searched too. A forgotten name costs time only.
+- **Name all of them, or none.** If the app and a library that you did not name have a function with the same name, the one of the app is taken, as a linker does. The linked library stays so in the Flash, also for other apps, until `flash-clear`.
+- `main` gets all the words in `argv`, as you wrote them. A word that is no library on the card changes nothing for the loader.
+
+`app_work` with 47 files to look at opens 5 of them with the name, and 47 without. This is for the first start: later ones take the linked copy from the Flash.
 
 **The same app may run more than once at the same time.** Each running copy has its own variables in the SRAM, and its code in the Flash holds their addresses, so the Flash keeps one linked copy for each. Up to two of them stay there when they do not run, and the next start links nothing.
 
@@ -409,7 +428,7 @@ Then it writes the directory once for all of them. If the power goes before that
 - **They belong together.** If one file changes, all of them are linked again. While an app uses one of them, all stay as they are.
 - **The constructors of global objects run one library after the other, and in a ring no order is right for all.** A variable with a fixed first value (`int n = 10;`) is always ready. A global object with a constructor may not be ready when the constructor of another library of the ring uses it. Use it later, from a function.
 - **A non-inline function or variable may be defined in one of them only.** If two define the same name, the loader refuses them (`duplicate_symbol`). `inline` variables and templates may be in all; there is one copy.
-- A ring has up to 8 libraries.
+- A ring has up to 16 libraries.
 
 The test is `app_pair`, with `libpair_a`, `libpair_b` and `libpair_c` in `agy-shlib/tests/modules/`.
 
@@ -429,13 +448,15 @@ The test is `app_pair`, with `libpair_a`, `libpair_b` and `libpair_c` in `agy-sh
 | The same app could not run twice at the same time | It can (5.8) |
 | A large C++ app did not load on a board without PSRAM | It does |
 | Two libraries that need each other shared functions only | They share variables, classes and exceptions too (5.9) |
+| Names of 23 characters; 8 apps, 16 libraries for an app, 128 functions, 32 variables, 24 threads, 64 libraries on the card | 63 characters; 16 apps, 32 libraries, 512 functions, 128 variables, 48 threads, any number on the card (5.8) |
+| The first start read each library again for every function | Each one is read once, and you may name them (5.8) |
 
 **These can still change:**
 
 | Limit | Reason | What it would take |
 |---|---|---|
-| Names, number of apps, libraries, functions and threads (5.8) | Fixed tables | Larger tables; they cost SRAM |
-| App variables and type information for libraries: 32, and 512 KB together; the app needs `-fdata-sections` and `agy_app_rel.ld` | Each one has its own pages of virtual memory | The numbers are constants |
+| About 11 apps at the same time without PSRAM (5.8) | 48 page tables of 2 KB in the SRAM | More tables; each one takes SRAM from the apps |
+| App variables and type information for libraries: 128, and 1 MB together; the app needs `-fdata-sections` and `agy_app_rel.ld` | Each one has its own pages of virtual memory | The numbers are constants |
 | Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Add the name to `symbols.txt` |
 | Stacks of 8 KB and 6 KB | Little SRAM | More SRAM for each thread |
 | No date | The board has no such clock | Something must tell it the time |
@@ -491,7 +512,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **47 and 49 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **52 and 54 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -520,7 +541,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`, the Lib→App variable/RTTI checks, and the six checks of the C++ library: **Arm 47 passed on a first start, 48 after a restart; RISC-V 46, then 47**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
+With `app_work`, the Lib→App variable/RTTI checks, and the six checks of the C++ library: **Arm 52 passed, RISC-V 51**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -533,7 +554,7 @@ A test that never fails proves nothing. Break something on purpose: in `app_work
 | What you see | What it means |
 |---|---|
 | The app returns 1 to 6 | The check with this number: see section 2 |
-| `data_import <symbol>` | The app was built without `-fdata-sections -T agy_app_rel.ld`, or another app is using the library and it would have to be linked again (a larger variable, or a name that was a function before), or the variables need more than 128 pages together |
+| `data_import <symbol>` | The app was built without `-fdata-sections -T agy_app_rel.ld`, or another app is using the library and it would have to be linked again (a larger variable, or a name that was a function before), or the variables need more than 256 pages together |
 | `symbol_not_found` | The library is not on the card, or the app uses a function that nobody gives: the loader prints its name, see section 5.5 |
 | `called unbound external app symbol veneer` | The library called a function that neither the app nor the firmware has |
 | `This header is not available in freestanding mode` | The module is built with `-ffreestanding`: leave that flag out |
@@ -568,6 +589,7 @@ Each one is linked once into the Flash, for all apps.
 | `librtti` | test | A class made from a class of the app | The base class `AppBase` and its type information | `app_rtti` |
 | `libwork` | test | The base class `Job`, an exception, a counter | One function (`app_limit`) | `app_work` |
 | `libpair_a`, `libpair_b`, `libpair_c` | test | Three libraries that need each other: variables, a class in each one made from that of the one before, an `inline` variable and a template in several of them | The variable `app_seed` | `app_pair`, `app_pair2` |
+| `libmany_00` to `libmany_31` | test | 32 libraries from one source, `libmany.cpp` | 10 functions and a variable each | `app_many` |
 | `libwords` | test | A map of words, two atomic counters | Nothing; it uses `libcxx` | `app_cxx1`, `app_cxx2`, `app_stdcpp` |
 
 ## 12.2 The Apps
@@ -588,6 +610,7 @@ Each app returns 0 if all is well.
 | `app_rtti` | `librtti` | `dynamic_cast` and `catch` with a class of the app, both ways | yes | yes | yes |
 | `app_static` | none | Static objects made inside one another, and wanted by three threads at once | no | no | yes |
 | `app_vram` | none | 1 MB of virtual memory, more than the SRAM: written and read back | no | no | yes |
+| `app_many` | `libmany_00` to `libmany_31` | The sizes of the tables: 32 libraries, 16 of them in a ring, call 320 functions and read 32 variables of the app; each throws an exception; one name has 63 characters | yes | yes | yes |
 | `app_work` | `libwork` | The example of this guide: virtual call, exception, own counter, two threads, 1 MB | by hand | yes | yes |
 | `app_pair` | `libpair_a`, `libpair_b`, `libpair_c` | Libraries that need each other: each writes the variables of another; `dynamic_cast`, `throw` and `catch` across them; one copy of an `inline` variable | yes | yes | yes |
 | `app_pair2` | the same three | The same checks with other numbers, and a larger variable of the app, so the three are linked again together | yes | yes | yes |
@@ -605,7 +628,12 @@ On the PC, the real Arm and RISC-V files are linked and checked, but their code 
 | `app_var` + `app_var2`, `app_var` + `app_var_big` | The same for variables, also when they have different sizes |
 | `app_pair` + `app_pair2` | The same for three libraries that need each other |
 | The ring of `libpair_a`, `b`, `c` (PC) | Every address that one has of another is right: on the first start, after a changed file, after one is gone from the Flash, with little memory, and after a power loss at any moment of the link |
-| `app_var`, `app_alpha`, `app_cxx1`, each twice | The same app runs twice at once |
+| `app_var`, `app_alpha`, `app_cxx1`, `app_many`, each twice | The same app runs twice at once |
+| 16 small apps at the same time (QEMU and board) | A 17th is refused. Without PSRAM the page tables end before: the next app is refused while it is loaded, and the others run |
+| More threads than there are places (board) | One too many is refused, all others run, nothing is lost |
+| Libraries named in every combination and order (PC) | 3 libraries that need each other, 16 ways to name them: every address is right |
+| The number of files that one start opens (PC) | A library is not read again for each function |
+| 150 libraries and 150 apps one after the other (PC) | The places for functions and variables are used again |
 | `app_alpha` alone, twice, alone | Nothing is linked again |
 | A changed `libbroker` on the card (board and PC) | It is linked again, and `libcompute` too, because it uses it |
 | The clock, read for one second on each core (board) | Time never goes back |
@@ -644,6 +672,6 @@ A complete command for your own module is in `readme-agy-shared.md`, section 8.
 | PC | `make -C agy-shlib/tests test` | Builds the modules for both processors and runs all PC checks |
 | QEMU | `make -C agy-shlib/tests qemu-test` | Puts the Arm modules on a card image and runs them, without and with PSRAM |
 | Board, all tests | `.claude/skills/agy-shlib/agy-brd.sh pizero arm` (or `pico2`, `weact`; `riscv`) | Builds the firmware with `-DAGY_BOARD_TEST=ON`, flashes it and reads the result. The firmware writes the modules to the card, runs them and removes the tests again; the examples stay |
-| Board, by hand | Copy the files to the card, then in the shell: `run app_work`, or `demo app_var app_var2` for two at once | The loader finds the libraries by itself |
+| Board, by hand | Copy the files to the card, then in the shell: `run app_work`, or `demo app_var app_var2` for two at once | The loader finds the libraries by itself; `run app_work libwork` is faster (section 5.8) |
 
 After a build, the examples and `libcxx` are in `build/<preset>/sdcard/`, and the tests, with `-DAGY_BOARD_TEST=ON`, in `test-modules/` next to it. To run a test by hand, copy the app **and** its libraries from the table in 12.2, all for the same processor (`-arm` or `-riscv`).

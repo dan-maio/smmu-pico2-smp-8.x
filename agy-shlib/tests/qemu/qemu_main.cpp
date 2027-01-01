@@ -21,6 +21,7 @@
 #include "../../core/timed_wait.hpp"
 #include "../../core/flash_store.hpp"
 #include "../../core/mem_mgr.hpp"
+#include "../../core/tlb_tables.hpp"
 #include "../../core/sd_fat_cache.hpp"
 #include "../../loader/agy_reloc.hpp"
 
@@ -867,20 +868,20 @@ void run_arr(uint32_t base, uint32_t count, bool rev) noexcept {
 
 int exec_loaded_app(const agy::reloc::app_instance& app, int argc, char** argv) noexcept {
     for (uint32_t i = 0u; i < app.nlibs; ++i)
-        if (app.libs[i]) run_arr(app.libs[i]->hdr.init_base, app.libs[i]->hdr.init_count, false);
-    run_arr(app.hdr.init_base, app.hdr.init_count, false);
+        if (app.libs[i]) run_arr(app.libs[i]->hdr->init_base, app.libs[i]->hdr->init_count, false);
+    run_arr(app.hdr->init_base, app.hdr->init_count, false);
 
     using entry_fn_t = int (*)(int, char**);
-    const uint32_t ep = (app.hdr.code_run + app.hdr.entry_off) | 1u;
+    const uint32_t ep = (app.hdr->code_run + app.hdr->entry_off) | 1u;
     const int rc = reinterpret_cast<entry_fn_t>(ep)(argc, argv);
     end_thread_data();
     if (app.tlb_space) end_detached(static_cast<const tlb_space_t*>(app.tlb_space));
     agy::app_heap_run_atexit(app.tlb_space);
     (void)agy_thread_set_data(nullptr, nullptr);
 
-    run_arr(app.hdr.fini_base, app.hdr.fini_count, true);
+    run_arr(app.hdr->fini_base, app.hdr->fini_count, true);
     for (uint32_t i = app.nlibs; i > 0u; --i)
-        if (app.libs[i - 1u]) run_arr(app.libs[i - 1u]->hdr.fini_base, app.libs[i - 1u]->hdr.fini_count, true);
+        if (app.libs[i - 1u]) run_arr(app.libs[i - 1u]->hdr->fini_base, app.libs[i - 1u]->hdr->fini_count, true);
     return rc;
 }
 
@@ -1012,7 +1013,7 @@ bool q_map_cow(void*, void* vsp, uint32_t va, uint32_t sz, const uint8_t* tpl) n
                           sz, TLB_PROT_RW,
                           TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_DIRECT | TLB_MAP_LIB,
                           tpl, 0u);
-    return r != TLB_MAP_FAILED;
+    return r != TLB_MAP_FAILED && agy::tlb_take_tables(static_cast<tlb_space_t*>(vsp), va, sz);
 }
 bool q_write_asid(void*, void* vsp, uint32_t base, uint32_t k, uint32_t tgt) noexcept {
     auto* sp = static_cast<tlb_space_t*>(vsp);
@@ -1031,7 +1032,7 @@ void q_unreg_exidx(void*, uint32_t cb) noexcept { dl_exidx_unregister(cb); }
 
 int q_run_app(void*, const char* nm, int argc, char** argv) noexcept {
     agy::reloc::app_instance* app = nullptr;
-    auto st = s_loader.load_app(nm, app, 8192u, 8192u);
+    auto st = s_loader.load_app(nm, app, 8192u, 8192u, argc, argv);
     if (st != agy::reloc::status::ok || !app) {
         std::printf("[qemu] load '%s' failed: %s %s\n", nm, agy::reloc::status_name(st), s_loader.last_symbol());
         return -1;
@@ -1095,6 +1096,40 @@ int q_run_concurrent(void*, const char* a1, const char* a2) noexcept {
     s_loader.unload_app(p1);
     s_loader.unload_app(p2);
     return (c1.rc == 0 && c2.rc == 0) ? 0 : -1;
+}
+
+alignas(8) uint8_t s_main_thr_stack[12288]; // As large as on the board
+
+// 16 apps loaded at the same time; one more is refused. Without PSRAM the page tables end
+// before: then an app is refused while it is loaded. Each one that was loaded runs.
+bool q_crowd() noexcept {
+    using namespace agy::reloc;
+    app_instance* all[kMaxActiveApps]{};
+    app_instance* more = nullptr;
+    bool          ok   = true;
+    for (uint32_t i = 0u; i < kMaxActiveApps; ++i) {
+        const auto st = s_loader.load_app(i % 2u ? "app_var2-arm.elf" : "app_var-arm.elf", all[i], 1024u, 0u);
+        if (st != status::ok) std::printf("[qemu] app %lu: %s\n", static_cast<unsigned long>(i), status_name(st));
+        if (st != status::ok) {
+            ok = !AGY_QEMU_PSRAM && st == status::out_of_memory && i > 8u;
+            break;
+        }
+    }
+    if (all[kMaxActiveApps - 1u]) ok = s_loader.load_app("app_var-arm.elf", more, 1024u, 0u) == status::too_many_apps;
+    for (auto* app : all) {
+        if (!app) continue;
+        auto* sp = static_cast<tlb_space_t*>(app->tlb_space);
+        s_thr[s_cur_thr].space = sp;
+        tlb_activate(sp);
+        char*     av[2] = {app->name, nullptr};
+        const int rc    = ok ? exec_loaded_app(*app, 1, av) : 0;
+        s_thr[s_cur_thr].space = nullptr;
+        tlb_activate(tlb_global_space());
+        if (rc != 0) std::printf("[qemu] %s: rc=%d\n", app->name, rc);
+        ok = ok && rc == 0;
+    }
+    for (auto* app : all) if (app) s_loader.unload_app(app);
+    return ok;
 }
 
 void q_print_mem(void*) noexcept {
@@ -1178,7 +1213,7 @@ void* qemu_test_thread(void*) {
     tc.swap = &s_swap_be;
 #else
     tc.l2_pool           = s_sram_l2;
-    tc.nl2_tables        = 48u;
+    tc.nl2_tables        = 46u; // Two fewer than the board: its own pages take some there
     tc.swap_bitmap       = s_sram_swap_bm;
     tc.swap_bitmap_words = sizeof(s_sram_swap_bm) / 4u;
     tc.swap              = &s_slow_be;
@@ -1247,6 +1282,7 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "demo app_mt_cpp app_mt_cpp2") == 0,
            "LIVE Cortex-M33 CONCURRENT: demo app_mt_cpp + app_mt_cpp2 (concurrent threads + exceptions + Mode B!)");
 
+    QCHECK(agy::shell_exec_line(sh, "run app_work libwork") == 0, "app_work, with the name of its library");
     QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
 
     // 5b. Live Lib -> App mutable variables & App RTTI (dynamic_cast + cross-boundary throw/catch)
@@ -1278,6 +1314,11 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "demo app_pair app_pair2") == 0, "app_pair and app_pair2 together");
     QCHECK(s_loader.stats().shlib_links == pr0.shlib_links + 6u, "the three libraries: linked once, and once more for the larger variable");
 
+    // The tables of the loader: 32 libraries (16 of them in a ring), 320 functions, 32 variables; 16 apps.
+    QCHECK(agy::shell_exec_line(sh, "run app_many") == 0, "app_many: 32 libraries");
+    QCHECK(agy::shell_exec_line(sh, "demo app_many app_many") == 0, "app_many twice together");
+    QCHECK(q_crowd(), "16 apps at the same time, or as many as there are page tables for");
+
     // The standard C++ library (libcxx), one copy for two apps and for libwords.
     const auto cxx0 = s_loader.stats();
     const auto mem0 = agy::global_mem().stats();
@@ -1299,15 +1340,17 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "rm *") == 0, "shell: real FAT32 rm * (clears remaining .lib files)");
     QCHECK(agy::shell_exec_line(sh, "flash-clear") == 0, "shell: flash-clear formats NOR store & resets cache");
 
+    uint32_t left = 0u;
+    while (left < sizeof(s_main_thr_stack) && s_main_thr_stack[left] == 0xA5u) ++left;
+    QCHECK(left >= 2048u, "main stack: 2 KB or more never used");
     std::printf("\n============================================================\n");
+    std::printf("  main stack: %lu bytes never used\n", static_cast<unsigned long>(left));
     std::printf("  QEMU ARM Cortex-M33 Live Suite (%s): %d passed, %d failed\n",
                 AGY_QEMU_PSRAM ? "8 MB PSRAM" : "SRAM-only", g_qpass, g_qfail);
     std::printf("============================================================\n");
     qemu_exit(g_qfail == 0 ? 0 : 1);
     return nullptr;
 }
-
-alignas(8) uint8_t s_main_thr_stack[12288];
 
 } // namespace
 
@@ -1321,6 +1364,7 @@ extern "C" void qemu_main(void) {
     reg32(kSystCsr)  = 0x7u; // ENABLE | TICKINT | CLKSOURCE
 
     // Spawn main test runner as Thread 0 on PSP and launch PendSV scheduler!
+    std::memset(s_main_thr_stack, 0xA5, sizeof(s_main_thr_stack));
     alloc_thread(qemu_test_thread, nullptr, s_main_thr_stack, sizeof(s_main_thr_stack), false, nullptr);
     s_sched_on = true;
     __asm__ volatile("msr psp, %0" :: "r"(0u) : "memory");

@@ -33,13 +33,13 @@ relocatable files (`-fno-pic -r`), no GOT or PLT.
 | `agy-shlib/examples/` | `libdsp`, `libbroker`, `libcompute`, five apps |
 | `agy-shlib/tests/` | PC tests, `qemu/`, `board/`, `modules/` |
 
-Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib→App per-ASID data/RTTI pages downward from `0x61F00000` (32 slots = 128 KB), 32 MB of VRAM.
+Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib→App per-ASID data/RTTI pages downward from `0x61F00000` (256 pages = 1 MB), 32 MB of VRAM.
 
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 651 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 47 / 0 (SRAM), 49 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 1452 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 52 / 0 (SRAM), 54 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -49,7 +49,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 211,624 B text, 232 KB arena (58 frames); RISC-V 252,964 B, 208 KB (52).
+Sizes on 1 January 2027: Arm 172,192 B text, 264 KB arena (66 frames); RISC-V 213,876 B, 240 KB (60).
 
 ## The standard C++ library (`libcxx`)
 
@@ -114,14 +114,14 @@ the card, runs them and counts in `agy_bt_pass`, `agy_bt_fail`, `agy_bt_done`.
 
 ```sh
 .claude/skills/agy-shlib/agy-brd.sh pico2 arm          # build, flash, read
-.claude/skills/agy-shlib/agy-brd.sh pico2 arm reset    # restart only: one check more
+.claude/skills/agy-shlib/agy-brd.sh pico2 arm reset    # restart only: one check more, if app_alpha is still in the flash
 ```
 
-Run the first line, then the second, for each ISA. About half a minute each.
+Run the first line, then the second, for each ISA. About one to two minutes each. The script stops when nothing has changed for 90 s.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 47 / 0, then 48 / 0 | 46 / 0, then 47 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 52 / 0, then 53 / 0 | 51 / 0, then 51 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 *(prior)* | 27 / 0, then 28 / 0 *(prior)* |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
@@ -149,9 +149,12 @@ already holds the same modules in its flash gives the restart number on the firs
 - **Libraries that need each other** are one group (`ensure_member` finds it, `link_group`
   links it: plan all, then finish all, one commit). `find_current` decides for a library
   and all that it needs at once: never check one alone. Test 13 on the PC and `app_pair`.
-- **Lib → App variables and RTTI (`extern int app_var`, `_ZTI*`)** work via per-ASID `tlb-smmu` data pages (`kImportIsData`, up to 32 slots total / 16 per app, 128 pages of 4 KB together) when `.elf` apps are built with `-fdata-sections -T agy_app_rel.ld`. Unsplit objects are still refused cleanly with `data_import`.
+- **Lib → App variables and RTTI (`extern int app_var`, `_ZTI*`)** work via per-ASID `tlb-smmu` data pages (`kImportIsData`, up to 128 slots total / 32 per app, 256 pages of 4 KB together) when `.elf` apps are built with `-fdata-sections -T agy_app_rel.ld`. Unsplit objects are still refused cleanly with `data_import`.
 - The list of limits (gone, can change, stays) is `cpp-agy.md` 5.10: keep it up to date.
-- Limits: 8 apps, 16 libraries per app (8 deep, 32 loaded at once), 24 threads with `thread_local` or exceptions, 128 function veneers, 32 Lib→App data/RTTI slots, 128 sections per file, 64 `.lib` files per ISA, names up to 23 characters.
+- Limits: 16 apps (without PSRAM about 11: 48 page tables, 4 for each), 32 libraries per app (16 deep, 16 in a ring, 64 in use), 48 threads, 512 function veneers, 128 Lib→App data/RTTI slots, names up to 63 characters. What is full must be refused with an error, at the load: never dropped, and never a fault later (`tlb_take_tables`).
+- **To open a file on the card is to read all of it.** Never open the libraries again for each symbol: `lib_defines()` keeps a filter. QEMU does not show this (its card is memory): Test 14 counts the files.
+- `run app lib1 lib2`: the named libraries are searched first (`listed_first()`). Tests 15 and 16.
+- Free what the search used before the variables of the app are allocated: their address is part of the key of the linked copy.
 - Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
 - Never add the RISC-V A extension to the flags of the modules.
 - An app's code holds the addresses of its globals in the SRAM: `flash_store` keeps one

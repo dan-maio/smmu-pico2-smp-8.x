@@ -54,7 +54,8 @@ int cmd_help(shell_env& env) noexcept {
         "Agy-ShLib Interactive Shell Commands:\n",
         "  ls [pattern]           List files on microSD FAT32 (optional * / ? glob)\n",
         "  rm <name | pattern>    Delete file(s) from microSD (exact name, *, *.elf, ...)\n",
-        "  run <app> [args...]    Load & run app (short name ok, e.g. 'run app_alpha')\n",
+        "  run <app> [args...]    Load & run app (short name ok, e.g. 'run app_alpha');\n"
+        "                         libraries named in args are searched first ('run app_work libwork')\n",
         "  demo [app1 app2]       Concurrent multi-app demo (default: app_alpha + app_beta)\n",
         "  ps                     List active running apps & ASID slots\n",
         "  libs                   List single-copy Flash XIP shared libs & SRAM veneers\n",
@@ -231,8 +232,8 @@ int cmd_ps(shell_env& env) noexcept {
                   static_cast<unsigned>(app->asid_slot),
                   app->name,
                   static_cast<unsigned long>(app->nlibs),
-                  static_cast<unsigned long>(app->hdr.code_run),
-                  static_cast<unsigned long>(app->hdr.data_run));
+                  static_cast<unsigned long>(app->hdr->code_run),
+                  static_cast<unsigned long>(app->hdr->data_run));
     }
     return 0;
 }
@@ -244,17 +245,17 @@ int cmd_libs(shell_env& env) noexcept {
     }
     sh_printf(env, "Single-Copy Shared Libraries (Flash XIP FK_SHLIB):\n");
     uint32_t shown = 0u;
-    for (uint32_t i = 0u; i < 32u; ++i) {
+    for (uint32_t i = 0u; i < reloc::kMaxShlibs; ++i) {
         const auto* sh = env.loader->shlib_at(i);
         if (!sh) continue;
         sh_printf(env, "  %-22s  code=0x%08lX (%lu B)  cow=0x%08lX  ref=%u  exp=%lu imp=%lu\n",
-                  sh->name,
-                  static_cast<unsigned long>(sh->hdr.code_run),
-                  static_cast<unsigned long>(sh->hdr.code_bytes),
-                  static_cast<unsigned long>(sh->hdr.data_run),
+                  sh->name(),
+                  static_cast<unsigned long>(sh->hdr->code_run),
+                  static_cast<unsigned long>(sh->hdr->code_bytes),
+                  static_cast<unsigned long>(sh->hdr->data_run),
                   static_cast<unsigned>(sh->refcount),
-                  static_cast<unsigned long>(sh->hdr.export_count),
-                  static_cast<unsigned long>(sh->hdr.import_count));
+                  static_cast<unsigned long>(sh->hdr->export_count),
+                  static_cast<unsigned long>(sh->hdr->import_count));
         ++shown;
     }
     if (shown == 0u) {
@@ -333,13 +334,13 @@ bool shell_glob_match_ci(const char* pattern, const char* text) noexcept {
 int shell_exec_line(shell_env& env, const char* line) noexcept {
     if (!line) return 0;
 
-    char buf[160];
+    char buf[256];
     std::snprintf(buf, sizeof(buf), "%s", line);
 
-    char* argv[16]{};
+    char* argv[40]{}; // An app and the names of its libraries
     int   argc = 0;
     char* p    = buf;
-    while (*p && argc < 16) {
+    while (*p && argc < 39) {
         while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
         if (!*p) break;
         argv[argc++] = p;
@@ -442,7 +443,7 @@ void shell_run_uart0(shell_env& env) noexcept {
     sh_printf(env, "\nInteractive Agy-ShLib shell ready on UART0 (115200 8N1). Type 'help'.\n");
 
     constexpr uint32_t kHistMax = 8u;
-    constexpr uint32_t kLineMax = 120u;
+    constexpr uint32_t kLineMax = 200u;
     static char hist[kHistMax][kLineMax + 1u];
     uint32_t    hist_cnt = 0u;
     char        line[kLineMax + 1u];

@@ -52,7 +52,13 @@ static_assert(sizeof(agy_cxa_header_t) == 96u, "RV32 Itanium __cxa_refcounted_ex
 #endif
 
 // Per-µOS++-thread __cxa_eh_globals table so Core 0 & Core 1 threads can throw concurrently!
-constexpr uint32_t kMaxEhThreads = 24u;
+/// Threads of all apps together, and with them the main thread of each app. One more
+/// is not made: std::thread throws then. main.cpp gives tlb_smmu as many places.
+constexpr uint32_t kMaxThreads   = 48u;
+constexpr uint32_t kMaxEhThreads = kMaxThreads + agy::reloc::kMaxActiveApps;
+#if defined(AGY_HW_BUILD)
+static_assert(TLB_MAX_THREAD_BINDS >= kMaxEhThreads && DL_EXIDX_MAX >= agy::reloc::kMaxLinkedImages, "see CMakeLists.txt");
+#endif
 struct eh_thread_slot {
     void*    th;
     uint32_t globals[4]; // { caughtExceptions, uncaughtExceptions }
@@ -197,7 +203,7 @@ const void* __real__Unwind_Find_FDE(void* pc, dwarf_eh_bases* bases);
 }
 
 namespace {
-constexpr uint32_t       kMaxEhFrames = 32u;
+constexpr uint32_t       kMaxEhFrames = agy::reloc::kMaxLinkedImages;
 os::rtos::mutex_recursive s_fde_mtx{"eh-fde"};
 struct eh_frame_slot {
     const void* begin;
@@ -630,20 +636,35 @@ extern "C" int agy_thread_detach(void* handle) {
 /// The same address as the handle, for a thread of agy_thread_create; its own for any other.
 extern "C" void* agy_thread_self() { return &os::rtos::this_thread::thread(); }
 
+static std::atomic<uint32_t> s_threads{0u}; ///< Made by agy_thread_create and not yet joined
+
+static void free_thread_box(agy_thread_box* box) {
+    if (box->stack_buf) global_mem().free(box->stack_buf);
+    global_mem().free(box);
+    s_threads.fetch_sub(1u);
+}
+
 extern "C" void* agy_thread_create(const char* name, void* (*fn)(void*), void* arg,
                                    uint32_t stack_bytes) {
     if (!fn) return nullptr;
     end_detached(nullptr);
+    if (s_threads.fetch_add(1u) >= kMaxThreads) {
+        s_threads.fetch_sub(1u);
+        return nullptr;
+    }
     if (stack_bytes < 4096u) stack_bytes = 4096u;
     auto* box = static_cast<agy_thread_box*>(
         global_mem().alloc(sizeof(agy_thread_box), alignof(agy_thread_box), mem_tier::sram_only));
-    if (!box) return nullptr;
-    void* stk = global_mem().alloc(stack_bytes, 8u, mem_tier::sram_only);
-    if (!stk) {
-        global_mem().free(box);
+    if (!box) {
+        s_threads.fetch_sub(1u);
         return nullptr;
     }
+    void* stk      = global_mem().alloc(stack_bytes, 8u, mem_tier::sram_only);
     box->stack_buf = stk;
+    if (!stk) {
+        free_thread_box(box);
+        return nullptr;
+    }
     box->fn        = fn;
     box->arg       = arg;
     box->space     = tlb_current_space();
@@ -665,8 +686,7 @@ extern "C" int agy_thread_join(void* handle, void** out_ret) {
     const int rc = static_cast<int>(box->th->join(&ret));
     if (out_ret) *out_ret = ret;
     box->th->~thread();
-    global_mem().free(box->stack_buf);
-    global_mem().free(box);
+    free_thread_box(box);
     return rc;
 }
 
@@ -1023,15 +1043,15 @@ int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexce
     // 1. Run attached shared libraries' .init_array first (topological dependency order).
     for (uint32_t i = 0u; i < app.nlibs; ++i) {
         if (app.libs[i]) {
-            run_array(app.libs[i]->hdr.init_base, app.libs[i]->hdr.init_count, false);
+            run_array(app.libs[i]->hdr->init_base, app.libs[i]->hdr->init_count, false);
         }
     }
     // 2. Run app's .init_array.
-    run_array(app.hdr.init_base, app.hdr.init_count, false);
+    run_array(app.hdr->init_base, app.hdr->init_count, false);
 
     // 3. Call app_entry(argc, argv).
     using entry_fn_t = int (*)(int, char**);
-    const uint32_t raw_entry = app.hdr.code_run + app.hdr.entry_off;
+    const uint32_t raw_entry = app.hdr->code_run + app.hdr->entry_off;
     const uint32_t exec_entry = (app.machine == reloc::kMachineArm) ? (raw_entry | 1u) : raw_entry;
     const int rc = reinterpret_cast<entry_fn_t>(static_cast<uintptr_t>(exec_entry))(argc, argv);
 
@@ -1044,10 +1064,10 @@ int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexce
 #if defined(AGY_HW_BUILD)
     (void)agy_thread_set_data(nullptr, nullptr); // This thread goes on without the app
 #endif
-    run_array(app.hdr.fini_base, app.hdr.fini_count, true);
+    run_array(app.hdr->fini_base, app.hdr->fini_count, true);
     for (uint32_t i = app.nlibs; i > 0u; --i) {
         if (app.libs[i - 1u]) {
-            run_array(app.libs[i - 1u]->hdr.fini_base, app.libs[i - 1u]->hdr.fini_count, true);
+            run_array(app.libs[i - 1u]->hdr->fini_base, app.libs[i - 1u]->hdr->fini_count, true);
         }
     }
     return rc;

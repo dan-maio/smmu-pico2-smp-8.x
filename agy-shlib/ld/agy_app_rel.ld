@@ -6,7 +6,7 @@
  * with -fdata-sections so agy::reloc can place any App variable or RTTI record
  * imported by a single-copy .lib onto its own per-ASID tlb-smmu page.
  * What a .lib can never import (texts, constants, the type information of std
- * classes) is merged: the loader takes at most 128 sections (kMaxSections).
+ * classes) is merged: fewer sections, less memory while the app is linked.
  */
 PROVIDE_HIDDEN(__dso_handle = 0);
 

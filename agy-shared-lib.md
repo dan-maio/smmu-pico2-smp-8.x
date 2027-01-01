@@ -111,7 +111,7 @@ Both apps and shared libraries use the exact `-fno-pic -r` partial-link toolchai
 - **`std::atomic`** in modules: what the compiler does not do inline is a call to the firmware (`core/atomic_rt.*`). On ARM, `tlb_mpu_install()` marks the SRAM shareable, or the inline `LDREX`/`STREX` of one core would not see the other core. Limits: `cpp-agy.md`, section 5.6.
 - **`-mlong-calls` (ARM)** ensures every cross-module call compiles to a 32-bit `R_ARM_ABS32` literal load + `blx` (or `MOVW`/`MOVT`), reaching freely between Flash (`0x10xxxxxx`), SRAM veneers (`0x20xxxxxx`), and VRAM (`0x61xxxxxx`).
 - **`-mcmodel=medany -mno-relax` (RISC-V)** ensures every cross-module reference uses `auipc` + `addi`/`jalr` (±2 GB range) without linker relaxation.
-- **`agy_et_rel.ld` + `--force-group-allocation`** collapses C++ COMDAT/template sections well under `kMaxSections = 128`.
+- **`agy_et_rel.ld` + `--force-group-allocation`** collapses C++ COMDAT/template sections; the tables of a load have the size that the file needs.
 
 ## 4.2 Upgrade 1: Unified Hashed Symbol Index & C++ ODR Rules
 
@@ -199,7 +199,7 @@ Because every shared library is loaded **one time in one Flash extent (`FK_SHLIB
 1. **Zero re-linking for Apps 2..N:** When `App_1` loads `libdsp-arm.lib`, it links once into Flash (`0x10082000`). When `App_2`, `App_3`, ..., `App_N` launch (either later or simultaneously), they attach to the same copy: no relocation and no Flash writes. A library no running app uses is read once from the card to check its CRC-32; one in use is not read at all.
 2. **Automatic Mode A ↔ Mode B veneer transitions:** `shlib_handle::refcount` tracks active attached apps. At `refcount == 1`, veneers run in **Mode A** (~12 ns direct jump). As soon as a second concurrent app (`refcount >= 2`) binds a different target for slot `k`, the loader atomically switches `sram_veneers[k]` to **Mode B** (per-ASID `0x61B00000 + k*4`) with `DSB`/`ISB` — without pausing running threads or modifying Flash. When concurrency drops back to 1, slots collapse back to Mode A.
 3. **Partial-subset / guarded binding for unrelated apps:** If `App_3` uses `libdsp`'s `IFilter` API without implementing `app::IHostService` (needed only by `DspMonitor`), `agy::reloc` binds `App_3`'s unused veneer entries to a safe `__agy_unresolved_trap` stub instead of failing load. Thus many different apps with different subsets of callbacks can safely share the **exact same single library image**.
-4. **Small SRAM footprint:** The per-ASID table (one 4 KB VRAM page) has room for 1,024 slots; the firmware keeps 128 veneers (`kMaxVeneerSlots`) in one fixed 2 KB SRAM block, whose address is part of `runtime_abi_id()`. When all apps exit (`refcount == 0`), `FK_SHLIB` remains in the Flash for reuse, also after a restart.
+4. **Small SRAM footprint:** The per-ASID table (one 4 KB VRAM page) has room for 1,024 slots; the firmware keeps 512 veneers (`kMaxVeneerSlots`) in one fixed 8 KB SRAM block, whose address is part of `runtime_abi_id()`. When all apps exit (`refcount == 0`), `FK_SHLIB` remains in the Flash for reuse, also after a restart.
 
 ### When a Linked Copy Is Used Again, and When It Is Linked Again
 
@@ -209,7 +209,7 @@ A copy in the Flash holds absolute addresses, so it may be used again only if ev
 |---|---|---|
 | The firmware | `runtime_abi_id()`: a hash of the name and address of every exported function, the trap address and the veneer base, kept as `build_id` | Every library and app is linked again at its next start |
 | A `.lib` or `.elf` on the card | File size and CRC-32 | That file is linked again |
-| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY5"`) | The library that uses it is linked again too; of libraries that need each other, all of them |
+| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY6"`) | The library that uses it is linked again too; of libraries that need each other, all of them |
 | The place of an app's globals in the SRAM (the same app twice at once) | `share_va` in `flash_dir_entry` | One linked copy for each place; a copy that runs is never replaced; up to 2 idle ones stay |
 | The size of an app's variable that a library uses | `data_map_bytes[]` in `flash_obj_header` | A larger one gets new pages, and the library is linked again, if no app uses it |
 | A library while an app uses it | `refcount > 0` | The copy in use stays until the last app ends |
@@ -222,11 +222,11 @@ The loader looks at up to 64 `.lib` files of the ISA on the card (`kMaxCardLibs`
 |---|---|---|---|
 | **App → Shared Lib** (function, ctor, method, vtable) | Direct absolute relocation to `FK_SHLIB` Flash XIP | **No (1 copy)** | **0 ns (native XIP)** |
 | **Lib A → Lib B** | Direct absolute relocation between `FK_SHLIB` extents | **No (1 copy)** | **0 ns (native XIP)** |
-| **Lib A ↔ Lib B** (cyclic, up to 8) | Linked as a group: `link_group()` gives each its extent and share VA and writes its exports (`link_step::plan`), then links each against the others (`link_step::finish`), and commits them with one write of the directory. Functions, data and RTTI are direct addresses | **No (1 copy)** | **0 ns (native XIP)**; data as any variable of a library |
+| **Lib A ↔ Lib B** (cyclic, up to 16) | Linked as a group: `link_group()` gives each its extent and share VA and writes its exports (`link_step::plan`), then links each against the others (`link_step::finish`), and commits them with one write of the directory. Functions, data and RTTI are direct addresses | **No (1 copy)** | **0 ns (native XIP)**; data as any variable of a library |
 | **Lib → App via C++ virtual override** (App subclasses Lib's class) | Standard C++ `vptr` dispatch into App's Flash XIP vtable | **No (1 copy)** | **0 ns (native XIP)** |
 | **Lib → App direct call / split class method / App base class** | **Adaptive SRAM Veneer** (`sram_veneers[k]`) bound on app launch | **No (1 copy)** | **~12 ns** (1 app) / **~2.1 µs** (concurrent) |
 | **App A ↔ App B** (optional resident service app) | Registered in Unified Symbol Index (`FK_APP` exports); bound via direct reloc or veneer | **No** | **0 ns / ~12 ns** |
-| **Lib → App data global / App RTTI** (`extern int app_var;`, `_ZTI7AppBase`) | **Per-ASID `tlb-smmu` data page** (one or more pages counted down from `share_va_end`, `kImportIsData`, up to 32 slots / 16 per app, 128 pages for all together; apps compiled with `-fdata-sections -T agy_app_rel.ld`). Unsplit objects are cleanly refused with `status::data_import` + `last_symbol()`. | **No (1 copy)** | **~2 µs** (software MMU page access; full per-ASID isolation) |
+| **Lib → App data global / App RTTI** (`extern int app_var;`, `_ZTI7AppBase`) | **Per-ASID `tlb-smmu` data page** (one or more pages counted down from `share_va_end`, `kImportIsData`, up to 128 slots / 32 per app, 256 pages for all together; apps compiled with `-fdata-sections -T agy_app_rel.ld`). Unsplit objects are cleanly refused with `status::data_import` + `last_symbol()`. | **No (1 copy)** | **~2 µs** (software MMU page access; full per-ASID isolation) |
 
 ## 4.5 Clean `agy::reloc` Public C++ API
 
@@ -275,7 +275,9 @@ public:
 } // namespace agy::reloc
 ```
 
-Limits: 8 apps at a time, 16 libraries per app, 128 function veneers, 32 Lib→App data/RTTI slots (16 per app, 128 pages of 4 KB together), 128 sections per file, 64 `.lib` files per ISA on the card.
+Limits: 16 apps at a time, 32 libraries per app (64 in use, 16 deep), 512 function veneers, 128 Lib→App data/RTTI slots (32 per app, 256 pages of 4 KB together), 48 threads of apps, names of 63 characters. No fixed limit for the sections of a file and the `.lib` files on the card. Slots are used again (`reclaim_slots()`).
+
+**The search for libraries** (`lib_defines()`): to open a file is to read all of it, for its CRC-32. So the first time a file is read, the loader keeps a Bloom filter of the names that it defines (1 byte for each, for one load), and opens it again only if the filter says yes. `load_app(..., argc, argv)` puts the libraries named in the arguments first (`listed_first()`). If none of them has a name that the app itself defines as a non-weak symbol, the app is taken and the other files are not read. What the search used is freed before the variables of the app get their address, which is part of the key of the linked copy.
 
 ---
 
@@ -523,9 +525,9 @@ Because microSD (SPI0) reads take milliseconds and Flash programming takes ~81 m
 
 Instead of carving 520 KB SRAM into five rigid `.bss` arrays at compile time, `Agy-ShLib` initializes one **Unified Dynamic Memory Manager (`mem_mgr`)** right after kernel `.data`/`.bss` and boot stack (about 136–140 KB on ARM without the L2 tables and the bitmap, 12 KB of it the main stack; ~446 KB in UnixMixt):
 
-- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **232 KB (ARM) or 208 KB (RISC-V) of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
+- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **264 KB (ARM) or 240 KB (RISC-V) of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
   - **Bottom-up allocations (short-lived & variable-size):** App heaps, stacks, C++ objects, Adaptive SRAM Veneer slabs, temporary linker symbol hash table, FAT32 sector cache.
-  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 58 frames = 232 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
+  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 66 frames = 264 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
 - **No moving blocks, low fragmentation:** Because RP2350 SRAM has no hardware remapping, opposing-ends placement (small/long-lived veneer & runtime allocations at one end, 4 KB TLB frames & large app blocks at the other) avoids heap fragmentation without needing compaction.
 
 ![Unified dynamic memory manager: Pico 2 SRAM-only vs. RP2350B + 8 MB PSRAM](docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
@@ -538,7 +540,7 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 |---|---|---|
 | **L2 / L1 / VMA Page Tables** | 48 × 2 KB = **96 KB SRAM** (32 MB VRAM) | 256 × 2 KB = **512 KB PSRAM @ `0x11000000`** → **256 MB VRAM** & **+96 KB SRAM freed!** |
 | **Swap Bitmap** | 32 KB in SRAM (or partition-sized) | **32 KB in PSRAM** → **+32 KB SRAM freed!** |
-| **Dynamic SRAM Arena (Tier 0)** | **232 KB** ARM (58 elastic TLB frames) / **208 KB** RISC-V (52) | **360 KB** ARM (90 elastic TLB frames) / **336 KB** RISC-V (84), on the RP2350-PiZero |
+| **Dynamic SRAM Arena (Tier 0)** | **264 KB** ARM (66 elastic TLB frames) / **240 KB** RISC-V (60) | **392 KB** ARM (98 elastic TLB frames) / **364 KB** RISC-V (91), on the RP2350-PiZero |
 | **Swap Backend** | Tier-2 only: SPI0 microSD (~1.2–2.0 ms) | **2-Tier (`tlb_backend_tiered_init`)**: ~6.5 MB PSRAM Tier-1 (~130 µs DMA) → 1 GB SD Tier-2 |
 | **Spill Heap & Linker Workspace** | SRAM only | Tier 0 SRAM first, transparently spills to **Tier 1 PSRAM** (`mem_tier::any`) |
 | **Shared-Lib Writable Globals** | Fixed-VA CoW in `tlb-smmu` (`0x61B01000+`) | Fixed-VA CoW in `tlb-smmu` (`0x6F001000+`) |
@@ -547,11 +549,11 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 
 | Target / Verification Suite | Measured Result |
 |---|---|
-| **Pico 2 ARM (`agy-arm`)** | **206.7 KB** Flash (`__flash_image_end = 0x10033AD4`), **232 KB** SRAM arena (58 frames) |
-| **Pico 2 RISC-V (`agy-riscv`)** | **247.1 KB** Flash (`__flash_image_end = 0x1003DC58`), **208 KB** SRAM arena (52 frames) |
-| **PC test suite (`make -C agy-shlib/tests test`)** | **651 passed, 0 failed** |
-| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **47 passed, 0 failed** (SRAM only), **49 passed, 0 failed** (8 MB PSRAM) |
-| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **47 passed, 0 failed** on the first start and **48 passed, 0 failed** after a restart, RISC-V **46** and **47**; main stack (12,288 B) never used: 7,812 B on ARM, 5,232 B on RISC-V |
+| **Pico 2 ARM (`agy-arm`)** | **168.2 KB** Flash (`__flash_image_end = 0x1002A0CC`), **264 KB** SRAM arena (66 frames) |
+| **Pico 2 RISC-V (`agy-riscv`)** | **208.9 KB** Flash (`__flash_image_end = 0x100343A8`), **240 KB** SRAM arena (60 frames) |
+| **PC test suite (`make -C agy-shlib/tests test`)** | **1452 passed, 0 failed** |
+| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **52 passed, 0 failed** (SRAM only), **54 passed, 0 failed** (8 MB PSRAM) |
+| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **52 passed, 0 failed** on the first start and **53 passed, 0 failed** after a restart, RISC-V **51 passed, 0 failed** both times; main stack (12,288 B) never used: 5,644 B on ARM, 5,056 B on RISC-V |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

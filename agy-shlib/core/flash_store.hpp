@@ -15,6 +15,17 @@
 
 namespace agy {
 
+/// Longest file name of a module, with its final 0. It is what the FAT32 driver gives.
+inline constexpr uint32_t kNameMax = 64u;
+
+/// A file name as two different hashes (upper and lower case are the same): the
+/// directory and the tables in the SRAM hold these 8 bytes, the name is in the object itself.
+struct name_key {
+    uint32_t h1{0u}, h2{0u};
+    bool operator==(const name_key&) const = default;
+};
+name_key key_of(const char* name) noexcept;
+
 enum class flash_kind : uint8_t {
     empty = 0,
     shlib = 1, ///< Single-copy shared library (code XIP + hash exports + imports + CoW template)
@@ -31,9 +42,9 @@ struct flash_ops {
     void*          ctx{nullptr};
 };
 
-/// Compact 64-byte directory entry (63 usable entries fit in one 4 KB directory sector).
+/// Directory entry (91 fit in one 4 KB sector). The name is in the header of the object.
 struct flash_dir_entry {
-    uint32_t name_hash;     ///< Case-insensitive FNV-1a of filename
+    name_key name;
     uint32_t key_size;      ///< Source .lib / .elf file size
     uint32_t key_crc;       ///< Composite CRC (file CRC + dep generations + build ID)
     uint32_t build_id;      ///< Firmware runtime build ID
@@ -45,17 +56,16 @@ struct flash_dir_entry {
     uint16_t machine;       ///< 40 = EM_ARM, 243 = EM_RISCV
     uint8_t  kind;          ///< flash_kind
     uint8_t  flags;
-    char     name[24];      ///< Short display/match name (NUL-terminated)
 };
-static_assert(sizeof(flash_dir_entry) == 64, "flash_dir_entry must be 64 bytes");
+static_assert(sizeof(flash_dir_entry) == 44, "flash_dir_entry must be 44 bytes");
 
 /// On-flash superblock occupying slot 0 (64 bytes) of each 4 KB directory copy.
 struct flash_superblock {
     uint32_t magic;         ///< 0x41475953 ("AGYS")
-    uint32_t version;       ///< 1
+    uint32_t version;       ///< 2
     uint32_t generation;    ///< Monotonic commit counter; highest valid copy wins
-    uint32_t entry_count;   ///< Number of slots following superblock (63)
-    uint32_t dir_crc;       ///< CRC32 over entries[0..62]
+    uint32_t entry_count;   ///< Number of slots following superblock (91)
+    uint32_t dir_crc;       ///< CRC32 over all entries
     uint32_t store_bytes;   ///< Total store size in bytes
     uint32_t reserved[10];
 };
@@ -76,10 +86,12 @@ public:
     static constexpr uint32_t kSectorBytes = 4096u;
     static constexpr uint32_t kPageBytes   = 256u;
     static constexpr uint32_t kDirBytes    = 2u * kSectorBytes; // Copy 0 @ 0x0, Copy 1 @ 0x1000
-    static constexpr uint32_t kMaxEntries  = 63u;
+    static constexpr uint32_t kMaxEntries  = 91u;
     static constexpr uint32_t kMagic       = 0x41475953u;
-    static constexpr uint32_t kMaxReserved = 8u; // places given to objects before their commit
+    static constexpr uint32_t kMaxReserved = 16u; // places given to objects before their commit
     static constexpr uint32_t kIdleAppCopies = 2u; // of one app, each for another address of its globals
+
+    static_assert(sizeof(flash_superblock) + kMaxEntries * sizeof(flash_dir_entry) <= kSectorBytes);
 
     bool init(const flash_ops& ops, uint32_t store_bytes, uint32_t build_id) noexcept;
     bool format() noexcept;
@@ -123,10 +135,14 @@ public:
     /// Remove an entry by name+kind and commit atomically.
     bool remove_entry(flash_kind kind, uint16_t machine, const char* name) noexcept;
 
-    /// Pin/unpin an extent offset so eviction cannot drop it while running.
-    void pin_extent(uint32_t extent_off) noexcept;
+    /// Pin/unpin an extent offset so eviction cannot drop it while running. There is
+    /// a place for every entry of the directory: it fails only for an extent without one.
+    bool pin_extent(uint32_t extent_off) noexcept;
     void unpin_extent(uint32_t extent_off) noexcept;
     bool is_pinned(uint32_t extent_off) const noexcept;
+
+    /// Drop the oldest library that nothing holds; false = there is none.
+    bool evict_shlib() noexcept { return evict_one(flash_kind::shlib); }
 
     /// Allocate a non-overlapping page-aligned fixed VA inside [va_base, va_end).
     bool alloc_share_va(uint32_t va_base, uint32_t va_end, uint32_t bytes,
@@ -144,7 +160,8 @@ public:
 private:
     bool load_directory() noexcept;
     bool flush_directory() noexcept;
-    bool evict_one() noexcept;
+    bool evict_one() noexcept { return evict_one(flash_kind::app) || evict_one(flash_kind::shlib); }
+    bool evict_one(flash_kind kind) noexcept;
     bool place_entry(const flash_dir_entry& ent) noexcept;
 
     flash_ops        ops_{};
@@ -157,8 +174,8 @@ private:
     /// One sector, built here and not on the caller's stack (the loader calls
     /// this from deep inside a link). In SRAM: read while the flash is off.
     alignas(4) uint8_t sector_[kSectorBytes]{};
-    uint32_t         pins_[32]{};
-    uint8_t          pin_counts_[32]{};
+    uint32_t         pins_[kMaxEntries]{};
+    uint16_t         pin_counts_[kMaxEntries]{};
     struct reserved_t { uint32_t off, bytes, va, va_bytes; };
     reserved_t       reserved_[kMaxReserved]{};
     uint32_t         reserved_count_{0};

@@ -377,7 +377,7 @@ if (AGY_BOARD_TEST)
   set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
   set (BT_MODULES ${SD_MODULES})
   file (GLOB STDCPP_SUITES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/stdcpp/mtp-stdcpp/*.cpp")
-  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_static app_vram libwork app_work libwords app_cxx1 app_cxx2 app_stdcpp)
+  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_static app_vram libwork app_work libpair_a libpair_b libpair_c app_pair app_pair2 libwords app_cxx1 app_cxx2 app_stdcpp)
     if (_m MATCHES "^lib")
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
       set (_crt)
@@ -396,6 +396,7 @@ if (AGY_BOARD_TEST)
               "-I${BT_DIR}/modules" -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
       COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
       DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" "${BT_DIR}/modules/work_iface.hpp"
+              "${BT_DIR}/modules/pair_iface.hpp" "${BT_DIR}/modules/pair_checks.hpp"
               "${BT_DIR}/modules/words_iface.hpp" "${BT_DIR}/modules/cxx_checks.hpp" "${BT_DIR}/modules/mtp_board.hpp" ${STDCPP_SUITES} ${_crt}
               ${CXX_HEADERS}
               "${_mld}"

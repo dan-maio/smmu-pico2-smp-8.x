@@ -38,8 +38,8 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib�
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 495 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 43 / 0 (SRAM), 45 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 651 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 47 / 0 (SRAM), 49 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -49,7 +49,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 210,248 B text, 232 KB arena (58 frames); RISC-V 251,772 B, 208 KB (52).
+Sizes on 1 January 2027: Arm 211,624 B text, 232 KB arena (58 frames); RISC-V 252,964 B, 208 KB (52).
 
 ## The standard C++ library (`libcxx`)
 
@@ -121,7 +121,7 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 41 / 0, then 42 / 0 | 40 / 0, then 41 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 47 / 0, then 48 / 0 | 46 / 0, then 47 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 *(prior)* | 27 / 0, then 28 / 0 *(prior)* |
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
@@ -146,8 +146,11 @@ already holds the same modules in its flash gives the restart number on the firs
   (size, CRC-32), the firmware (`runtime_abi_id()`) and the copies of its
   libraries (`dep_extent`, `dep_gen`) are the same. After a change of
   `flash_obj_header`, change `kObjMagic`.
+- **Libraries that need each other** are one group (`ensure_member` finds it, `link_group`
+  links it: plan all, then finish all, one commit). `find_current` decides for a library
+  and all that it needs at once: never check one alone. Test 13 on the PC and `app_pair`.
 - **Lib → App variables and RTTI (`extern int app_var`, `_ZTI*`)** work via per-ASID `tlb-smmu` data pages (`kImportIsData`, up to 32 slots total / 16 per app, 128 pages of 4 KB together) when `.elf` apps are built with `-fdata-sections -T agy_app_rel.ld`. Unsplit objects are still refused cleanly with `data_import`.
-- The list of limits (gone, can change, stays) is `cpp-agy.md` 5.9: keep it up to date.
+- The list of limits (gone, can change, stays) is `cpp-agy.md` 5.10: keep it up to date.
 - Limits: 8 apps, 16 libraries per app (8 deep, 32 loaded at once), 24 threads with `thread_local` or exceptions, 128 function veneers, 32 Lib→App data/RTTI slots, 128 sections per file, 64 `.lib` files per ISA, names up to 23 characters.
 - Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
 - Never add the RISC-V A extension to the flags of the modules.

@@ -324,6 +324,13 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(reservation_of_thread(), "atomic in virtual memory: only the thread that reserved it");
 #endif
 
+    // Three libraries that need each other: variables, classes, exceptions in all directions.
+    const auto pr0 = env.loader->stats();
+    check(run("app_pair") == 0, "app_pair: three libraries that need each other");
+    check(run("app_pair2") == 0, "app_pair2: the same three, with a larger variable of the app");
+    check(run2("app_pair", "app_pair2") == 0, "app_pair and app_pair2 together");
+    check(env.loader->stats().shlib_links <= pr0.shlib_links + 6u, "the three libraries: linked once, and once more for the larger variable");
+
     // The standard C++ library (libcxx), one copy for two apps and for libwords.
     const auto cxx0 = env.loader->stats();
     check(run("app_cxx1") == 0, "app_cxx1: vector, string, map, atomic, threads, libwords");
@@ -340,8 +347,8 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
 
     // The test's own modules leave the card; the examples stay.
-    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_static", "app_vram", "app_work", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
-    for (const char* b : {"libvar", "librtti", "libwork", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
+    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_static", "app_vram", "app_work", "app_pair", "app_pair2", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"libvar", "librtti", "libwork", "libpair_a", "libpair_b", "libpair_c", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
     std::printf("=== Agy-ShLib board test: %lu passed, %lu failed, %lu bytes of main stack never used ===\n",
                 static_cast<unsigned long>(agy_bt_pass), static_cast<unsigned long>(agy_bt_fail),
                 static_cast<unsigned long>(agy_bt_stack_left));

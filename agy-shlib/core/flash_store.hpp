@@ -78,6 +78,7 @@ public:
     static constexpr uint32_t kDirBytes    = 2u * kSectorBytes; // Copy 0 @ 0x0, Copy 1 @ 0x1000
     static constexpr uint32_t kMaxEntries  = 63u;
     static constexpr uint32_t kMagic       = 0x41475953u;
+    static constexpr uint32_t kMaxReserved = 8u; // places given to objects before their commit
     static constexpr uint32_t kIdleAppCopies = 2u; // of one app, each for another address of its globals
 
     bool init(const flash_ops& ops, uint32_t store_bytes, uint32_t build_id) noexcept;
@@ -107,7 +108,17 @@ public:
     /// Commit a new or updated directory entry atomically to the alternate directory copy.
     /// It replaces the one with the same name. An app: a copy that runs stays, and an idle
     /// one if it is for another globals address (the oldest of kIdleAppCopies goes).
-    bool commit_entry(const flash_dir_entry& ent) noexcept;
+    bool commit_entry(const flash_dir_entry& ent) noexcept { return commit_entries(&ent, 1u); }
+    /// Several entries with one write of the directory: after a power loss all or none are there.
+    /// The first one gets next_generation(), the others the numbers after it.
+    bool commit_entries(const flash_dir_entry* ents, uint32_t n) noexcept;
+    uint32_t next_generation() const noexcept { return next_ent_gen_; }
+
+    /// Keep an extent and the addresses of its variables free for an object that is not yet
+    /// committed (libraries that need each other get their places before one is linked).
+    bool reserve(uint32_t extent_off, uint32_t bytes, uint32_t share_va, uint32_t share_bytes) noexcept;
+    uint32_t reserved_bytes(uint32_t extent_off) const noexcept;
+    void release_reserved() noexcept { reserved_count_ = 0u; }
 
     /// Remove an entry by name+kind and commit atomically.
     bool remove_entry(flash_kind kind, uint16_t machine, const char* name) noexcept;
@@ -134,6 +145,7 @@ private:
     bool load_directory() noexcept;
     bool flush_directory() noexcept;
     bool evict_one() noexcept;
+    bool place_entry(const flash_dir_entry& ent) noexcept;
 
     flash_ops        ops_{};
     uint32_t         store_bytes_{0};
@@ -147,6 +159,9 @@ private:
     alignas(4) uint8_t sector_[kSectorBytes]{};
     uint32_t         pins_[32]{};
     uint8_t          pin_counts_[32]{};
+    struct reserved_t { uint32_t off, bytes, va, va_bytes; };
+    reserved_t       reserved_[kMaxReserved]{};
+    uint32_t         reserved_count_{0};
     uint32_t         sector_erases_{0};
     uint32_t         page_programs_{0};
     uint32_t         commit_count_{0};

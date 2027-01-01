@@ -49,4 +49,4 @@ Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-
 cmake --preset agy-arm -DAGY_BOARD_TEST=ON && cmake --build --preset agy-arm
 ```
 
-The modules are inside this firmware: it writes them to the card, runs them and prints the result on UART0. Pico 2, 1 January 2027, 0 failed: ARM 43 passed, after a restart 44; RISC-V 42, then 43. All tests in tables: [`../cpp-agy.md`](../cpp-agy.md), section 12. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.
+The modules are inside this firmware: it writes them to the card, runs them and prints the result on UART0. Pico 2, 1 January 2027, 0 failed: ARM 47 passed, after a restart 48; RISC-V 46, then 47. All tests in tables: [`../cpp-agy.md`](../cpp-agy.md), section 12. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.

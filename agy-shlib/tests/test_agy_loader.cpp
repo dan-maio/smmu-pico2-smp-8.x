@@ -59,6 +59,7 @@ struct sim_nor_flash {
     std::vector<uint8_t> mem;
     uint32_t erases{0};
     uint32_t programs{0};
+    uint32_t power{0xFFFFFFFFu}; // writes and erases until the power goes
 
     explicit sim_nor_flash(uint32_t bytes) : mem(bytes, 0xFFu) {}
 
@@ -72,6 +73,8 @@ struct sim_nor_flash {
             [](void* c, uint32_t off) noexcept -> bool {
                 auto* f = static_cast<sim_nor_flash*>(c);
                 if ((off & 4095u) != 0u || off + 4096u > f->mem.size()) return false;
+                if (f->power == 0u) return false;
+                --f->power;
                 std::memset(f->mem.data() + off, 0xFF, 4096u);
                 ++f->erases;
                 return true;
@@ -79,6 +82,8 @@ struct sim_nor_flash {
             [](void* c, uint32_t off, const uint8_t* src, uint32_t len) noexcept -> bool {
                 auto* f = static_cast<sim_nor_flash*>(c);
                 if (off + len > f->mem.size()) return false;
+                if (f->power == 0u) return false;
+                --f->power;
                 // Enforce NOR physics: cannot flip 0 -> 1 without erasing first!
                 for (uint32_t i = 0u; i < len; ++i) {
                     if ((f->mem[off + i] & src[i]) != src[i]) return false;
@@ -1009,7 +1014,7 @@ bool rt_find(void* ctx, std::string_view nm, uint32_t& out) noexcept {
     static std::map<std::string, uint32_t> known;
     const uint16_t m = ctx ? *static_cast<const uint16_t*>(ctx) : kMachineArm;
     const std::string s(nm);
-    for (const char* own : {"app_", "broker", "compute", "dsp", "AppBase", "lib_", "make_lib"}) {
+    for (const char* own : {"app_", "broker", "compute", "dsp", "AppBase", "lib_", "make_lib", "pair"}) {
         if (s.find(own) != std::string::npos) return false; // of a module, not of the firmware
     }
     auto it = known.find(s);
@@ -1273,6 +1278,183 @@ void run(const std::string& dir) {
         }
         CHECK(from_psram == 0u, "the flash is never programmed from PSRAM");
     }
+}
+
+// Three libraries that need each other: libpair_a <-> libpair_b, and a ring with libpair_c.
+struct pair_rig : rig {
+    std::string s;
+    pair_rig(const std::string& dir, const std::string& isa) : s(isa) {
+        for (const std::string& f : {lib('a'), lib('b'), lib('c'), app(""), app("2")}) CHECK(sd.add_disk_file(f, dir + "/" + f), f.c_str());
+    }
+    std::string lib(char c) const { return std::string("libpair_") + c + "-" + s + ".lib"; }
+    std::string app(const char* n) const { return std::string("app_pair") + n + "-" + s + ".elf"; }
+    uint32_t addr(char l, const char* sym) {
+        uint32_t    a  = 0u;
+        const auto* sh = eng.find_shlib(lib(l).c_str());
+        return sh && eng.find_obj_export(sh->hdr, sh->extent_off, sym, a) ? a : 0u;
+    }
+    uint32_t word(uint32_t at) const { // of the linked code, in the flash
+        constexpr uint32_t base = sim_nor_flash::kRunBase;
+        return at >= base && at - base + 4u <= nor.mem.size() ? rd32_le(nor.mem.data() + (at - base)) : 0u;
+    }
+    // Every address that one library has of another is the right one.
+    bool right() {
+        bool ok = addr('b', "_ZN4pair7b_totalE") != 0u && addr('a', "_ZN4pair7a_tableE") != 0u;
+        ok = ok && word(addr('a', "_ZN4pair8a_sees_bE")) == addr('b', "_ZN4pair7b_totalE");
+        ok = ok && word(addr('b', "_ZN4pair8b_sees_aE")) == addr('a', "_ZN4pair7a_tableE") + 4u * 2999u;
+        // Third word of the type information of a class: the one of its base class.
+        ok = ok && word(addr('b', "_ZTIN4pair4LeafE") + 8u) == addr('a', "_ZTIN4pair4NodeE");
+        ok = ok && word(addr('c', "_ZTIN4pair3TipE") + 8u) == addr('b', "_ZTIN4pair4LeafE");
+        for (const char* one : {"_ZN4pair11shared_onceE", "_ZZN4pair7counterEvE1n"}) {
+            ok = ok && addr('a', one) != 0u && addr('a', one) == addr('b', one);
+        }
+        ok = ok && addr('a', "_ZTIN4pair3BoxIlEE") != 0u && addr('a', "_ZTIN4pair3BoxIlEE") == addr('b', "_ZTIN4pair3BoxIlEE");
+        uint32_t lo[3], hi[3];
+        for (int i = 0; i < 3; ++i) {
+            const auto* sh = eng.find_shlib(lib(static_cast<char>('a' + i)).c_str());
+            if (!sh) return false;
+            lo[i] = sh->hdr.data_run;
+            hi[i] = lo[i] + sh->hdr.share_bytes;
+            const auto* e = store.find_by_name(agy::flash_kind::shlib, machine, sh->name);
+            ok = ok && e && e->extent_off == sh->extent_off && e->generation == sh->generation && !sh->linking;
+            for (int k = 0; k < i; ++k) ok = ok && (hi[k] <= lo[i] || hi[i] <= lo[k]);
+        }
+        return ok;
+    }
+    status load(const char* n, app_instance*& a) { return eng.load_app(app(n).c_str(), a); }
+    bool   once(const char* n) { // loads, looks, unloads
+        app_instance* a  = nullptr;
+        const bool    ok = load(n, a) == status::ok && a && a->nlibs == 3u && right();
+        if (a) eng.unload_app(a);
+        return ok;
+    }
+};
+
+void pairs(const std::string& dir, uint16_t mach, const std::string& isa) {
+    std::printf("[Test 13 - %s] three libraries that need each other\n", isa.c_str());
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    auto g = std::make_unique<pair_rig>(dir, isa);
+    g->boot(1u, mach, 0u);
+    app_instance *a = nullptr, *b = nullptr;
+    const auto st = g->load("", a);
+    CHECK(st == status::ok && a, (std::string("app_pair: ") + status_name(st) + " " + g->eng.last_symbol()).c_str());
+    if (!a) return;
+    CHECK(g->eng.stats().shlib_links == 3u && a->nlibs == 3u, "each linked once");
+    CHECK(g->right(), "variables and types: every address of another library is right");
+    uint32_t imports = 0u;
+    for (uint32_t i = 0u; i < a->nlibs; ++i) imports += a->libs[i]->hdr.import_count;
+    CHECK(imports == 1u && g->eng.stats().veneers_allocated == 0u, "no jump between them; only the variable of the app is open");
+    CHECK(g->load("2", b) == status::data_import && !b, "a larger variable while the ring is in use: refused");
+    CHECK(g->right(), "the ring in use did not change");
+    g->eng.unload_app(a);
+    CHECK(g->load("2", b) == status::ok && b && g->eng.stats().shlib_links == 6u && g->right(), "then the whole ring is linked again");
+    CHECK(g->load("", a) == status::ok && a && g->eng.stats().shlib_links == 6u, "both apps together");
+    if (!a || !b) return;
+    bool same = a->nlibs == 3u && b->nlibs == 3u;
+    for (uint32_t i = 0u; i < 3u && same; ++i) same = a->libs[i]->refcount == 2u;
+    CHECK(same, "one copy of each for both apps");
+
+    // A changed file: not while it runs, then all three.
+    g->sd.files[1].bytes.push_back(0u);
+    const uint32_t old = g->eng.find_shlib(g->lib('a').c_str())->extent_off;
+    g->eng.unload_app(a);
+    CHECK(g->load("", a) == status::ok && g->eng.stats().shlib_links == 6u, "a changed library in use stays");
+    g->eng.unload_app(a);
+    g->eng.unload_app(b);
+    CHECK(g->once("2") && g->eng.stats().shlib_links == 9u, "one file changed: all three linked again");
+    CHECK(g->eng.find_shlib(g->lib('a').c_str())->extent_off != old, "at other places");
+    CHECK(g->once("") && g->once("2"), "both apps");
+    uint32_t erases = g->nor.erases;
+    CHECK(g->once("") && g->once("2") && g->nor.erases == erases, "again: no flash write");
+    g->boot(1u, mach, 0u);
+    CHECK(g->once("2") && g->eng.stats().shlib_links == 0u && g->once("") && g->nor.erases == erases, "after a restart: no flash write");
+
+    // One of them is gone from the flash.
+    for (char gone : {'a', 'b', 'c'}) {
+        for (int restart = 0; restart < 2; ++restart) {
+            CHECK(g->store.remove_entry(agy::flash_kind::shlib, mach, g->lib(gone).c_str()), "remove one from the flash");
+            if (restart) g->boot(1u, mach, 0u);
+            const uint32_t links = g->eng.stats().shlib_links;
+            CHECK(g->once("2") && g->eng.stats().shlib_links == links + 3u, "all three linked again");
+        }
+    }
+    // The search starts at each of them, in an empty flash.
+    for (char first : {'a', 'b', 'c'}) {
+        pair_rig f(dir, isa);
+        f.boot(1u, mach, 0u);
+        shlib_handle* sh = nullptr;
+        CHECK(f.eng.ensure_shlib(f.lib(first).c_str(), sh) == status::ok && sh && f.eng.stats().shlib_links == 3u && f.right(),
+              "the search starts at each of the three");
+        CHECK(f.once("2") && f.once(""), "and the apps run with them");
+    }
+    // A file missing on the card.
+    const auto file_b = g->sd.files[1];
+    g->sd.files.erase(g->sd.files.begin() + 1);
+    CHECK(g->once("2"), "its copy in the flash still serves");
+    g->boot(1u, mach, 0u);
+    CHECK(g->load("2", a) == status::io_error && !a, "after a restart the file is needed");
+    g->sd.files.insert(g->sd.files.begin() + 1, file_b);
+    CHECK(g->once("2"), "the file is back");
+
+    // The power goes at any moment of the link.
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    uint32_t cuts = 0u, bad = 0u, mixed = 0u;
+    for (uint32_t cut = 0u;; cut += 3u) {
+        g->sd.files[1].bytes.push_back(0u); // changed: all three are linked again
+        g->nor.power = cut;
+        g->boot(1u, mach, 0u);
+        const bool whole = g->load("2", a) == status::ok;
+        if (a) g->eng.unload_app(a);
+        if (agy::global_mem().stats().sram_used_bytes != 0u) ++bad;
+        g->nor.power = 0xFFFFFFFFu;
+        g->boot(1u, mach, 0u); // the board starts again
+        uint32_t with_new = 0u;
+        for (char l : {'a', 'b', 'c'}) {
+            const auto* e = g->store.find_by_name(agy::flash_kind::shlib, mach, g->lib(l).c_str());
+            const auto* h = e ? reinterpret_cast<const flash_obj_header*>(g->store.xip_ptr(e->extent_off)) : nullptr;
+            for (uint32_t d = 0u; h && d < h->dep_count; ++d) {
+                const auto* o = g->store.find_by_name(agy::flash_kind::shlib, mach, h->dep_names[d]);
+                with_new += o && o->extent_off == h->dep_extent[d] && o->generation == h->dep_gen[d];
+            }
+        }
+        if (with_new != 6u) ++mixed;
+        if (!g->once("2")) ++bad;
+        ++cuts;
+        if (whole || cuts > 2000u) break;
+    }
+    CHECK(cuts > 20u && bad == 0u, "power loss at any moment: the next start is right");
+    CHECK(mixed == 0u, "the directory has all three old ones or all three new ones");
+
+    // Little memory: it works or it is refused, and the next load is right.
+    uint32_t refused = 0u, fine = 0u;
+    bad = 0u;
+    for (uint32_t keep = 2u; keep <= 160u; keep += 2u) {
+        g->sd.files[2].bytes.push_back(0u);
+        void* hog = agy::global_mem().alloc((500u - keep) * 1024u, 8u, agy::mem_tier::any);
+        if (!hog) continue;
+        const uint32_t used = agy::global_mem().stats().sram_used_bytes;
+        if (g->load("2", a) == status::ok) ++fine; else ++refused;
+        if (a) g->eng.unload_app(a);
+        if (agy::global_mem().stats().sram_used_bytes != used) ++bad;
+        agy::global_mem().free(hog);
+        if (!g->once("2")) ++bad;
+    }
+    CHECK(refused > 3u && fine > 3u && bad == 0u, "little memory: refused or right, nothing lost");
+
+    // A flash with room for little more than one set of them.
+    for (uint32_t kb : {160u, 192u, 224u}) {
+        pair_rig small(dir, isa);
+        small.boot(1u, mach, 0u);
+        small.store.init(small.nor.ops(), kb * 1024u, 1u);
+        bool ok = true;
+        for (int i = 0; i < 6; ++i) {
+            small.sd.files[i % 3].bytes.push_back(0u);
+            ok = ok && small.once(i % 2 ? "" : "2");
+        }
+        CHECK(ok, "a small flash store");
+    }
+    CHECK(g->tlb.spaces_alive == 0u && agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
 }
 
 } // namespace regress
@@ -1557,6 +1739,8 @@ int main(int argc, char** argv) {
     test_complex_cpp_multilib("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
     test_interactive_shell(mod_dir);
     regress::run(mod_dir);
+    regress::pairs(mod_dir, agy::reloc::kMachineArm, "arm");
+    regress::pairs(mod_dir, agy::reloc::kMachineRiscv, "riscv");
     cxx::heap();
     cxx::atomics();
     cxx::libcxx(mod_dir, agy::reloc::kMachineArm, "arm");

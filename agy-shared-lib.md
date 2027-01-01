@@ -72,7 +72,7 @@ A direct audit of the repository's source code (`tlb_smmu/`, `tests/rp2350-unix-
 1. **`mem_mgr` (Unified Dynamic Memory Manager):** Owns all free internal SRAM as one dynamic 4 KB-page-backed pool (with elastic TLB frame lending) and seamlessly activates Tier 1 external PSRAM if detected at boot.
 2. **`tlb_smmu` (Extended Virtual Data & Isolated Library Globals):** Supplies 32 MB (SRAM-only) or 256 MB (PSRAM-extended) virtual memory per app (`tlb_vmalloc`/`tlb_mmap`), plus the fixed virtual window (`0x61B00000`–`0x61EFFFFF`) that gives single-copy shared libraries isolated per-app writable globals.
 3. **`sd_fat_cache` (FAT32 + Sector Cache):** Reads `.elf` and `.lib` files from the main folder of Partition 1 (subfolders are not searched) through a dynamic 4–8 KB sector LRU cache, and shares the card with the raw swap of Partition 2 under one lock (`SIO spinlock 30`). The shell can list and delete files.
-4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (202–245 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
+4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (207–249 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
    - **`FK_SHLIB`** — **one single linked copy** per shared library (`.text` + `.rodata` + sorted `.ARM.exidx` + hashed export table + external-import veneer list + 4 KB-aligned `.data`/`.bss` template).
    - **`FK_APP`** — one linked copy per main app (`.text` + `.rodata` + sorted `.ARM.exidx` + export table + initial globals template).
 5. **`agy::reloc` (New Bidirectional Single-Copy Loader + Minimal C++ Runtime):** Extends `scl::reloc` with the Unified Hashed Symbol Index, ODR strong/weak resolution, Adaptive SRAM Veneers, and a minimal exported C/C++ runtime (`malloc`/`free`, `operator new`/`delete`, `__cxa_pure_virtual`, `__cxa_atexit`, `__cxa_guard_*`, optional EHABI/DWARF unwinder, `tlb_*`, `printf`).
@@ -209,7 +209,7 @@ A copy in the Flash holds absolute addresses, so it may be used again only if ev
 |---|---|---|
 | The firmware | `runtime_abi_id()`: a hash of the name and address of every exported function, the trap address and the veneer base, kept as `build_id` | Every library and app is linked again at its next start |
 | A `.lib` or `.elf` on the card | File size and CRC-32 | That file is linked again |
-| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY4"`) | The library that uses it is linked again too |
+| A dependency of a library | `dep_extent[]` and `dep_gen[]` in `flash_obj_header` (`kObjMagic` = `"AGY5"`) | The library that uses it is linked again too; of libraries that need each other, all of them |
 | The place of an app's globals in the SRAM (the same app twice at once) | `share_va` in `flash_dir_entry` | One linked copy for each place; a copy that runs is never replaced; up to 2 idle ones stay |
 | The size of an app's variable that a library uses | `data_map_bytes[]` in `flash_obj_header` | A larger one gets new pages, and the library is linked again, if no app uses it |
 | A library while an app uses it | `refcount > 0` | The copy in use stays until the last app ends |
@@ -222,7 +222,7 @@ The loader looks at up to 64 `.lib` files of the ISA on the card (`kMaxCardLibs`
 |---|---|---|---|
 | **App → Shared Lib** (function, ctor, method, vtable) | Direct absolute relocation to `FK_SHLIB` Flash XIP | **No (1 copy)** | **0 ns (native XIP)** |
 | **Lib A → Lib B** | Direct absolute relocation between `FK_SHLIB` extents | **No (1 copy)** | **0 ns (native XIP)** |
-| **Lib A ↔ Lib B** (cyclic) | The library linked first reaches the other one through an SRAM veneer: functions only, no data or RTTI | **No (1 copy)** | **0 ns** one way, **~12 ns** / **~2.1 µs** the other |
+| **Lib A ↔ Lib B** (cyclic, up to 8) | Linked as a group: `link_group()` gives each its extent and share VA and writes its exports (`link_step::plan`), then links each against the others (`link_step::finish`), and commits them with one write of the directory. Functions, data and RTTI are direct addresses | **No (1 copy)** | **0 ns (native XIP)**; data as any variable of a library |
 | **Lib → App via C++ virtual override** (App subclasses Lib's class) | Standard C++ `vptr` dispatch into App's Flash XIP vtable | **No (1 copy)** | **0 ns (native XIP)** |
 | **Lib → App direct call / split class method / App base class** | **Adaptive SRAM Veneer** (`sram_veneers[k]`) bound on app launch | **No (1 copy)** | **~12 ns** (1 app) / **~2.1 µs** (concurrent) |
 | **App A ↔ App B** (optional resident service app) | Registered in Unified Symbol Index (`FK_APP` exports); bound via direct reloc or veneer | **No** | **0 ns / ~12 ns** |
@@ -547,11 +547,11 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 
 | Target / Verification Suite | Measured Result |
 |---|---|
-| **Pico 2 ARM (`agy-arm`)** | **205.4 KB** Flash (`__flash_image_end = 0x10033574`), **232 KB** SRAM arena (58 frames) |
-| **Pico 2 RISC-V (`agy-riscv`)** | **242.9 KB** Flash (`__flash_image_end = 0x1003CBA0`), **208 KB** SRAM arena (52 frames) |
-| **PC test suite (`make -C agy-shlib/tests test`)** | **495 passed, 0 failed** |
-| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **43 passed, 0 failed** (SRAM only), **45 passed, 0 failed** (8 MB PSRAM) |
-| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **43 passed, 0 failed** on the first start and **44 passed, 0 failed** after a restart, RISC-V **42** and **43**; main stack (12,288 B) never used: 7,484 B on ARM, 5,264 B on RISC-V |
+| **Pico 2 ARM (`agy-arm`)** | **206.7 KB** Flash (`__flash_image_end = 0x10033AD4`), **232 KB** SRAM arena (58 frames) |
+| **Pico 2 RISC-V (`agy-riscv`)** | **247.1 KB** Flash (`__flash_image_end = 0x1003DC58`), **208 KB** SRAM arena (52 frames) |
+| **PC test suite (`make -C agy-shlib/tests test`)** | **651 passed, 0 failed** |
+| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **47 passed, 0 failed** (SRAM only), **49 passed, 0 failed** (8 MB PSRAM) |
+| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V** | ARM **47 passed, 0 failed** on the first start and **48 passed, 0 failed** after a restart, RISC-V **46** and **47**; main stack (12,288 B) never used: 7,812 B on ARM, 5,232 B on RISC-V |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

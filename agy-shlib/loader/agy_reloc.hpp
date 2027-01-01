@@ -33,7 +33,7 @@ inline constexpr uint32_t kMaxDataSlots    = 32u;  // Variables of apps that lib
 inline constexpr uint32_t kMaxDataPages    = 128u; // ... and their 4 KB per-ASID pages, all together
 inline constexpr uint32_t kMaxAppDataMaps  = 16u;  // Up to 16 such variables per app
 inline constexpr uint32_t kMaxActiveApps   = 8u;
-inline constexpr uint32_t kObjMagic        = 0x41475934u; // "AGY4": app data of more than one page
+inline constexpr uint32_t kObjMagic        = 0x41475935u; // "AGY5": libraries that need each other
 inline constexpr uint32_t kExportIsData    = 0x80000000u; // in flash_export_rec::name_off
 inline constexpr uint32_t kImportIsData    = 0x80000000u; // in flash_import_rec::veneer_slot
 
@@ -133,6 +133,9 @@ struct shlib_handle {
     flash_obj_header hdr;
     uint32_t         epoch;          ///< Load during which it was last checked against the card
     bool             in_use;
+    bool             linking;        ///< Being linked now: no copy in the flash yet. hdr.dep_names is filled.
+    uint8_t          link_low;       ///< Lowest depth of the search that it reaches, itself or through others
+    uint8_t          link_pos;       ///< 1, 2, ... in the order in which the searches ended; 0: not yet
 };
 
 /// Active running app instance (owns dynamic SRAM globals/heap/stack & ASID space).
@@ -349,24 +352,36 @@ private:
     status   bind_app_veneers(app_instance& app) noexcept;
     void     unbind_app_veneers(app_instance& app) noexcept;
     status   ensure_shlib_impl(const char* lib_name, shlib_handle*& out,
-                               const char* const* loading, uint32_t depth,
                                bool force_relink = false) noexcept;
+    /// The same inside a search. `out->linking`: it needs a library whose search is not
+    /// yet at its end (they need each other), and is linked together with that one.
+    status   ensure_member(const char* lib_name, shlib_handle*& out, uint32_t depth, bool force_relink) noexcept;
+    /// `current`: the flash holds `lib_name` and all that it needs, each made from the file on
+    /// the card and against the present copies of the others. Then all of them have handles.
+    status   find_current(const char* lib_name, bool& current) noexcept;
+    /// Finds and brings up to date what the file `src` of `self` needs.
+    status   find_deps(shlib_handle& self, loader::byte_source& src, uint32_t depth) noexcept;
+    status   link_group(shlib_handle* const* members, uint32_t n) noexcept;
+    bool     lib_defines(const char* lib_name, std::string_view sym, char (&buf)[384]) noexcept;
+    bool     hold(uint32_t extent_off) noexcept;
     /// True while the flash store still holds the copy that `sh` describes.
     bool          is_resident(const shlib_handle& sh) const noexcept;
-    bool          depends_on(const shlib_handle& sh, const char* lib_name, uint32_t depth) const noexcept;
     shlib_handle* free_handle() noexcept;
-    status        check_deps(const flash_obj_header& hdr, bool& current,
-                             const char* const* loading, uint32_t depth) noexcept;
     status   attach_shlib_with_deps(shlib_handle* sh, shlib_handle** attached,
-                                    uint32_t& nattached, uint32_t depth) noexcept;
+                                    uint32_t& nattached, uint32_t& visited) noexcept;
 
+    /// `plan` and `finish`: for libraries that need each other. The plan gives one its place and
+    /// writes its export table; when all have theirs, each is linked against those addresses.
+    enum class link_step : uint8_t { whole, plan, finish };
     status   link_single_object(const char* name, flash_kind kind,
                                 loader::byte_source& src, uint32_t file_size,
                                 uint32_t key_crc, shlib_handle* const* deps,
                                 uint32_t ndep, uint32_t data_run_override,
                                 uint8_t* data_stage_buf, uint32_t data_stage_cap,
                                 uint32_t& out_extent_off,
-                                flash_obj_header& out_hdr) noexcept;
+                                flash_obj_header& out_hdr,
+                                link_step step = link_step::whole,
+                                flash_dir_entry* out_entry = nullptr) noexcept;
 
     loader_config cfg_{};
     uint8_t*      veneer_mem_{nullptr};
@@ -383,6 +398,9 @@ private:
 
     shlib_handle  shlibs_[32]{};
     uint32_t      epoch_{0};
+    uint32_t      link_seq_{0};
+    uint32_t      holds_[32]{};      ///< Extents that stay until the end of ensure_shlib_impl
+    uint32_t      hold_count_{0};
     char          last_symbol_[96]{};
     app_instance  apps_[kMaxActiveApps]{};
 

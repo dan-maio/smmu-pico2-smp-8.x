@@ -35,6 +35,7 @@ bool flash_store::init(const flash_ops& ops, uint32_t store_bytes, uint32_t buil
     sector_erases_ = 0u;
     page_programs_ = 0u;
     commit_count_  = 0u;
+    reserved_count_ = 0u;
     std::memset(entries_, 0, sizeof(entries_));
     std::memset(pins_, 0, sizeof(pins_));
     std::memset(pin_counts_, 0, sizeof(pin_counts_));
@@ -223,15 +224,16 @@ bool flash_store::alloc_extent(uint32_t bytes, uint32_t& out_off) noexcept {
         while (cur + need <= store_bytes_) {
             bool overlap = false;
             uint32_t next_cur = cur;
-            for (uint32_t i = 0; i < kMaxEntries; ++i) {
-                const auto& e = entries_[i];
-                if (e.kind == static_cast<uint8_t>(flash_kind::empty)) continue;
-                const uint32_t e_end = e.extent_off + e.extent_bytes;
-                if (cur < e_end && cur + need > e.extent_off) {
+            auto used = [&](uint32_t off, uint32_t len) {
+                if (cur < off + len && cur + need > off) {
                     overlap = true;
-                    if (e_end > next_cur) next_cur = e_end;
+                    if (off + len > next_cur) next_cur = off + len;
                 }
+            };
+            for (const auto& e : entries_) {
+                if (e.kind != static_cast<uint8_t>(flash_kind::empty)) used(e.extent_off, e.extent_bytes);
             }
+            for (uint32_t i = 0; i < reserved_count_; ++i) used(reserved_[i].off, reserved_[i].bytes);
             if (!overlap) {
                 out_off = cur;
                 return true;
@@ -284,7 +286,28 @@ bool flash_store::write_extent(uint32_t extent_off, uint32_t rel_off,
     return true;
 }
 
-bool flash_store::commit_entry(const flash_dir_entry& ent) noexcept {
+bool flash_store::reserve(uint32_t extent_off, uint32_t bytes, uint32_t share_va,
+                          uint32_t share_bytes) noexcept {
+    if (reserved_count_ >= kMaxReserved) return false;
+    reserved_[reserved_count_++] = reserved_t{extent_off, round_up_sector(bytes), share_va, share_bytes};
+    return true;
+}
+
+uint32_t flash_store::reserved_bytes(uint32_t extent_off) const noexcept {
+    for (uint32_t i = 0; i < reserved_count_; ++i) {
+        if (reserved_[i].off == extent_off) return reserved_[i].bytes;
+    }
+    return 0u;
+}
+
+bool flash_store::commit_entries(const flash_dir_entry* ents, uint32_t n) noexcept {
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!place_entry(ents[i])) return false;
+    }
+    return flush_directory();
+}
+
+bool flash_store::place_entry(const flash_dir_entry& ent) noexcept {
     int      slot = -1, oldest = -1;
     uint32_t idle = 0u;
     for (uint32_t i = 0; i < kMaxEntries && slot < 0; ++i) {
@@ -327,7 +350,7 @@ bool flash_store::commit_entry(const flash_dir_entry& ent) noexcept {
     entries_[slot]            = ent;
     entries_[slot].generation = next_ent_gen_++;
     entries_[slot].build_id   = build_id_;
-    return flush_directory();
+    return true;
 }
 
 bool flash_store::remove_entry(flash_kind kind, uint16_t machine, const char* name) noexcept {
@@ -351,15 +374,16 @@ bool flash_store::alloc_share_va(uint32_t va_base, uint32_t va_end, uint32_t byt
     while (cur + need <= va_end) {
         bool     overlap = false;
         uint32_t next    = cur;
-        for (uint32_t i = 0; i < kMaxEntries; ++i) {
-            const auto& e = entries_[i];
-            if (e.kind != static_cast<uint8_t>(flash_kind::shlib) || e.share_bytes == 0u) continue;
-            const uint32_t e_end = e.share_va + e.share_bytes;
-            if (cur < e_end && cur + need > e.share_va) {
+        auto used = [&](uint32_t va, uint32_t len) {
+            if (len != 0u && cur < va + len && cur + need > va) {
                 overlap = true;
-                if (e_end > next) next = e_end;
+                if (va + len > next) next = va + len;
             }
+        };
+        for (const auto& e : entries_) {
+            if (e.kind == static_cast<uint8_t>(flash_kind::shlib)) used(e.share_va, e.share_bytes);
         }
+        for (uint32_t i = 0; i < reserved_count_; ++i) used(reserved_[i].va, reserved_[i].va_bytes);
         if (!overlap) {
             out_va = cur;
             return true;

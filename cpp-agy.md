@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 495 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 43 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 45 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 43 passed, 0 failed; after a restart 44 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 42 passed, 0 failed; after a restart 43 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 651 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 47 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 49 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 47 passed, 0 failed; after a restart 48 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 46 passed, 0 failed; after a restart 47 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -388,11 +388,32 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | RISC-V: apps and libraries with exceptions, loaded at the same time | 32 |
 | Libraries loaded at the same time, for all apps together | 32 |
 | A library that needs a library that needs a library ... | 8 deep |
+| Libraries that all need each other | 8 |
 | Threads that use `thread_local` or throw exceptions, at the same time | 24 |
 
 **The same app may run more than once at the same time.** Each running copy has its own variables in the SRAM, and its code in the Flash holds their addresses, so the Flash keeps one linked copy for each. Up to two of them stay there when they do not run, and the next start links nothing.
 
-## 5.9 In Short
+## 5.9 Libraries That Need Each Other
+
+Library A may use B while B uses A, also in a ring of more (A needs B, B needs C, C needs A). They share everything, in all directions: functions, variables, classes, `dynamic_cast`, and exceptions. You do nothing special: put them all on the card.
+
+**How the loader does it.** Code in the Flash holds final addresses, so a library can only be linked when the addresses of the others are known. In a ring, no library can be the first. So the loader works in two steps:
+
+1. It gives each library of the ring its place in the Flash and its place for the variables, and writes the list of its names and addresses.
+2. Now all addresses are known, and it links each one against those of the others.
+
+Then it writes the directory once for all of them. If the power goes before that, the old copies are still there, and the next start links again.
+
+**What to know:**
+
+- **They belong together.** If one file changes, all of them are linked again. While an app uses one of them, all stay as they are.
+- **The constructors of global objects run one library after the other, and in a ring no order is right for all.** A variable with a fixed first value (`int n = 10;`) is always ready. A global object with a constructor may not be ready when the constructor of another library of the ring uses it. Use it later, from a function.
+- **A non-inline function or variable may be defined in one of them only.** If two define the same name, the loader refuses them (`duplicate_symbol`). `inline` variables and templates may be in all; there is one copy.
+- A ring has up to 8 libraries.
+
+The test is `app_pair`, with `libpair_a`, `libpair_b` and `libpair_c` in `agy-shlib/tests/modules/`.
+
+## 5.10 In Short
 
 **These limits are gone** (all tested on the PiZero and the Pico 2, Arm and RISC-V, 1 January 2027):
 
@@ -407,12 +428,12 @@ The loader has tables of fixed size. A name has 24 places: 23 characters and an 
 | `std::atomic` was not safe between the cores | It is in the SRAM (5.6) |
 | The same app could not run twice at the same time | It can (5.8) |
 | A large C++ app did not load on a board without PSRAM | It does |
+| Two libraries that need each other shared functions only | They share variables, classes and exceptions too (5.9) |
 
 **These can still change:**
 
 | Limit | Reason | What it would take |
 |---|---|---|
-| Two libraries that need each other: functions only, no variables or type information | They are linked one after the other, not together | Work in the loader. Until then, put the shared variable or class in a third library |
 | Names, number of apps, libraries, functions and threads (5.8) | Fixed tables | Larger tables; they cost SRAM |
 | App variables and type information for libraries: 32, and 512 KB together; the app needs `-fdata-sections` and `agy_app_rel.ld` | Each one has its own pages of virtual memory | The numbers are constants |
 | Only the functions that somebody gives; in a library, a missing one shows only when it is called | Modules stay small | Add the name to `symbols.txt` |
@@ -470,7 +491,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **43 and 45 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **47 and 49 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -499,7 +520,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`, the Lib→App variable/RTTI checks, and the six checks of the C++ library: **Arm 43 passed on a first start, 44 after a restart; RISC-V 42, then 43**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
+With `app_work`, the Lib→App variable/RTTI checks, and the six checks of the C++ library: **Arm 47 passed on a first start, 48 after a restart; RISC-V 46, then 47**, 0 failed. Each new check adds one. A board that already holds the same linked modules gives the higher number at once.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -546,6 +567,7 @@ Each one is linked once into the Flash, for all apps.
 | `libvar` | test | Functions that read and change a variable | The variable `app_var` | The four `app_var...` apps |
 | `librtti` | test | A class made from a class of the app | The base class `AppBase` and its type information | `app_rtti` |
 | `libwork` | test | The base class `Job`, an exception, a counter | One function (`app_limit`) | `app_work` |
+| `libpair_a`, `libpair_b`, `libpair_c` | test | Three libraries that need each other: variables, a class in each one made from that of the one before, an `inline` variable and a template in several of them | The variable `app_seed` | `app_pair`, `app_pair2` |
 | `libwords` | test | A map of words, two atomic counters | Nothing; it uses `libcxx` | `app_cxx1`, `app_cxx2`, `app_stdcpp` |
 
 ## 12.2 The Apps
@@ -567,6 +589,8 @@ Each app returns 0 if all is well.
 | `app_static` | none | Static objects made inside one another, and wanted by three threads at once | no | no | yes |
 | `app_vram` | none | 1 MB of virtual memory, more than the SRAM: written and read back | no | no | yes |
 | `app_work` | `libwork` | The example of this guide: virtual call, exception, own counter, two threads, 1 MB | by hand | yes | yes |
+| `app_pair` | `libpair_a`, `libpair_b`, `libpair_c` | Libraries that need each other: each writes the variables of another; `dynamic_cast`, `throw` and `catch` across them; one copy of an `inline` variable | yes | yes | yes |
+| `app_pair2` | the same three | The same checks with other numbers, and a larger variable of the app, so the three are linked again together | yes | yes | yes |
 | `app_cxx1` | `libwords`, `libcxx` | 60 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `std::shared_ptr` between threads, `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, semaphores, `std::latch`, `std::barrier`, `std::jthread`, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
 | `app_cxx2` | `libwords`, `libcxx` | The same checks with other data: it would see the data of `app_cxx1` if the two were mixed | yes | yes | yes |
 | `app_stdcpp` | `libwords`, `libcxx` | The 72 checks of the stdc++ package, unchanged, and 22 more: `std::async`, exceptions between threads, waits with a time limit, `thread_local` in apps and libraries, and the end of a thread | yes | yes | yes |
@@ -579,6 +603,8 @@ On the PC, the real Arm and RISC-V files are linked and checked, but their code 
 |---|---|
 | `app_alpha` + `app_beta`, `app_mt_cpp` + `app_mt_cpp2`, `app_cxx1` + `app_cxx2`, `app_stdcpp` + `app_cxx1` | Two apps use one copy of a library at the same time, and each gets its own functions and data |
 | `app_var` + `app_var2`, `app_var` + `app_var_big` | The same for variables, also when they have different sizes |
+| `app_pair` + `app_pair2` | The same for three libraries that need each other |
+| The ring of `libpair_a`, `b`, `c` (PC) | Every address that one has of another is right: on the first start, after a changed file, after one is gone from the Flash, with little memory, and after a power loss at any moment of the link |
 | `app_var`, `app_alpha`, `app_cxx1`, each twice | The same app runs twice at once |
 | `app_alpha` alone, twice, alone | Nothing is linked again |
 | A changed `libbroker` on the card (board and PC) | It is linked again, and `libcompute` too, because it uses it |

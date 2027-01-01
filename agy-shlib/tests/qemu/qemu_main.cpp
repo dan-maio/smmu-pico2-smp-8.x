@@ -1271,6 +1271,13 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "run app_rtti") == 0,
            "LIVE Cortex-M33: app_rtti (AppBase RTTI: dynamic_cast + throw/catch both directions!)");
 
+    // Three libraries that need each other: variables, classes, exceptions in all directions.
+    const auto pr0 = s_loader.stats();
+    QCHECK(agy::shell_exec_line(sh, "run app_pair") == 0, "app_pair: three libraries that need each other");
+    QCHECK(agy::shell_exec_line(sh, "run app_pair2") == 0, "app_pair2: the same three, with a larger variable of the app");
+    QCHECK(agy::shell_exec_line(sh, "demo app_pair app_pair2") == 0, "app_pair and app_pair2 together");
+    QCHECK(s_loader.stats().shlib_links == pr0.shlib_links + 6u, "the three libraries: linked once, and once more for the larger variable");
+
     // The standard C++ library (libcxx), one copy for two apps and for libwords.
     const auto cxx0 = s_loader.stats();
     const auto mem0 = agy::global_mem().stats();

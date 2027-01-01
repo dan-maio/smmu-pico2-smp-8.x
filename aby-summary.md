@@ -24,7 +24,7 @@ The earlier full Unix-like prototype (`RP2350-UnixMixt`) proved that a Software 
 
 | Problem in the Full Unix-Like OS | Plain-English Impact | How `Agy-ShLib` Fixes It |
 |---|---|---|
-| **1. Too big (~13,500 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **202–245 KB firmware image** (about 5,700 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
+| **1. Too big (~13,500 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **207–249 KB firmware image** (about 5,700 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
 | **2. Shared libraries were copied over and over** | On no-PSRAM boards, ordinary `.lib` files were linked separately inside *every* app that used them — wasting Flash and relinking time. | **Single-copy by default (`FK_SHLIB`):** every `.lib` links **once** in **one** Flash location and is reused by every app. |
 | **3. Libraries couldn't freely call back into apps** | A single-copy shared library (`FK_LIBSHARE`) could not import symbols from a main app (e.g., subclassing an app's C++ virtual base class or calling an app-implemented method). | **Adaptive SRAM Veneers** let one Flash copy of a library call into *any* active app — even multiple apps concurrently — with zero Flash rewrites! |
 | **4. Slow linear symbol search & missing C++ ODR rules** | `scl::reloc` scanned `.symtab` linearly on every external reference and treated weak (`STB_WEAK`) and strong (`STB_GLOBAL`) C++ symbols identically. | **Unified FNV-1a Symbol Index** resolves symbols in **~1.01–1.09 probes ($O(1)$)** and enforces `STB_GLOBAL > STB_WEAK` canonical C++ vtable/RTTI rules. |
@@ -256,10 +256,10 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | First start | After a restart | Main stack never used |
 |---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 43 passed, 0 failed | 44 passed, 0 failed | 7,732 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 42 passed, 0 failed | 43 passed, 0 failed | 5,296 B |
-| Pico 2 (no PSRAM) | ARM | 43 passed, 0 failed | 44 passed, 0 failed | 7,484 B |
-| Pico 2 (no PSRAM) | RISC-V | 42 passed, 0 failed | 43 passed, 0 failed | 5,264 B |
+| RP2350-PiZero (8 MB PSRAM) | ARM | 47 passed, 0 failed | 48 passed, 0 failed | 8,028 B |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | 46 passed, 0 failed | 47 passed, 0 failed | 5,408 B |
+| Pico 2 (no PSRAM) | ARM | 47 passed, 0 failed | 48 passed, 0 failed | 7,812 B |
+| Pico 2 (no PSRAM) | RISC-V | 46 passed, 0 failed | 47 passed, 0 failed | 5,232 B |
 | WeAct RP2350B (no PSRAM, prior suite) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
 | WeAct RP2350B (no PSRAM, prior suite) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
@@ -277,7 +277,7 @@ On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory
 - **A `std::shared_ptr` may be shared by threads on both cores,** if all modules that use it are built with `-isystem agy-shlib/libcxx/include`, as the projects do. The object itself still needs a lock if two threads change it.
 - **Stacks are small:** 8 KB for an app, 6 KB for a thread unless it asks for more. Big data goes in virtual memory (`agy_vmalloc`).
 - **The same app may run more than once at the same time.** Each has its own variables, and its own linked copy in the Flash.
-- **Two libraries that need each other** are not linked as one unit: one of them reaches the other through an SRAM veneer, so this works for functions, not for variables or type information.
+- **Libraries that need each other** (up to 8 in a ring) share functions, variables, classes and exceptions. The loader first gives each one its place, then links all of them against those addresses, and writes the directory once. If one file changes, all of them are linked again. The order of their global constructors is not right for all: details in `cpp-agy.md`, section 5.9.
 - **A changed file is noticed at the next start of an app.** A library that is in use stays as it is until the last app that uses it ends. A changed library also relinks the libraries that use it, and a changed firmware relinks everything.
 
 Why these limits exist, and how to write a test that respects them: `cpp-agy.md`. All the tests, and what each one brings: section 12 there.

@@ -139,8 +139,8 @@ ISA flags:
   ≤63 chars; no duplicate/`README.TXT`.
 - **SRAM layout:** 520 KB; linker RAM ends `0x2007C000` ARM / `0x2007A000`
   RV. `rv_sup.bin` 6,140 B at `0x2007C000` (8 KB slot; entry `0x2007C200`),
-  `rv_sup_xip.bin` 38,320 B at `0x102F0000`; `arm_sup.bin` ~20 KB (20,212 B
-  pico2 / 20,216 B WeAct) at `0x2007A000` (20 KB slot); mailbox
+  `rv_sup_xip.bin` 38,320 B at `0x102F0000`; `arm_sup.bin` ~20 KB (20,224 B
+  pico2 / 20,228 B WeAct) at `0x2007A000` (20 KB slot); mailbox
   `0x2007F000`; guest stack top `0x20080000`. ARM spare 16,376 B (`pico2`,
   `__StackTop 0x20078008`) / 16,216 B (WeAct, `0x200780a8`); RV µOS++ heap
   49,584 B (pico2, `0x2006de50`–`0x2007A000`) / 49,456 B (WeAct,

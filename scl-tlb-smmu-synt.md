@@ -215,7 +215,7 @@ guest-supervisor/mailbox area at top of the lower 512 KB.
 | µOS++ heap | 32 KB `0x2006e008`–`0x20076008` | 49,584 B `0x2006de50`–`0x2007a000` | 32 KB `0x2006e0a8`–`0x200760a8` | 49,456 B `0x2006ded0`–`0x2007a000` |
 | boot stack / IRQ stack | 8 KB boot (`0x20076008`–`0x20078008`) | 8 KB IRQ + 8 KB boot (`0x20069e50`–`0x2006de50`) | 8 KB boot (`0x200760a8`–`0x200780a8`) | 8 KB IRQ + 8 KB boot (`0x20069ed0`–`0x2006ded0`) |
 | spare to top reserve | 16,376 B to `0x2007c000` | none separately; heap is the remainder | 16,216 B to `0x2007c000` | none separately; heap is the remainder |
-| top reserve | 16 KB `0x2007c000`–`0x20080000`: `rv_sup` 8 KB slot (`0x2007c000`, 6,140 B), 4 KB gap, mailbox 1 KB `0x2007f000`, guest stack 3 KB | 24 KB `0x2007a000`–`0x20080000`: `arm_sup` 20 KB slot (20,212 B), mailbox 1 KB, guest stack 3 KB | same 16 KB | 24 KB: `arm_sup` 20 KB slot (20,216 B), mailbox, guest stack |
+| top reserve | 16 KB `0x2007c000`–`0x20080000`: `rv_sup` 8 KB slot (`0x2007c000`, 6,140 B), 4 KB gap, mailbox 1 KB `0x2007f000`, guest stack 3 KB | 24 KB `0x2007a000`–`0x20080000`: `arm_sup` 20 KB slot (20,224 B), mailbox 1 KB, guest stack 3 KB | same 16 KB | 24 KB: `arm_sup` 20 KB slot (20,228 B), mailbox, guest stack |
 | top 8 KB | `0x20080000`–`0x20081fff` unused | same | same | same |
 
 Other `.bss` around the large objects includes the shared exidx register
@@ -888,7 +888,7 @@ differences are a small set of names and a few startup/launch details:
 | Kernel cores | 2 × Cortex-M33 | 2 × Hazard3 RV32 |
 | `ARCHSEL` normal | `0x0` (Arm + Arm) | `0x3` (RV + RV) |
 | `ARCHSEL` with guest | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
-| Guest supervisor | `rv_sup.bin` **6,140 B** at `0x2007C000` (8 KB slot); its C++ runtime `rv_sup_xip.bin` **38,320 B** at `0x102F0000` (64 KB slot) | `arm_sup.bin` **20,212 B** (`pico2`) / **20,216 B** (WeAct) at `0x2007A000` (20 KB slot); includes C++ runtime |
+| Guest supervisor | `rv_sup.bin` **6,140 B** at `0x2007C000` (8 KB slot); its C++ runtime `rv_sup_xip.bin` **38,320 B** at `0x102F0000` (64 KB slot) | `arm_sup.bin` **20,224 B** (`pico2`) / **20,228 B** (WeAct) at `0x2007A000` (20 KB slot); includes C++ runtime |
 | Kernel code placement | `.text`/rodata **Flash XIP**; `.data`, hot `libtlb_smmu` code, SRAM flash writer, `.psram_ram` if any copied to SRAM | same pattern (Flash XIP; hot MMU code/data and `.data.amo` in SRAM) |
 | Native apps | `*-arm.elf` | `*-riscv.elf` |
 | Guest apps | `*-riscv.elf` | `*-arm.elf` |

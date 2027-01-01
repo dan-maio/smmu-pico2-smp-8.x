@@ -111,7 +111,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps | ARM `.elf` (`*-arm.elf`, `e_machine` 40) | RISC-V `.elf` (`*-riscv.elf`, `e_machine` 243) |
 | Guest apps | RISC-V `.elf` (`*-riscv.elf`) | ARM `.elf` (`*-arm.elf`) |
-| Guest supervisor | `rv_sup.bin` (6,140 B in the current build) at `0x2007C000`, and `rv_sup_xip.bin` (38,320 B) in flash at `0x102F0000` (the C/C++ runtime of RISC-V guests) | `arm_sup.bin` (~20 KB: 20,212 B `pico2`, 20,216 B WeAct in the current build, with the C++ runtime of ARM guests) at `0x2007A000` (20 KB slot) |
+| Guest supervisor | `rv_sup.bin` (6,140 B in the current build) at `0x2007C000`, and `rv_sup_xip.bin` (38,320 B) in flash at `0x102F0000` (the C/C++ runtime of RISC-V guests) | `arm_sup.bin` (~20 KB: 20,224 B `pico2`, 20,228 B WeAct in the current build, with the C++ runtime of ARM guests) at `0x2007A000` (20 KB slot) |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
 | Banner line | `RP2350-UnixLite Pico 2 -- ARM ROOT (2x ARM Cortex-M33, 250 MHz, no PSRAM)` | `RP2350-UnixLite Pico 2 -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz, no PSRAM)` |
@@ -779,6 +779,11 @@ libraries). Its supervisor does it, with what fits in its small SRAM:
   `flash_map`) it checks, and ends it with -99; those Core 0 uses (files, pipes, `shm_*`,
   `flash_map` names, `vread`/`vwrite` buffers) Core 0 checks, and ends it with -9. The
   runtime's own messages (`rt_fatal`) are copied to the task's stack first.
+- `arm_sup` drops the privilege with `msr control`, then an `isb` and the branch into the
+  app. It may not run its own code any more, so the branch faults and the fault handler
+  makes it. An interrupt right after the `msr` returns to the `isb` without privilege: then
+  that one faults. Until 1 January 2027 the handler knew only the branch, and the guest
+  ended with -99 (seen once, `guard atomic`, `pc` at the `isb`); it takes both now.
 - Its heap grows in user mode as with privilege; the self-test runs a guest with libraries
   in it and makes its heap grow until `new` fails.
 

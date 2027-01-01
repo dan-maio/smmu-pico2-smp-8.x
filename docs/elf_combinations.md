@@ -309,8 +309,8 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   unwind table go through new fields of the mailbox task slot
   (`rv_task_slot_t`, now 116 bytes with the libraries' fields, checked at compile time in both
   `rv_bridge.h` and `guest_bridge.h`).
-- **Memory cost:** `arm_sup.bin` is about 20 KB (20,212 B on `pico2`,
-  20,216 B on WeAct in the current build) in its 20 KB slot at
+- **Memory cost:** `arm_sup.bin` is about 20 KB (20,224 B on `pico2`,
+  20,228 B on WeAct in the current build) in its 20 KB slot at
   `0x2007A000`, built with `--gc-sections`.
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
   - Its µOS++ heap is 49,584 B (~48 KB) in the current `pico2` build
@@ -757,8 +757,8 @@ ARM/RV frames when idle).
 2. **Constructors in RISC-V guests on the ARM root (answered).** `rv_sup`
    runs them now (`rv_task_run`: the libraries' constructors, the app's,
    `app_entry`, then the destructors), since the libraries.
-3. **Step 2 memory (answered).** `arm_sup.bin` is about 20 KB (20,212 B
-   on `pico2`, 20,216 B on WeAct) in its 20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to 488 KB;
+3. **Step 2 memory (answered).** `arm_sup.bin` is about 20 KB (20,224 B
+   on `pico2`, 20,228 B on WeAct) in its 20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to 488 KB;
    with the current lean Pico 2 build its µOS++ heap is 49,584 B (~48 KB,
    from `0x2006de50` to `0x2007A000`; link refuses below 48 KB;
    `weact-rp2350` builds 49,456 B).

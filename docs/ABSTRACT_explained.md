@@ -1774,7 +1774,7 @@ with `PICO2_NO_PSRAM=1`.
 
 *Explanation: This is the ordinary filesystem partition where applications and user files live, separate from raw swap storage.*
 
-- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 6,140 B / 6.0 KB, `rv_sup_xip.bin` 38,320 B, or `arm_sup.bin`, ~20 KB (20,212 B `pico2` / 20,216 B WeAct) with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
+- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 6,140 B / 6.0 KB, `rv_sup_xip.bin` 38,320 B, or `arm_sup.bin`, ~20 KB (20,224 B `pico2` / 20,228 B WeAct) with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
 
 *Codebase involved:*
 

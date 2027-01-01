@@ -199,7 +199,7 @@ Both roots compile the same `main.cpp`; `__riscv` selects the RISC-V root.
   native threads), the supervisor is copied into SRAM
   (`rv_sup.bin` 6,140 B at `0x2007C000` on ARM root, with its C++/DWARF runtime
   `rv_sup_xip` 38,320 B at `0x102F0000` in flash; or `arm_sup.bin` ~20 KB
-  (20,212 B `pico2`, 20,216 B WeAct) at `0x2007A000` on RISC-V root),
+  (20,224 B `pico2`, 20,228 B WeAct) at `0x2007A000` on RISC-V root),
   `ARCHSEL` is set (`0x2` ARM→RV32; `0x1` RV32→ARM), Core 1 is reset/launched
   via bootrom FIFO.
 * **Guest execution:** the supervisor has a cooperative round-robin scheduler
@@ -268,7 +268,7 @@ always stays on the root ISA and owns the OS.
 | Native ISA (Core 0 + both) | 2× Cortex-M33 | 2× Hazard3 RV32 |
 | Guest ISA on Core 1 | Hazard3 RV32 | Cortex-M33 (ARMv8-M, FPU) |
 | `ARCHSEL` native / guest | `0x0` / `0x2` (Core 0 stays ARM) | `0x3` / `0x1` (Core 0 stays RISC-V) |
-| Guest supervisor | `rv_sup.bin` 6,140 B in SRAM at `0x2007C000` (entry `0x2007C200`, trap vector at base) + `rv_sup_xip` 38,320 B in flash at `0x102F0000` (libsupc++/DWARF unwinder, XIP) | `arm_sup.bin` ~20 KB (20,212 B `pico2`, 20,216 B WeAct) in SRAM at `0x2007A000` (20 KB slot; includes libsupc++, ARM unwinder, C++ runtime) |
+| Guest supervisor | `rv_sup.bin` 6,140 B in SRAM at `0x2007C000` (entry `0x2007C200`, trap vector at base) + `rv_sup_xip` 38,320 B in flash at `0x102F0000` (libsupc++/DWARF unwinder, XIP) | `arm_sup.bin` ~20 KB (20,224 B `pico2`, 20,228 B WeAct) in SRAM at `0x2007A000` (20 KB slot; includes libsupc++, ARM unwinder, C++ runtime) |
 | Supervisor stack / mailbox | stack top `0x20080000` (3 KB) / 1 KB mailbox `0x2007F000` (`"RV32"` alive magic) | stack top `0x20080000` (3 KB) / 1 KB mailbox `0x2007F000` (`"ARM3"` alive magic) |
 | Guest binary names | `*-riscv.elf` (`e_machine` 243) | `*-arm.elf` (`e_machine` 40) |
 | Guest code location | streamed flash extent (`FK_APP`, code XIP; globals in 24 KB SRAM cache) | same |

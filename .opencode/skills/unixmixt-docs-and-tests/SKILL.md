@@ -89,7 +89,7 @@ commit the PDFs whose Markdown changed and restore the others
    - Both: 520 KB SRAM, no PSRAM, microSD SPI0 GPIO16–19 @12 MHz, UART0
      GPIO0/1, LED GPIO25, `PICO2_NO_PSRAM=1`; `rv_sup.bin` 6,140 B at
      `0x2007C000`, `rv_sup_xip.bin` 38,320 B at `0x102F0000` (ARM roots),
-     `arm_sup.bin` ~20 KB (20,212 B `pico2` / 20,216 B WeAct) at
+     `arm_sup.bin` ~20 KB (20,224 B `pico2` / 20,228 B WeAct) at
      `0x2007A000` (20 KB slot), mailbox `0x2007F000`, stack top `0x20080000`.
    - Seed set (`APPS=all`, default): 64 files = 14 built-in apps (7 × 2
      ISAs) + 6 mat/smp_mat solvers + 2 `shm_cpp` apps + 16 shared-library

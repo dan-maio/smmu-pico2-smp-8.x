@@ -97,7 +97,7 @@ Read the docs relevant to the change, remembering which are historical:
   linker RAM ends `0x2007C000` ARM / `0x2007A000` RV.
 - **Guest supervisors/mailbox:** `rv_sup.bin` 6,140 B at `0x2007C000` +
   `rv_sup_xip.bin` 38,320 B at `0x102F0000` (ARM roots); `arm_sup.bin`
-  ~20 KB (20,212 B pico2 / 20,216 B WeAct) at `0x2007A000` (20 KB slot);
+  ~20 KB (20,224 B pico2 / 20,228 B WeAct) at `0x2007A000` (20 KB slot);
   mailbox `0x2007F000` (1 KB; task slot 116 B, max 8 tasks); stack top
   `0x20080000`.
 - **Streamed flash cache (both):** SCL patch 0007 streams app + ordinary

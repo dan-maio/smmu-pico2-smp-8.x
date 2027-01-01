@@ -258,14 +258,14 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 |---|---|---|---|---:|
 | RP2350-PiZero (8 MB PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,956 B |
 | RP2350-PiZero (8 MB PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,472 B |
-| Pico 2 (no PSRAM) | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
-| Pico 2 (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,456 B |
+| Pico 2 (no PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
+| Pico 2 (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,440 B |
 | WeAct RP2350B (no PSRAM) | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
 | WeAct RP2350B (no PSRAM) | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
 The main stack is 12,288 bytes.
 
-On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory). The Pico 2 ran before `std::atomic` was added, with one check less on ARM; it uses the same firmware code as the WeAct.
+On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory).
 
 ## 7.2 Limits
 

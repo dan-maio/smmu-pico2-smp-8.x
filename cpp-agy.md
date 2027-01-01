@@ -20,9 +20,8 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | PC (`g++`) | returns 0 |
 | QEMU, Arm, without PSRAM | 30 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 32 passed, 0 failed |
-| RP2350-PiZero and WeAct, Arm | whole board test: 28 passed, 0 failed; after a restart 29 passed, 0 failed |
-| RP2350-PiZero and WeAct, RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
-| Pico 2, Arm and RISC-V | 27, then 28 passed, 0 failed, before `std::atomic` was added |
+| RP2350-PiZero, Pico 2 and WeAct, Arm | whole board test: 28 passed, 0 failed; after a restart 29 passed, 0 failed |
+| RP2350-PiZero, Pico 2 and WeAct, RISC-V | whole board test: 27 passed, 0 failed; after a restart 28 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 

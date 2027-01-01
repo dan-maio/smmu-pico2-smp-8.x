@@ -155,12 +155,12 @@ It writes the example modules and 11 test modules to the main folder of the card
 
 | Board | ISA | First start | After a restart | Main stack never used (of 12,288 B) |
 |---|---|---|---|---:|
-| Pico 2 | ARM | 27 passed, 0 failed | 28 passed, 0 failed | 7,892 B |
-| Pico 2 | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,456 B |
+| Pico 2 | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
+| Pico 2 | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,440 B |
 | WeAct RP2350B | ARM | 28 passed, 0 failed | 29 passed, 0 failed | 7,796 B |
 | WeAct RP2350B | RISC-V | 27 passed, 0 failed | 28 passed, 0 failed | 5,376 B |
 
-On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory). The Pico 2 ran before `std::atomic` was added, with one check less on ARM; it uses the same firmware code as the WeAct.
+On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory).
 
 The RISC-V image of this test is larger than 512 KB, so in this build only, the Flash store starts at `0x100C0000` instead of `0x10080000`.
 

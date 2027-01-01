@@ -91,10 +91,8 @@ Run the first line, then the second, for each ISA. About half a minute each.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 27 / 0, then 28 / 0 | 27 / 0, then 28 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 28 / 0, then 29 / 0 | 27 / 0, then 28 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 28 / 0, then 29 / 0 | 27 / 0, then 28 / 0 |
-
-(Pico 2: before `std::atomic`; now expect 28 and 29 on Arm.)
 
 (Passed / failed on 1 January 2027: first start, then after a restart. A board that
 already holds the same modules in its flash gives the restart number on the first start too.)

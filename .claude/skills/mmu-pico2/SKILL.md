@@ -69,9 +69,9 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
   the six images of both projects were byte for byte the same without patches as
   with them, and the board runs passed: Pico 2 Arm 219 / 0, RISC-V 219 / 0; the
   WeAct was not run.
-- **The branch `agy-tlb-smmu-shared-8.x`** was made before that change, so its
-  build still applies six patches until `smp-8.1` is merged into it; then delete
-  `build/xpacks` once. Do not switch, edit or merge it without asking.
+- **The branch `agy-tlb-smmu-shared-8.x`** has the smaller runtime `agy-shlib/` next
+  to this OS. It holds the change that ends the patches, so its builds apply none;
+  delete an older `build/xpacks` once. Work on agy is done directly on that branch.
 - **A patch that µOS++ takes in** moves to `patches/<package>/merged/`, in the
   same commit as the pin that holds it: applied twice, or not at all, the build
   is wrong. Do not delete it. To check: the pinned commit's `include/`, `src/` and

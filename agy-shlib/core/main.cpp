@@ -525,6 +525,9 @@ int os_main(int, char**) {
         nullptr, nullptr, agy::register_eh_frame, agy::unregister_eh_frame,
 #endif
         nullptr};
+    lcfg.not_named            = [](const char* lib) noexcept {
+        std::printf("[agy] '%s' was not named, found on the card\n", lib);
+    };
     s_loader.init(lcfg);
 
     print_status();

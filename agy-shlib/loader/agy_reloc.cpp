@@ -1794,6 +1794,7 @@ struct loader_engine::card_lib {
     uint8_t* filter; ///< Of the names it defines (a Bloom filter, 1 byte for each); nullptr: not read yet, or no memory
     uint32_t mask;   ///< Bits of the filter - 1
     bool     read;
+    bool     told; ///< tell_not_named() has told
 
     /// Three bits for each name, from two hashes.
     template <typename F>
@@ -1852,6 +1853,13 @@ status loader_engine::list_card() noexcept {
     card_count_  = lc.n;
     card_listed_ = true;
     return status::ok;
+}
+
+/// The user named libraries, but not this one: to name it makes the start faster.
+void loader_engine::tell_not_named(uint32_t c) noexcept {
+    if (card_named_ == 0u || c < card_named_ || card_[c].told || !cfg_.not_named) return;
+    card_[c].told = true;
+    cfg_.not_named(card_[c].name);
 }
 
 /// The libraries that the arguments of an app name, as `libwork` or `libwork-arm.lib`, go to
@@ -2204,6 +2212,7 @@ status loader_engine::find_deps(shlib_handle& self, loader::byte_source& src, ui
             if (name_eq_ci(card_[c].name, self.name())) continue;
             if (const auto st = lib_defines(card_[c].name, nm, has); st != status::ok) return st;
             if (!has) continue;
+            tell_not_named(c);
             shlib_handle* dep = nullptr;
             if (const auto st = ensure_member(card_[c].name, dep, depth + 1u, false); st != status::ok) return st;
             if (const auto st = add_dep(*dep); st != status::ok) return st;
@@ -2427,6 +2436,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
             bool has = false;
             if (const auto st = lib_defines(card_[c].name, nm, has); st != status::ok) { close_app(); return st; }
             if (has) {
+                tell_not_named(c);
                 shlib_handle* sh = nullptr;
                 auto st = ensure_shlib_impl(card_[c].name, sh);
                 if (st != status::ok) { close_app(); return st; }

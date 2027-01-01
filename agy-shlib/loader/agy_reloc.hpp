@@ -253,6 +253,8 @@ struct loader_config {
     file_catalog     catalog{};
     runtime_resolver runtime{};
     tlb_loader_hooks tlb{};
+    /// The arguments of the app name libraries, and this one is needed too. Once for each load.
+    void           (*not_named)(const char* lib_name) noexcept{nullptr};
 };
 
 /**
@@ -399,6 +401,7 @@ private:
     status   find_current(const char* lib_name, bool& current) noexcept;
     /// Finds and brings up to date what the file `src` of `self` needs.
     status   find_deps(shlib_handle& self, loader::byte_source& src, uint32_t depth) noexcept;
+    void     tell_not_named(uint32_t c) noexcept;
     void     listed_first(int argc, const char* const* argv) noexcept;
     status   link_waiting(uint32_t before) noexcept;
     status   link_group(shlib_handle* const* members, uint32_t n) noexcept;

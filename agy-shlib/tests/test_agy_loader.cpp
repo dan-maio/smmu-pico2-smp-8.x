@@ -1035,6 +1035,8 @@ bool rt_find(void* ctx, std::string_view nm, uint32_t& out) noexcept {
     return true;
 }
 
+std::vector<std::string> not_named; // What the loader told about
+
 struct rig {
     sim_nor_flash    nor{1024u * 1024u};
     agy::flash_store store;
@@ -1059,6 +1061,7 @@ struct rig {
         c.flash                = &store;
         c.catalog              = sd.ops();
         c.runtime              = runtime_resolver{rt_find, &machine};
+        c.not_named            = [](const char* lib) noexcept { not_named.push_back(lib); };
         c.tlb                  = tlb.hooks();
         eng.init(c);
     }
@@ -1494,6 +1497,7 @@ struct large_rig : rig {
         c.flash                = &store;
         c.catalog              = sd.ops();
         c.runtime              = runtime_resolver{rt_find, &machine};
+        c.not_named            = [](const char* lib) noexcept { not_named.push_back(lib); };
         c.tlb                  = tlb.hooks();
         return c;
     }
@@ -1563,11 +1567,13 @@ void combinations(const std::string& dir, uint16_t mach, const std::string& isa)
         auto g = std::make_unique<pair_rig>(dir, isa);
         g->boot(1u, mach, 0u);
         app_instance* a  = nullptr;
+        not_named.clear();
         const auto    st = g->eng.load_app(g->app("").c_str(), a, 8192u, 8192u, argc, args);
         uint32_t      im = 0u;
         for (uint32_t i = 0u; a && i < a->nlibs; ++i) im += a->libs[i]->hdr->import_count;
         if (n == 1u) imports = im;
-        const bool ok = st == status::ok && a && a->nlibs == 3u && g->right() && im == imports && g->eng.stats().shlib_links == 3u;
+        const bool ok = st == status::ok && a && a->nlibs == 3u && g->right() && im == imports && g->eng.stats().shlib_links == 3u &&
+                        not_named.size() == (argc == 1 ? 0u : static_cast<size_t>(4 - argc)); // each one once
         right += ok;
         if (!ok) std::printf("  wrong: %s %s %s\n", argc > 1 ? args[1] : "-", argc > 2 ? args[2] : "-", argc > 3 ? args[3] : "-");
         if (a) g->eng.unload_app(a);
@@ -1595,7 +1601,10 @@ void named(const std::string& dir, uint16_t mach, const std::string& isa) {
         }
         g->start();
         app_instance* a = nullptr;
+        not_named.clear();
         const auto    st = g->eng.load_app(app.c_str(), a, 8192u, 8192u, argc[i], args[i]);
+        const bool    wrong = i == 4; // another library is named
+        CHECK(wrong ? not_named == std::vector<std::string>{"libwork-" + isa + ".lib"} : not_named.empty(), "a message only for a library that is not named");
         CHECK(st == status::ok && a && a->nlibs == 1u, (std::string("app_work: ") + status_name(st) + " " + g->eng.last_symbol()).c_str());
         if (!a) return;
         opens[i] = g->sd.opens;

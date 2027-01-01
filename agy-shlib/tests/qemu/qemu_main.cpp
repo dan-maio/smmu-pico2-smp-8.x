@@ -1245,6 +1245,9 @@ void* qemu_test_thread(void*) {
     lcfg.tlb                  = agy::reloc::tlb_loader_hooks{
         q_space_create, q_space_destroy, q_map_cow, q_write_asid,
         q_reg_exidx, q_unreg_exidx, nullptr, nullptr, nullptr};
+    lcfg.not_named = [](const char* lib) noexcept {
+        std::printf("[agy] '%s' was not named, found on the card\n", lib);
+    };
     QCHECK(s_loader.init(lcfg), "loader_engine init");
 
     agy::shell_env sh{};
@@ -1309,6 +1312,7 @@ void* qemu_test_thread(void*) {
 
     // Three libraries that need each other: variables, classes, exceptions in all directions.
     const auto pr0 = s_loader.stats();
+    QCHECK(agy::shell_exec_line(sh, "run app_pair libpair_c libpair_a") == 0, "app_pair, two of three libraries named");
     QCHECK(agy::shell_exec_line(sh, "run app_pair") == 0, "app_pair: three libraries that need each other");
     QCHECK(agy::shell_exec_line(sh, "run app_pair2") == 0, "app_pair2: the same three, with a larger variable of the app");
     QCHECK(agy::shell_exec_line(sh, "demo app_pair app_pair2") == 0, "app_pair and app_pair2 together");

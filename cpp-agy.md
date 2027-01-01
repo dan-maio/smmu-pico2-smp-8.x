@@ -17,9 +17,9 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 1452 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 52 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 54 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 1462 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 53 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 55 passed, 0 failed |
 | RP2350-PiZero and Pico 2, Arm | whole board test: 52 passed, 0 failed; after a restart 52 or 53 passed, 0 failed |
 | RP2350-PiZero and Pico 2, RISC-V | whole board test: 51 passed, 0 failed, also after a restart |
 
@@ -404,7 +404,7 @@ run app_pair libpair_a libpair_b libpair_c
 
 - Any number of libraries, in any order, with or without the ending `-arm.lib`. The shell takes a line of 200 characters.
 - They are searched for the app and for each other: the app uses a library, a library uses the app, and two libraries use each other.
-- If something is still missing, the other files are searched too. A forgotten name costs time only.
+- If something is still missing, the other files on the card are searched too. A forgotten name costs time only, and the shell tells you its name once: `[agy] 'libpair_c-arm.lib' was not named, found on the card`. Without any name, and for a library that the loader knows already from the Flash, there is no message.
 - **Name all of them, or none.** If the app and a library that you did not name have a function with the same name, the one of the app is taken, as a linker does. The linked library stays so in the Flash, also for other apps, until `flash-clear`.
 - `main` gets all the words in `argv`, as you wrote them. A word that is no library on the card changes nothing for the loader.
 
@@ -512,7 +512,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **52 and 54 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **53 and 55 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 

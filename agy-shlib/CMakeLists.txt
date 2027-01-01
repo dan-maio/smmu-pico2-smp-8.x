@@ -182,7 +182,7 @@ target_compile_options (${FW_NAME} PRIVATE
 target_link_options (${FW_NAME} PRIVATE
   -nostartfiles -Wl,--gc-sections
   "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/${FW_NAME}.map"
-  "-T${FW_LD}" --specs=nano.specs -Wl,--no-warn-rwx-segments
+  "-T${FW_LD}" --specs=nano.specs -u _printf_float -Wl,--no-warn-rwx-segments
   "LINKER:--defsym=__agy_store_base=${AGY_STORE_BASE}"
   "LINKER:--defsym=__agy_flash_len=${AGY_FLASH_BYTES}"
 )

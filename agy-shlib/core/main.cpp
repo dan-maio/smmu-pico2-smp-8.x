@@ -452,11 +452,25 @@ int os_main(int, char**) {
                 (kHostMachine == agy::reloc::kMachineArm) ? "ARM Cortex-M33" : "RISC-V Hazard3");
     std::printf("====================================================\n");
 
-    // 1. Initialize unified dynamic memory manager (Tier 0 SRAM + auto Tier 1 PSRAM).
+    // 1. Initialize libtlb_smmu FIRST (on RISC-V this brings up optional 8 MB QMI PSRAM!).
     const uintptr_t arena_lo = reinterpret_cast<uintptr_t>(__agy_arena_start);
     const uintptr_t arena_hi = reinterpret_cast<uintptr_t>(__agy_arena_end);
     const uint32_t  arena_sz = static_cast<uint32_t>((arena_hi - arena_lo) & ~4095u);
 
+    tlb_uos_cfg_t tcfg{};
+    tcfg.window_base   = 0x60000000u;
+    tcfg.window_size   = 0u; // Port default: 256 MB on PSRAM, 32 MB on SRAM-only
+    tcfg.frames        = reinterpret_cast<void*>(arena_lo);
+    tcfg.nframes       = arena_sz / TLB_PAGE_SIZE;
+    tcfg.swap_kind     = TLB_SWAP_TIERED;
+    tcfg.clean_sd_swap = true;
+
+    tlb_sd_info_t sd_info{};
+    const int trc = tlb_uos_smp_init(&tcfg, &sd_info);
+    std::printf("[agy] tlb_uos_smp_init rc=%d (frames=%lu, sd_ready=%u)\n",
+                trc, static_cast<unsigned long>(tcfg.nframes), static_cast<unsigned>(sd_info.ready));
+
+    // 2. Initialize unified dynamic memory manager (Tier 0 SRAM + detected Tier 1 PSRAM).
     void*    psram_base = nullptr;
     uint32_t psram_sz   = 0u;
     if (tlb_uos_psram_ok()) {
@@ -464,36 +478,14 @@ int os_main(int, char**) {
         psram_sz   = 8u * 1024u * 1024u;
     }
 
-    agy::mem_tlb_hooks mhooks{};
-    mhooks.lock   = []() { s_mem_mtx.lock(); };
-    mhooks.unlock = []() { s_mem_mtx.unlock(); };
-    agy::global_mem().init(reinterpret_cast<void*>(arena_lo), arena_sz, 64u,
-                           psram_base, psram_sz, mhooks);
-
-    // 2. Initialize libtlb_smmu with elastic SRAM frames + SD/Tiered swap!
-    tlb_uos_cfg_t tcfg{};
-    tcfg.window_base    = 0x60000000u;
-    tcfg.window_size    = agy::global_mem().has_ext_ram() ? (256u << 20) : (32u << 20);
-    tcfg.frames         = reinterpret_cast<void*>(arena_lo);
-    tcfg.nframes        = arena_sz / TLB_PAGE_SIZE;
-    tcfg.swap_kind      = agy::global_mem().has_ext_ram() ? TLB_SWAP_TIERED : TLB_SWAP_SDCARD;
-    tcfg.clean_sd_swap  = true;
-    if (agy::global_mem().has_ext_ram()) {
-        const auto& el  = agy::global_mem().ext_layout();
-        tcfg.l2_pool    = reinterpret_cast<tlb_l2_table_t*>(el.l2_pool_addr);
-        tcfg.nl2_tables = el.l2_table_count;
-    }
-
-    tlb_sd_info_t sd_info{};
-    const int trc = tlb_uos_smp_init(&tcfg, &sd_info);
-    std::printf("[agy] tlb_uos_smp_init rc=%d (frames=%lu, sd_ready=%u)\n",
-                trc, static_cast<unsigned long>(tcfg.nframes), static_cast<unsigned>(sd_info.ready));
-
-    // Wire elastic TLB frame lend/return hooks into mem_mgr now that TLB is up.
     tlb_frames_set_min(16u); // 64 KB guaranteed TLB floor
+    agy::mem_tlb_hooks mhooks{};
     mhooks.lend_frames   = tlb_frames_lend;
     mhooks.return_frames = tlb_frames_return;
-    agy::global_mem().set_tlb_hooks(mhooks);
+    mhooks.lock          = []() { s_mem_mtx.lock(); };
+    mhooks.unlock        = []() { s_mem_mtx.unlock(); };
+    agy::global_mem().init(reinterpret_cast<void*>(arena_lo), arena_sz, 64u,
+                           psram_base, psram_sz, mhooks);
 
     tlb_uos_smp_launch_core1();
 

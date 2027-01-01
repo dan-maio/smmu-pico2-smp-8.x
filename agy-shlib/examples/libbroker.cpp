@@ -27,6 +27,11 @@ static agy::rtos::Mutex& stat_mutex() {
     return *g_stat_mtx;
 }
 
+__attribute__((destructor)) static void broker_fini() {
+    delete g_stat_mtx;
+    g_stat_mtx = nullptr;
+}
+
 BrokerError::BrokerError(const char* msg, int32_t code) noexcept
     : msg_(msg ? msg : "BrokerError"), code_(code) {}
 BrokerError::~BrokerError() noexcept = default;

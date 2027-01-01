@@ -11,6 +11,9 @@
 #include "mem_mgr.hpp"
 #include "sd_fat_cache.hpp"
 #include "../loader/agy_reloc.hpp"
+#if defined(AGY_BOARD_TEST)
+#include "../tests/board/board_test.hpp"
+#endif
 
 #include <cmsis-plus/rtos/os.h>
 #include <tlb_smmu/flash_rp2350.h>
@@ -23,6 +26,9 @@
 
 #include <cstdio>
 #include <cstring>
+#if !defined(__riscv)
+#include <bsp/uart.hpp>
+#endif
 
 extern "C" {
 extern char __agy_arena_start[];
@@ -39,8 +45,6 @@ extern char __flash_image_end[];
 
 namespace {
 
-constexpr uint32_t kBuildId = 0x41475931u; // "AGY1"
-
 #if defined(__riscv)
 constexpr uint16_t kHostMachine = agy::reloc::kMachineRiscv;
 #else
@@ -52,6 +56,8 @@ os::rtos::mutex s_fs_mtx{"fs"};
 fat32_vol_t     s_fs{};
 agy::flash_store         s_flash;
 agy::reloc::loader_engine s_loader;
+// At a fixed place: the libraries in the flash hold these addresses.
+alignas(16) uint8_t s_veneers[agy::reloc::kMaxVeneerSlots * agy::reloc::kVeneerStride];
 
 // ---- RP2350 QSPI NOR Flash ops (parks Core 1 cleanly per sector write) -----
 struct rp2350_flash_ctx {
@@ -288,7 +294,8 @@ int launch_app_argv(const char* app_name, int argc, char** argv) noexcept {
     agy::reloc::app_instance* app = nullptr;
     const auto st = s_loader.load_app(app_name, app, 8192u, 8192u);
     if (st != agy::reloc::status::ok) {
-        std::printf("[agy] load '%s' failed: %s\n", app_name, agy::reloc::status_name(st));
+        std::printf("[agy] load '%s' failed: %s %s\n", app_name, agy::reloc::status_name(st),
+                    s_loader.last_symbol());
         return -1;
     }
     std::printf("[agy] running '%s' (%s, %lu shlib(s) attached)\n",
@@ -314,7 +321,7 @@ int launch_app_argv(const char* app_name, int argc, char** argv) noexcept {
     return rc;
 }
 
-int launch_app_by_name(const char* app_name) noexcept {
+[[maybe_unused]] int launch_app_by_name(const char* app_name) noexcept {
     return launch_app_argv(app_name, 0, nullptr);
 }
 
@@ -427,7 +434,19 @@ void print_status() noexcept {
 
 } // namespace
 
+#if !defined(__riscv)
+// The board's own _write (weak, syscalls.c) throws the text away: printf of the
+// firmware and of the apps goes to UART0 here. On RISC-V the port does it.
+extern "C" int _write(int fd, const char* buf, int len) {
+    if ((fd == 1 || fd == 2) && len > 0) uart::write(buf, static_cast<std::size_t>(len));
+    return len;
+}
+#endif
+
 int os_main(int, char**) {
+#if !defined(__riscv)
+    uart::init(); // on RISC-V the board's start-up code has done it
+#endif
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Minimal Runtime (RP2350 %s SMP)\n",
                 (kHostMachine == agy::reloc::kMachineArm) ? "ARM Cortex-M33" : "RISC-V Hazard3");
@@ -488,7 +507,8 @@ int os_main(int, char**) {
     // 4. Initialize C++ exception unwinder & persistent single-copy Flash XIP store.
     agy::init_cpp_runtime();
     agy::flash_ops fops{rp_xip_ptr, rp_xip_run_addr, rp_erase_sector, rp_program_page, rp_flush_xip, &s_fctx};
-    s_flash.init(fops, AGY_STORE_BYTES, kBuildId);
+    const auto veneer_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(s_veneers));
+    s_flash.init(fops, AGY_STORE_BYTES, agy::runtime_abi_id(veneer_base));
 
     // 5. Initialize agy::reloc single-copy bidirectional loader.
     agy::reloc::loader_config lcfg{};
@@ -497,6 +517,7 @@ int os_main(int, char**) {
     lcfg.share_va_end         = TLB_LIB_FIXED_END;
     lcfg.asid_veneer_va       = TLB_LIB_FIXED_BASE;
     lcfg.unresolved_trap_addr = agy::unresolved_trap_addr();
+    lcfg.veneer_sram_buf      = s_veneers;
     lcfg.flash                = &s_flash;
     lcfg.catalog              = agy::reloc::file_catalog{sd_list_suffix, sd_open_file, sd_close_file, nullptr};
     lcfg.runtime              = agy::reloc::runtime_resolver{agy::runtime_symbol_find, nullptr};
@@ -514,6 +535,7 @@ int os_main(int, char**) {
     print_status();
 
     // 6. Auto-run reciprocal C++ virtual + multithreaded template/exception demos if on microSD!
+#if !defined(AGY_BOARD_TEST)
     if (s_fs.mounted) {
         const char* suf = (kHostMachine == agy::reloc::kMachineArm) ? "arm" : "riscv";
         char a1[32], a2[32], a3[32], a4[32], a5[32];
@@ -532,6 +554,7 @@ int os_main(int, char**) {
         (void)launch_app_by_name(a5);
         print_status();
     }
+#endif
 
     // 7. Enter interactive UART0 CLI shell (ls, rm <name|*>, run, demo, ps, libs, mem, flash-clear)!
     agy::shell_env sh{};
@@ -547,6 +570,9 @@ int os_main(int, char**) {
         return launch_concurrent_demo(a1, a2);
     };
     sh.print_mem      = [](void*) noexcept { print_status(); };
+#if defined(AGY_BOARD_TEST)
+    agy::board_test(sh, &s_fs);
+#endif
     agy::shell_run_uart0(sh);
 
     for (;;) {

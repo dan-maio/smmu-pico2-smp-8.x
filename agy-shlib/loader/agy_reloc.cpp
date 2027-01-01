@@ -25,6 +25,7 @@ constexpr uint32_t kShfAlloc      = 2u;
 constexpr uint16_t kShnUndef      = 0u;
 constexpr uint16_t kShnAbs        = 0xFFF1u;
 constexpr uint8_t  kStbLocal      = 0u;
+constexpr uint8_t  kSttObject = 1u; // a variable, a vtable, type information
 constexpr uint8_t  kStbGlobal     = 1u;
 constexpr uint8_t  kStbWeak       = 2u;
 
@@ -91,6 +92,48 @@ struct elf_meta_box {
     explicit operator bool() const noexcept { return ptr != nullptr; }
     elf_meta_t& operator*() noexcept { return *ptr; }
     elf_meta_t* operator->() noexcept { return ptr; }
+};
+
+struct lib_cand { char name[24]; uint32_t size; };
+
+/// Libraries of one ISA looked at on the card (16 was too few for a real card).
+constexpr uint32_t kMaxCardLibs = 64u;
+
+/// Work areas of the library search: too big for the stack, since a library
+/// that needs another one is linked from inside the first one's search.
+struct search_scratch {
+    lib_cand         cands[kMaxCardLibs];
+    char             nb[384];
+    char             lnb[384];
+    flash_obj_header hdr;
+};
+
+struct search_box {
+    search_scratch* ptr{nullptr};
+    search_box() noexcept {
+        ptr = static_cast<search_scratch*>(
+            global_mem().alloc(sizeof(search_scratch), 8u, mem_tier::any));
+        if (ptr) *ptr = search_scratch{};
+    }
+    ~search_box() noexcept { if (ptr) global_mem().free(ptr); }
+    search_box(const search_box&) = delete;
+    search_box& operator=(const search_box&) = delete;
+};
+
+/// Keeps extents from being evicted until the end of the scope.
+struct pin_scope {
+    flash_store& store;
+    uint32_t     off[kMaxAttachedLibs + 1u]{};
+    uint32_t     n{0};
+    explicit pin_scope(flash_store& s) noexcept : store(s) {}
+    ~pin_scope() noexcept { while (n > 0u) store.unpin_extent(off[--n]); }
+    pin_scope(const pin_scope&) = delete;
+    pin_scope& operator=(const pin_scope&) = delete;
+    void add(uint32_t extent_off) noexcept {
+        if (n >= kMaxAttachedLibs + 1u) return;
+        store.pin_extent(extent_off);
+        off[n++] = extent_off;
+    }
 };
 
 bool src_read(loader::byte_source& s, uint32_t off, void* dst, uint32_t len) noexcept {
@@ -326,6 +369,7 @@ const char* status_name(status s) noexcept {
         case status::too_many_libs:     return "too_many_libs";
         case status::too_many_veneers:  return "too_many_veneers";
         case status::bad_header:        return "bad_header";
+        case status::data_import:       return "data_import";
     }
     return "unknown";
 }
@@ -469,7 +513,9 @@ bool loader_engine::init(const loader_config& cfg) noexcept {
     // so warm boots immediately know existing single-copy libraries & veneers!
     for (uint32_t i = 0u; i < flash_store::kMaxEntries; ++i) {
         const flash_dir_entry* e = cfg_.flash->entry_at(i);
-        if (!e || e->kind != static_cast<uint8_t>(flash_kind::shlib) || e->machine != cfg_.machine) {
+        // An entry of another firmware holds that firmware's addresses: not used.
+        if (!e || e->kind != static_cast<uint8_t>(flash_kind::shlib) || e->machine != cfg_.machine ||
+            e->build_id != cfg_.flash->build_id()) {
             continue;
         }
         const uint8_t* raw = cfg_.flash->xip_ptr(e->extent_off);
@@ -593,7 +639,8 @@ void loader_engine::recompute_veneer(uint32_t k) noexcept {
 }
 
 bool loader_engine::find_obj_export(const flash_obj_header& hdr, uint32_t extent_off,
-                                    std::string_view name, uint32_t& out_addr) const noexcept {
+                                    std::string_view name, uint32_t& out_addr,
+                                    bool* out_is_data) const noexcept {
     if (hdr.export_count == 0u) return false;
     const uint8_t* blob = cfg_.flash->xip_ptr(extent_off + hdr.export_off);
     if (!blob) return false;
@@ -601,48 +648,58 @@ bool loader_engine::find_obj_export(const flash_obj_header& hdr, uint32_t extent
     for (uint32_t i = 0u; i < hdr.export_count; ++i) {
         flash_export_rec rec{};
         std::memcpy(&rec, blob + i * sizeof(rec), sizeof(rec));
-        if (rec.hash != h || rec.name_off >= hdr.export_bytes) continue;
-        const char* s = reinterpret_cast<const char*>(blob + rec.name_off);
+        const uint32_t noff = rec.name_off & ~kExportIsData;
+        if (rec.hash != h || noff >= hdr.export_bytes) continue;
+        const char* s = reinterpret_cast<const char*>(blob + noff);
         if (std::strlen(s) == name.size() && std::memcmp(s, name.data(), name.size()) == 0) {
             out_addr = rec.addr;
+            if (out_is_data) *out_is_data = (rec.name_off & kExportIsData) != 0u;
             return true;
         }
     }
     return false;
 }
 
-bool loader_engine::bind_app_veneers(app_instance& app) noexcept {
+status loader_engine::bind_app_veneers(app_instance& app) noexcept {
     const uint16_t slot_id = app.asid_slot;
     for (uint32_t li = 0u; li < app.nlibs; ++li) {
         const shlib_handle* sh = app.libs[li];
         if (!sh || sh->hdr.import_count == 0u) continue;
         const uint8_t* iblob = cfg_.flash->xip_ptr(sh->extent_off + sh->hdr.import_off);
-        if (!iblob) return false;
+        if (!iblob) return status::flash_error;
         for (uint32_t j = 0u; j < sh->hdr.import_count; ++j) {
             flash_import_rec rec{};
             std::memcpy(&rec, iblob + j * sizeof(rec), sizeof(rec));
             if (rec.veneer_slot >= kMaxVeneerSlots || rec.name_off >= sh->hdr.import_bytes) {
-                return false;
+                return status::flash_error;
             }
             const char*      sym_name = reinterpret_cast<const char*>(iblob + rec.name_off);
             uint32_t         resolved = cfg_.unresolved_trap_addr; // Guarded fallback for subset apps!
-            (void)find_obj_export(app.hdr, app.extent_off, sym_name, resolved);
+            bool             is_data  = false;
+            (void)find_obj_export(app.hdr, app.extent_off, sym_name, resolved, &is_data);
 
             // Also check other attached libraries (in case LibB satisfies LibA's late import).
             if (resolved == cfg_.unresolved_trap_addr) {
                 for (uint32_t lj = 0u; lj < app.nlibs; ++lj) {
                     if (lj != li && find_obj_export(app.libs[lj]->hdr, app.libs[lj]->extent_off,
-                                                    sym_name, resolved)) {
+                                                    sym_name, resolved, &is_data)) {
                         break;
                     }
                 }
+            }
+
+            // The library holds the address of a jump. That serves a call, but
+            // reading a variable or type information there would read code.
+            if (is_data) {
+                std::snprintf(last_symbol_, sizeof(last_symbol_), "%s", sym_name);
+                return status::data_import;
             }
 
             // Write per-ASID slot in the app's tlb-smmu space (0x61B00000 + k*4).
             if (cfg_.tlb.write_asid_slot) {
                 if (!cfg_.tlb.write_asid_slot(cfg_.tlb.ctx, app.tlb_space,
                                               cfg_.asid_veneer_va, rec.veneer_slot, resolved)) {
-                    return false;
+                    return status::flash_error;
                 }
             }
 
@@ -652,7 +709,7 @@ bool loader_engine::bind_app_veneers(app_instance& app) noexcept {
             recompute_veneer(rec.veneer_slot);
         }
     }
-    return true;
+    return status::ok;
 }
 
 void loader_engine::unbind_app_veneers(app_instance& app) noexcept {
@@ -715,8 +772,9 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
         for (uint32_t i = 0u; i < sh->hdr.export_count; ++i) {
             flash_export_rec rec{};
             std::memcpy(&rec, eblob + i * sizeof(rec), sizeof(rec));
-            if (rec.name_off >= sh->hdr.export_bytes) continue;
-            const char* sn = reinterpret_cast<const char*>(eblob + rec.name_off);
+            const uint32_t noff = rec.name_off & ~kExportIsData;
+            if (noff >= sh->hdr.export_bytes) continue;
+            const char* sn = reinterpret_cast<const char*>(eblob + noff);
             (void)symidx.insert(sn, rec.addr, sym_index::bind_t::global, true);
         }
     }
@@ -996,8 +1054,10 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     }
 
     // 2. Stream non-writable code + .rodata + sorted .ARM.exidx to Flash (4 KB chunks!).
+    // sector_buf is read while the flash is being programmed, when PSRAM (same
+    // QMI controller) cannot be reached: internal SRAM only.
     auto* sector_buf = static_cast<uint8_t*>(
-        global_mem().alloc(flash_store::kSectorBytes, 8u, mem_tier::any));
+        global_mem().alloc(flash_store::kSectorBytes, 8u, mem_tier::sram_only));
     auto* chunk_buf = static_cast<uint8_t*>(
         global_mem().alloc(flash_store::kSectorBytes + 8u, 8u, mem_tier::any));
     exidx_pair* exidx_arr = nullptr;
@@ -1154,7 +1214,8 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
             if (!read_strtab_name(src, strtab, no, nb, sizeof(nb), nm)) continue;
             uint32_t resolved = 0u;
             (void)resolve_sym(si, resolved);
-            flash_export_rec rec{fnv1a_32(nm.data(), nm.size()), resolved, str_cursor};
+            const uint32_t data_bit = ((se[12] & 0xFu) == kSttObject) ? kExportIsData : 0u;
+            flash_export_rec rec{fnv1a_32(nm.data(), nm.size()), resolved, str_cursor | data_bit};
             if (!ew.append(&rec, sizeof(rec))) { cleanup_stream(); return status::flash_error; }
             str_cursor += static_cast<uint32_t>(nm.size() + 1u);
         }
@@ -1259,6 +1320,8 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     out_hdr.fini_count    = em.fini_count;
     for (uint32_t d = 0u; d < ndep && d < kMaxAttachedLibs; ++d) {
         std::snprintf(out_hdr.dep_names[d], sizeof(out_hdr.dep_names[d]), "%s", deps[d]->name);
+        out_hdr.dep_extent[d] = deps[d]->extent_off;
+        out_hdr.dep_gen[d]    = deps[d]->generation;
     }
     if (kind == flash_kind::app) {
         uint32_t ent_addr = 0u;
@@ -1299,7 +1362,63 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     return status::ok;
 }
 
+bool loader_engine::is_resident(const shlib_handle& sh) const noexcept {
+    for (uint32_t i = 0u; i < flash_store::kMaxEntries; ++i) {
+        const flash_dir_entry* e = cfg_.flash->entry_at(i);
+        if (e && e->kind == static_cast<uint8_t>(flash_kind::shlib) &&
+            e->machine == sh.machine && e->extent_off == sh.extent_off &&
+            e->generation == sh.generation && e->build_id == cfg_.flash->build_id()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool loader_engine::depends_on(const shlib_handle& sh, const char* lib_name,
+                               uint32_t depth) const noexcept {
+    if (depth >= 8u) return true; // Too deep to tell: do not link against it.
+    for (uint32_t d = 0u; d < sh.hdr.dep_count && d < kMaxAttachedLibs; ++d) {
+        if (name_eq_ci(sh.hdr.dep_names[d], lib_name)) return true;
+        for (const auto& o : shlibs_) {
+            if (o.in_use && o.machine == sh.machine && name_eq_ci(o.name, sh.hdr.dep_names[d]) &&
+                depends_on(o, lib_name, depth + 1u)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+shlib_handle* loader_engine::free_handle() noexcept {
+    for (auto& sh : shlibs_) {
+        if (!sh.in_use) return &sh;
+    }
+    for (auto& sh : shlibs_) { // Evicted from the flash since: nothing to lose.
+        if (sh.refcount == 0u && !is_resident(sh)) return &sh;
+    }
+    return nullptr;
+}
+
+/// Brings each dependency up to date, then tells if `hdr` was linked against
+/// these very copies. If not, the addresses inside it are old: link it again.
+status loader_engine::check_deps(const flash_obj_header& hdr, bool& current,
+                                 const char* const* loading, uint32_t depth) noexcept {
+    current = true;
+    pin_scope pins(*cfg_.flash);
+    for (uint32_t d = 0u; d < hdr.dep_count && d < kMaxAttachedLibs; ++d) {
+        shlib_handle* dep = nullptr;
+        const auto st = ensure_shlib_impl(hdr.dep_names[d], dep, loading, depth + 1u);
+        if (st != status::ok) return st;
+        pins.add(dep->extent_off);
+        if (dep->extent_off != hdr.dep_extent[d] || dep->generation != hdr.dep_gen[d]) {
+            current = false;
+        }
+    }
+    return status::ok;
+}
+
 status loader_engine::ensure_shlib(const char* lib_name, shlib_handle*& out) noexcept {
+    ++epoch_;
     return ensure_shlib_impl(lib_name, out, nullptr, 0u);
 }
 
@@ -1309,62 +1428,77 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
     if (!cfg_.catalog.open) return status::io_error;
     if (depth >= 8u) return status::too_many_libs;
 
+    const char* next_stack[8]{};
+    for (uint32_t i = 0u; i < depth; ++i) next_stack[i] = loading[i];
+    next_stack[depth] = lib_name;
+
+    shlib_handle* cur = find_shlib(lib_name);
+    if (cur && cur->refcount == 0u && !is_resident(*cur)) {
+        *cur = shlib_handle{}; // Evicted from the flash since.
+        cur  = nullptr;
+    }
+    // Used by a running app: it stays as it is, even if the file on the card is
+    // new; the new file is taken when no app uses the library any more.
+    // Checked already during this load: no need to read the card again.
+    if (cur && (cur->refcount > 0u || cur->epoch == epoch_)) {
+        ++shlib_cache_hits_;
+        out = cur;
+        return status::ok;
+    }
+
     loader::byte_source* src   = nullptr;
     uint32_t             fsize = 0u, fcrc = 0u;
     void*                tok   = nullptr;
-    if (!cfg_.catalog.open(cfg_.catalog.ctx, lib_name, src, fsize, fcrc, tok)) {
-        return status::io_error;
-    }
+    const bool on_card = cfg_.catalog.open(cfg_.catalog.ctx, lib_name, src, fsize, fcrc, tok);
+    if (!on_card && !cur) return status::io_error;
     auto close_file = [&]() {
         if (cfg_.catalog.close && tok) cfg_.catalog.close(cfg_.catalog.ctx, tok);
+        tok = nullptr;
     };
 
-    // Fast path: already loaded in RAM handle table with matching CRC!
-    if (shlib_handle* cur = find_shlib(lib_name)) {
-        const flash_dir_entry* e =
-            cfg_.flash->find(flash_kind::shlib, cfg_.machine, lib_name, fsize, fcrc);
-        if (e && e->extent_off == cur->extent_off) {
-            ++shlib_cache_hits_;
-            close_file();
-            out = cur;
-            return status::ok;
-        }
-    }
-
-    // Persistent Flash warm-cache check (survives reboots!).
-    if (const flash_dir_entry* e =
-            cfg_.flash->find(flash_kind::shlib, cfg_.machine, lib_name, fsize, fcrc)) {
-        const uint8_t* raw = cfg_.flash->xip_ptr(e->extent_off);
-        if (raw) {
-            flash_obj_header hdr{};
-            std::memcpy(&hdr, raw, sizeof(hdr));
-            if (hdr.magic == kObjMagic) {
+    // Warm path: the copy in the flash (also after a restart), if it was made
+    // from this file and against the present copies of its dependencies.
+    const flash_dir_entry* e =
+        on_card ? cfg_.flash->find(flash_kind::shlib, cfg_.machine, lib_name, fsize, fcrc) : nullptr;
+    const uint32_t warm_off = e ? e->extent_off : (on_card ? 0u : cur->extent_off);
+    const uint32_t warm_gen = e ? e->generation : (on_card ? 0u : cur->generation);
+    if (warm_off != 0u) {
+        const auto* raw =
+            reinterpret_cast<const flash_obj_header*>(cfg_.flash->xip_ptr(warm_off));
+        if (raw && raw->magic == kObjMagic) {
+            pin_scope self(*cfg_.flash);
+            self.add(warm_off);
+            bool current = false;
+            if (const auto st = check_deps(*raw, current, next_stack, depth); st != status::ok) {
+                close_file();
+                return st;
+            }
+            if (current) {
                 shlib_handle* slot = find_shlib(lib_name);
-                if (!slot) {
-                    for (auto& sh : shlibs_) {
-                        if (!sh.in_use) { slot = &sh; break; }
-                    }
-                }
-                if (!slot) { close_file(); return status::too_many_libs; }
+                if (!slot) slot = free_handle();
+                close_file();
+                if (!slot) return status::too_many_libs;
                 *slot            = shlib_handle{};
                 slot->in_use     = true;
                 slot->machine    = cfg_.machine;
-                slot->extent_off = e->extent_off;
-                slot->generation = e->generation;
-                slot->hdr        = hdr;
+                slot->extent_off = warm_off;
+                slot->generation = warm_gen;
+                slot->epoch      = epoch_;
+                std::memcpy(&slot->hdr, raw, sizeof(slot->hdr));
                 std::snprintf(slot->name, sizeof(slot->name), "%s", lib_name);
                 ++shlib_cache_hits_;
-                close_file();
                 out = slot;
                 return status::ok;
             }
         }
     }
+    if (!on_card) return status::io_error; // It must be linked again, without its file.
 
     // Cold link: first discover & load any .lib dependencies this library imports!
-    const char* next_stack[8]{};
-    for (uint32_t i = 0u; i < depth; ++i) next_stack[i] = loading[i];
-    next_stack[depth] = lib_name;
+    search_box box;
+    if (!box.ptr) { close_file(); return status::out_of_memory; }
+    search_scratch& scr = *box.ptr;
+    pin_scope       dep_pins(*cfg_.flash);
 
     shlib_handle* deps[kMaxAttachedLibs]{};
     uint32_t      ndep = 0u;
@@ -1373,7 +1507,10 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
         for (uint32_t i = 0u; i < ndep; ++i) {
             if (deps[i] == dep) return;
         }
-        if (ndep < kMaxAttachedLibs) deps[ndep++] = dep;
+        if (ndep < kMaxAttachedLibs) {
+            deps[ndep++] = dep;
+            dep_pins.add(dep->extent_off);
+        }
     };
 
     elf_meta_box em_box;
@@ -1384,8 +1521,7 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
         return st;
     }
 
-    struct lib_cand { char name[24]; uint32_t size; };
-    lib_cand cands[16]{};
+    lib_cand (&cands)[kMaxCardLibs] = scr.cands;
     uint32_t ncands = 0u;
     if (cfg_.catalog.list_suffix) {
         const char* suf = (cfg_.machine == kMachineArm) ? "-arm.lib" : "-riscv.lib";
@@ -1395,7 +1531,7 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
             cfg_.catalog.ctx, suf,
             [](const char* nm, uint32_t sz, void* u) {
                 auto* lc = static_cast<list_ctx*>(u);
-                if (*lc->n < 16u) {
+                if (*lc->n < kMaxCardLibs) {
                     std::snprintf(lc->c[*lc->n].name, sizeof(lc->c[*lc->n].name), "%s", nm);
                     lc->c[*lc->n].size = sz;
                     ++(*lc->n);
@@ -1416,7 +1552,7 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
         const uint16_t shndx = rd16_le(se + 14);
         const uint32_t no    = rd32_le(se + 0);
         if (bind == kStbLocal || shndx != kShnUndef || no == 0u) continue;
-        char nb[384];
+        char (&nb)[384] = scr.nb;
         std::string_view nm;
         if (!read_strtab_name(*src, strtab, no, nb, sizeof(nb), nm)) continue;
 
@@ -1430,13 +1566,25 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
         if (found) continue;
 
         for (auto& other : shlibs_) {
-            if (other.in_use && other.machine == cfg_.machine &&
-                !name_eq_ci(other.name, lib_name) &&
-                find_obj_export(other.hdr, other.extent_off, nm, dummy)) {
-                add_dep(&other);
-                found = true;
-                break;
+            if (!other.in_use || other.machine != cfg_.machine || !is_resident(other) ||
+                !find_obj_export(other.hdr, other.extent_off, nm, dummy) ||
+                depends_on(other, lib_name, 0u)) {
+                continue;
             }
+            bool being_linked = false;
+            for (uint32_t k = 0u; k <= depth; ++k) {
+                if (name_eq_ci(other.name, next_stack[k])) { being_linked = true; break; }
+            }
+            if (being_linked) continue;
+            char other_name[24];
+            std::snprintf(other_name, sizeof(other_name), "%.23s", other.name);
+            shlib_handle* dep_sh = nullptr;
+            const auto st = ensure_shlib_impl(other_name, dep_sh, next_stack, depth + 1u);
+            if (st != status::ok) { close_file(); return st; }
+            if (!find_obj_export(dep_sh->hdr, dep_sh->extent_off, nm, dummy)) continue;
+            add_dep(dep_sh);
+            found = true;
+            break;
         }
         if (found) continue;
 
@@ -1465,7 +1613,7 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
                     uint8_t lse[kSymSize];
                     if (!src_read(*lsrc, lst.offset + j * lstr, lse, kSymSize)) break;
                     if ((lse[12] >> 4) == kStbLocal || rd16_le(lse + 14) == kShnUndef) continue;
-                    char lnb[384];
+                    char (&lnb)[384] = scr.lnb;
                     std::string_view lnm;
                     if (read_strtab_name(*lsrc, lsb, rd32_le(lse + 0), lnb, sizeof(lnb), lnm) &&
                         lnm == nm) {
@@ -1486,15 +1634,11 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
     }
 
     shlib_handle* slot = find_shlib(lib_name);
-    if (!slot) {
-        for (auto& sh : shlibs_) {
-            if (!sh.in_use) { slot = &sh; break; }
-        }
-    }
+    if (!slot) slot = free_handle();
     if (!slot) { close_file(); return status::too_many_libs; }
 
     uint32_t         extent_off = 0u;
-    flash_obj_header hdr{};
+    flash_obj_header& hdr = scr.hdr;
     const auto st = link_single_object(lib_name, flash_kind::shlib, *src, fsize, fcrc,
                                        deps, ndep, 0u, nullptr, 0u, extent_off, hdr);
     close_file();
@@ -1507,6 +1651,7 @@ status loader_engine::ensure_shlib_impl(const char* lib_name, shlib_handle*& out
     slot->machine    = cfg_.machine;
     slot->extent_off = extent_off;
     slot->generation = committed ? committed->generation : 1u;
+    slot->epoch      = epoch_;
     slot->hdr        = hdr;
     std::snprintf(slot->name, sizeof(slot->name), "%s", lib_name);
     ++shlib_links_;
@@ -1521,7 +1666,7 @@ status loader_engine::attach_shlib_with_deps(shlib_handle* sh, shlib_handle** at
     for (uint32_t d = 0u; d < sh->hdr.dep_count && d < kMaxAttachedLibs; ++d) {
         if (sh->hdr.dep_names[d][0] == '\0') continue;
         shlib_handle* dep_sh = nullptr;
-        auto st = ensure_shlib(sh->hdr.dep_names[d], dep_sh);
+        auto st = ensure_shlib_impl(sh->hdr.dep_names[d], dep_sh, nullptr, 0u);
         if (st != status::ok) return st;
         st = attach_shlib_with_deps(dep_sh, attached, nattached, depth + 1u);
         if (st != status::ok) return st;
@@ -1537,6 +1682,8 @@ status loader_engine::attach_shlib_with_deps(shlib_handle* sh, shlib_handle** at
 status loader_engine::load_app(const char* app_name, app_instance*& out,
                                uint32_t heap_bytes, uint32_t stack_bytes) noexcept {
     out = nullptr;
+    ++epoch_;
+    last_symbol_[0] = '\0';
     if (!cfg_.catalog.open) return status::io_error;
 
     // Pick a free active app slot.
@@ -1556,6 +1703,11 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         if (cfg_.catalog.close && tok) cfg_.catalog.close(cfg_.catalog.ctx, tok);
     };
 
+    search_box box;
+    if (!box.ptr) { close_app(); return status::out_of_memory; }
+    search_scratch& scr = *box.ptr;
+    pin_scope       found_pins(*cfg_.flash); // What is found stays until the app itself pins it.
+
     // 1. Discover needed shared libraries from app's undefined symbols (no manifest!).
     elf_meta_box em_box;
     if (!em_box) { close_app(); return status::out_of_memory; }
@@ -1570,8 +1722,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     const uint32_t nsyms  = symtab.size / stride;
 
     // List all .lib files of this ISA on SD card.
-    struct lib_cand { char name[24]; uint32_t size; };
-    lib_cand cands[16]{};
+    lib_cand (&cands)[kMaxCardLibs] = scr.cands;
     uint32_t ncands = 0u;
     if (cfg_.catalog.list_suffix) {
         const char* suf = (cfg_.machine == kMachineArm) ? "-arm.lib" : "-riscv.lib";
@@ -1581,7 +1732,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
             cfg_.catalog.ctx, suf,
             [](const char* nm, uint32_t sz, void* u) {
                 auto* lc = static_cast<list_ctx*>(u);
-                if (*lc->n < 16u) {
+                if (*lc->n < kMaxCardLibs) {
                     std::snprintf(lc->c[*lc->n].name, sizeof(lc->c[*lc->n].name), "%s", nm);
                     lc->c[*lc->n].size = sz;
                     ++(*lc->n);
@@ -1592,6 +1743,12 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
 
     shlib_handle* attached[kMaxAttachedLibs]{};
     uint32_t      nattached = 0u;
+    auto attach = [&](shlib_handle* sh) -> status {
+        const uint32_t before = nattached;
+        const auto     st     = attach_shlib_with_deps(sh, attached, nattached, 0u);
+        for (uint32_t a = before; a < nattached; ++a) found_pins.add(attached[a]->extent_off);
+        return st;
+    };
 
     // Check each undefined symbol of the app against runtime -> loaded libs -> SD .lib candidates.
     for (uint32_t si = 1u; si < nsyms; ++si) {
@@ -1604,7 +1761,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         const uint16_t shndx = rd16_le(se + 14);
         const uint32_t no    = rd32_le(se + 0);
         if (bind == kStbLocal || shndx != kShnUndef || no == 0u) continue;
-        char nb[384];
+        char (&nb)[384] = scr.nb;
         std::string_view nm;
         if (!read_strtab_name(*src, strtab, no, nb, sizeof(nb), nm)) continue;
 
@@ -1619,13 +1776,20 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
 
         // Check already-loaded single-copy shlibs first.
         for (auto& sh : shlibs_) {
-            if (sh.in_use && sh.machine == cfg_.machine &&
-                find_obj_export(sh.hdr, sh.extent_off, nm, dummy)) {
-                auto ast = attach_shlib_with_deps(&sh, attached, nattached, 0u);
-                if (ast != status::ok) { close_app(); return ast; }
-                found = true;
-                break;
+            if (!sh.in_use || sh.machine != cfg_.machine || !is_resident(sh) ||
+                !find_obj_export(sh.hdr, sh.extent_off, nm, dummy)) {
+                continue;
             }
+            char sh_name[24];
+            std::snprintf(sh_name, sizeof(sh_name), "%.23s", sh.name);
+            shlib_handle* now = nullptr;
+            auto ast = ensure_shlib_impl(sh_name, now, nullptr, 0u);
+            if (ast != status::ok) { close_app(); return ast; }
+            if (!find_obj_export(now->hdr, now->extent_off, nm, dummy)) continue;
+            ast = attach(now);
+            if (ast != status::ok) { close_app(); return ast; }
+            found = true;
+            break;
         }
         if (found) continue;
 
@@ -1649,7 +1813,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
                     uint8_t lse[kSymSize];
                     if (!src_read(*lsrc, lst.offset + j * lstr, lse, kSymSize)) break;
                     if ((lse[12] >> 4) == kStbLocal || rd16_le(lse + 14) == kShnUndef) continue;
-                    char lnb[384];
+                    char (&lnb)[384] = scr.lnb;
                     std::string_view lnm;
                     if (read_strtab_name(*lsrc, lsb, rd32_le(lse + 0), lnb, sizeof(lnb), lnm) &&
                         lnm == nm) {
@@ -1661,9 +1825,9 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
             if (cfg_.catalog.close && ltok) cfg_.catalog.close(cfg_.catalog.ctx, ltok);
             if (defines_it) {
                 shlib_handle* sh = nullptr;
-                auto st = ensure_shlib(cands[c].name, sh);
+                auto st = ensure_shlib_impl(cands[c].name, sh, nullptr, 0u);
                 if (st != status::ok) { close_app(); return st; }
-                st = attach_shlib_with_deps(sh, attached, nattached, 0u);
+                st = attach(sh);
                 if (st != status::ok) { close_app(); return st; }
                 found = true;
             }
@@ -1706,7 +1870,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     const uint32_t comp_crc = crc32_ieee(key_words, kw * 4u);
 
     uint32_t         extent_off = 0u;
-    flash_obj_header hdr{};
+    flash_obj_header& hdr       = scr.hdr;
     bool             cache_hit  = false;
 
     if (const flash_dir_entry* cached =
@@ -1787,9 +1951,9 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     }
 
     // Bind Adaptive SRAM Veneers for every Lib -> App external symbol!
-    if (!bind_app_veneers(app)) {
+    if (const auto bst = bind_app_veneers(app); bst != status::ok) {
         unload_app(&app);
-        return status::flash_error;
+        return bst;
     }
 
     // Register ARM .ARM.exidx and RISC-V DWARF .eh_frame unwind tables!

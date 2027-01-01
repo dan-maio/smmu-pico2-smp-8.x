@@ -110,16 +110,17 @@ make -C agy-shlib/tests test
 1. **Native Linux C++ reciprocal virtual & multithreaded C++20 demos** (verifies the exact same C++20 source code compiles and executes cleanly with host `g++`):
    - `native_alpha` / `native_beta`: single `libdsp.so` + `AlphaFilter` (`avg=7.50`) / `BetaFilter` (`avg=-1.00`).
    - `native_mt_cpp` / `native_mt_cpp2`: multi-library `libcompute.so → libbroker.so` with `BoundedQueue<T, 16>`, `StatsReducer<float/int32_t>`, cross-library `broker::RangeError` exceptions + RTTI `dynamic_cast`, and concurrent worker threads (`mean=37.00` and `mean=135.00`).
-2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 294 assertions, 0 failures:**
+2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 371 assertions, 0 failures:**
    - **Test 1–5:** `mem_mgr` dynamic SRAM + 8 MB PSRAM extension, `sd_fat_cache` LRU cache, `flash_store` CRC-32 dual-copy persistence, and `sym_index` ODR weak/strong rules.
    - **Test 6 (Real ARM & RISC-V `ET_REL` — `libdsp` + 3 apps):** Loads `libdsp` **once** (`shlib_links=1`), links `app_alpha`, `app_beta`, and `app_gamma`, verifies Mode A/B veneers, `__agy_unresolved_trap`, Flash vtables, warm cache hit (`0` relinks), and ~98.5% SD cache hit rate.
    - **Test 7 (Real ARM & RISC-V `ET_REL` — Complex C++20 Multi-Lib + Templates + Exceptions + RTTI + µOS++ RTOS):** Loads `app_mt_cpp` and `app_mt_cpp2` concurrently, verifies **transitive lib-to-lib dependency resolution** (`libbroker` before `libcompute`, **0 veneers** between libs so RTTI `_ZTI*` resolves directly in Flash XIP!), verifies ARM `.ARM.exidx` AND zero-terminated RISC-V DWARF `.eh_frame` registration/unregistration, Mode A ↔ Mode B upgrade for `broker::app_validate_job`, and zero leaks.
    - **Test 8 (Interactive Shell CLI):** Verifies `help`, `ls [glob]`, `run <short-name>`, concurrent `demo` (Mode B per-ASID active), `ps`, `libs`, `mem`, `flash-clear` (active-app guard + full format), and microSD `rm <exact>`, `rm *.elf`, and `rm *`.
+   - **Test 10 (Hardware-Hardening Regressions):** Verifies automatic Flash cache invalidation across firmware rebuilds (`runtime_abi_id`), transitive relinking when an upstream `.lib` changes on microSD (with and without reboot), clean `status::data_import` rejection for Lib→App variable/RTTI imports, >20 `.lib` discovery (`kMaxCardLibs = 64`), and internal-SRAM-only NOR Flash programming buffers.
 
 Look for the final summary line:
 
 ```text
-  Agy-ShLib Test Suite: 294 passed, 0 failed
+  Agy-ShLib Test Suite: 371 passed, 0 failed
 ```
 
 ## 4.2 Live ARM Cortex-M33 Hardware-Emulation Tests in QEMU (`qemu-test`)
@@ -135,6 +136,16 @@ Expected output:
 ```text
   QEMU ARM Cortex-M33 Live Suite (SRAM-only): 24 passed, 0 failed
   QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 26 passed, 0 failed
+```
+
+## 4.3 Optional On-Board Self-Test Firmware (`-DAGY_BOARD_TEST=ON`)
+
+To embed all demo and regression modules directly inside the firmware image so the board auto-seeds the microSD card and runs the full hardware self-test suite on boot (reporting pass/fail over UART0 and SWD symbols `agy_bt_pass`/`agy_bt_fail`/`agy_bt_stack_left`):
+
+```sh
+cd agy-shlib
+cmake --preset agy-arm -DAGY_BOARD_TEST=ON
+cmake --build --preset agy-arm
 ```
 
 ---

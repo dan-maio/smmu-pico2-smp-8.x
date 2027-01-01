@@ -44,13 +44,15 @@ ET_MODS := \
     $(OUT)/libbroker-arm.lib  $(OUT)/libcompute-arm.lib  $(OUT)/app_mt_cpp-arm.elf  $(OUT)/app_mt_cpp2-arm.elf \
     $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf
 
+TEST_MODS := $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf
+
 NATIVE_BINS := \
     $(OUT)/libdsp.so $(OUT)/native_alpha $(OUT)/native_beta \
     $(OUT)/libbroker.so $(OUT)/libcompute.so $(OUT)/native_mt_cpp $(OUT)/native_mt_cpp2
 
 .PHONY: all test qemu-test clean
 
-all: $(OUT)/test_agy_loader $(ET_MODS) $(NATIVE_BINS)
+all: $(OUT)/test_agy_loader $(ET_MODS) $(TEST_MODS) $(NATIVE_BINS)
 
 $(OUT):
 	mkdir -p $(OUT)
@@ -120,9 +122,21 @@ $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf: $(OUT)/%-riscv.elf: ..
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
+# ---- Modules of Test 10: what a shared library must not do
+$(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib: $(OUT)/%-arm.lib: modules/%.cpp modules/rtti_iface.hpp $(ET_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_ET_EH_FLAGS) $< -o $@.full
+	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
+	rm -f $@.full
+
+$(OUT)/app_var-arm.elf $(OUT)/app_rtti-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/rtti_iface.hpp ../examples/crt0_agy.c $(ET_LD) | $(OUT)
+	$(ARM_CXX) $(ARM_ET_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
+	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
+	rm -f $@.full
+
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
 $(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp \
-                        ../core/sd_fat_cache.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp | $(OUT)
+                        ../core/sd_fat_cache.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
+                        ../core/cpp_runtime.cpp | $(OUT)
 	$(HOST_CXX) $(HOST_FLAGS) $^ -o $@
 
 test: all

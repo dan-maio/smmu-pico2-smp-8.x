@@ -93,8 +93,8 @@ bool flash_store::flush_directory() noexcept {
     const uint32_t next_copy = active_copy_ ^ 1u;
     const uint32_t off       = next_copy * kSectorBytes;
 
-    alignas(4) uint8_t sector[kSectorBytes];
-    std::memset(sector, 0xFF, sizeof(sector));
+    uint8_t* const sector = sector_;
+    std::memset(sector, 0xFF, kSectorBytes);
 
     flash_superblock sb{};
     sb.magic       = kMagic;
@@ -262,7 +262,7 @@ bool flash_store::write_extent(uint32_t extent_off, uint32_t rel_off,
     const auto* src = static_cast<const uint8_t*>(data);
     uint32_t    off = extent_off + rel_off;
     uint32_t    rem = len;
-    alignas(4) uint8_t sec[kSectorBytes];
+    uint8_t* const sec = sector_;
     while (rem > 0u) {
         const uint32_t sbase = off & ~(kSectorBytes - 1u);
         const uint32_t soff  = off & (kSectorBytes - 1u);

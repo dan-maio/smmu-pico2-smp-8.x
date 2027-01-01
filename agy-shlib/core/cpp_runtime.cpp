@@ -294,36 +294,46 @@ extern "C" void agy_rt_unresolved_trap() {
 extern "C" int agy_rt_cxa_atexit(void (*)(void*), void*, void*) { return 0; }
 extern "C" int agy_rt_aeabi_atexit(void*, void (*)(void*), void*) { return 0; }
 
+// Guard of a function's static object: byte 0 = made (the compiler reads it),
+// byte 1 = being made. The mutex is held only to look at them, never while the
+// constructor runs: that one may have static objects of its own.
 #if defined(AGY_HW_BUILD)
-os::rtos::mutex s_guard_mtx{"cxa-guard"};
+os::rtos::mutex              s_guard_mtx{"cxa-guard"};
+os::rtos::condition_variable s_guard_cv{"cxa-guard"};
 #endif
 
 extern "C" int agy_rt_guard_acquire(uint64_t* g) {
+    auto* b = reinterpret_cast<volatile uint8_t*>(g);
+    if (b[0] != 0u) return 0;
 #if defined(AGY_HW_BUILD)
-    if (*reinterpret_cast<volatile uint8_t*>(g) != 0u) return 0;
     s_guard_mtx.lock();
-    if (*reinterpret_cast<volatile uint8_t*>(g) != 0u) {
-        s_guard_mtx.unlock();
-        return 0;
+    while (b[0] == 0u && b[1] != 0u) {
+        s_guard_cv.wait(s_guard_mtx);
     }
-    return 1;
+    const bool mine = (b[0] == 0u);
+    if (mine) b[1] = 1u;
+    s_guard_mtx.unlock();
+    return mine ? 1 : 0;
 #else
-    return (*reinterpret_cast<volatile uint8_t*>(g) == 0u) ? 1 : 0;
+    return 1;
 #endif
 }
 
-extern "C" void agy_rt_guard_release(uint64_t* g) {
-    *reinterpret_cast<volatile uint8_t*>(g) = 1u;
+static void agy_rt_guard_end(uint64_t* g, bool made) noexcept {
+    auto* b = reinterpret_cast<volatile uint8_t*>(g);
 #if defined(AGY_HW_BUILD)
+    s_guard_mtx.lock();
+    b[1] = 0u;
+    if (made) b[0] = 1u;
+    s_guard_cv.broadcast();
     s_guard_mtx.unlock();
+#else
+    if (made) b[0] = 1u;
 #endif
 }
 
-extern "C" void agy_rt_guard_abort(uint64_t*) {
-#if defined(AGY_HW_BUILD)
-    s_guard_mtx.unlock();
-#endif
-}
+extern "C" void agy_rt_guard_release(uint64_t* g) { agy_rt_guard_end(g, true); }
+extern "C" void agy_rt_guard_abort(uint64_t* g)   { agy_rt_guard_end(g, false); }
 
 extern "C" int agy_rt_printf(const char* fmt, ...) {
     va_list ap;
@@ -748,6 +758,23 @@ bool runtime_symbol_find(void*, std::string_view name, uint32_t& out_addr) noexc
         }
     }
     return false;
+}
+
+uint32_t runtime_abi_id(uint32_t veneer_base) noexcept {
+    uint32_t h = 2166136261u;
+    auto mix = [&h](const void* p, size_t n) {
+        const auto* b = static_cast<const uint8_t*>(p);
+        for (size_t i = 0u; i < n; ++i) h = (h ^ b[i]) * 16777619u;
+    };
+    for (const auto& e : kRuntimeExports) {
+        const uint32_t addr = static_cast<uint32_t>(e.addr);
+        mix(e.name, std::strlen(e.name) + 1u);
+        mix(&addr, sizeof(addr));
+    }
+    const uint32_t trap = unresolved_trap_addr();
+    mix(&trap, sizeof(trap));
+    mix(&veneer_base, sizeof(veneer_base));
+    return h;
 }
 
 uint32_t unresolved_trap_addr() noexcept {

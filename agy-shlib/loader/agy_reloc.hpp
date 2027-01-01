@@ -30,7 +30,8 @@ inline constexpr uint32_t kMaxModulesInSet = 16u;
 inline constexpr uint32_t kMaxAttachedLibs = 16u;
 inline constexpr uint32_t kMaxVeneerSlots  = 128u; // Up to 1,024 fit in one 4 KB ASID page
 inline constexpr uint32_t kMaxActiveApps   = 8u;
-inline constexpr uint32_t kObjMagic        = 0x4147594Fu; // "AGYO"
+inline constexpr uint32_t kObjMagic        = 0x41475932u; // "AGY2": with the dependencies' place
+inline constexpr uint32_t kExportIsData    = 0x80000000u; // in flash_export_rec::name_off
 
 enum class status : uint8_t {
     ok = 0,
@@ -46,6 +47,7 @@ enum class status : uint8_t {
     too_many_libs,
     too_many_veneers,
     bad_header,
+    data_import, ///< a library uses a variable (or type information) of the app
 };
 
 const char* status_name(status s) noexcept;
@@ -54,7 +56,7 @@ const char* status_name(status s) noexcept;
 struct flash_export_rec {
     uint32_t hash;      ///< FNV-1a 32-bit hash of symbol name
     uint32_t addr;      ///< Resolved final run address (Thumb bit 0 preserved)
-    uint32_t name_off;  ///< Offset from start of export blob to NUL-terminated name
+    uint32_t name_off;  ///< Offset of the name in the export blob; kExportIsData: not a function
 };
 static_assert(sizeof(flash_export_rec) == 12, "flash_export_rec must be 12 bytes");
 
@@ -95,6 +97,8 @@ struct flash_obj_header {
     uint32_t fini_base;     ///< .fini_array run address
     uint32_t fini_count;    ///< Number of 4-byte destructor pointers
     char     dep_names[kMaxAttachedLibs][24];
+    uint32_t dep_extent[kMaxAttachedLibs]; ///< Where each dependency was when this was linked ...
+    uint32_t dep_gen[kMaxAttachedLibs];    ///< ... and which copy it was: another one means a relink
 };
 
 /// Single-copy shared library handle tracked in RAM while resident/cached.
@@ -105,6 +109,7 @@ struct shlib_handle {
     uint32_t         extent_off;     ///< Flash store offset
     uint32_t         generation;     ///< Flash store generation
     flash_obj_header hdr;
+    uint32_t         epoch;          ///< Load during which it was last checked against the card
     bool             in_use;
 };
 
@@ -271,7 +276,11 @@ public:
 
     /// Look up any symbol exported by a Flash object (FK_SHLIB or FK_APP) in O(N_small)/hash.
     bool find_obj_export(const flash_obj_header& hdr, uint32_t extent_off,
-                         std::string_view name, uint32_t& out_addr) const noexcept;
+                         std::string_view name, uint32_t& out_addr,
+                         bool* out_is_data = nullptr) const noexcept;
+
+    /// The symbol that made the last load fail with status::data_import.
+    const char* last_symbol() const noexcept { return last_symbol_; }
 
     /// Inspect veneer slot `k` (0 .. stats().veneers_allocated - 1).
     bool get_veneer_info(uint32_t k, veneer_info& out) const noexcept;
@@ -302,10 +311,16 @@ private:
     bool     get_or_alloc_veneer(std::string_view name, uint32_t& out_slot,
                                  uint32_t& out_exec_addr) noexcept;
     void     recompute_veneer(uint32_t k) noexcept;
-    bool     bind_app_veneers(app_instance& app) noexcept;
+    status   bind_app_veneers(app_instance& app) noexcept;
     void     unbind_app_veneers(app_instance& app) noexcept;
     status   ensure_shlib_impl(const char* lib_name, shlib_handle*& out,
                                const char* const* loading, uint32_t depth) noexcept;
+    /// True while the flash store still holds the copy that `sh` describes.
+    bool          is_resident(const shlib_handle& sh) const noexcept;
+    bool          depends_on(const shlib_handle& sh, const char* lib_name, uint32_t depth) const noexcept;
+    shlib_handle* free_handle() noexcept;
+    status        check_deps(const flash_obj_header& hdr, bool& current,
+                             const char* const* loading, uint32_t depth) noexcept;
     status   attach_shlib_with_deps(shlib_handle* sh, shlib_handle** attached,
                                     uint32_t& nattached, uint32_t depth) noexcept;
 
@@ -325,6 +340,8 @@ private:
     uint32_t      veneer_count_{0};
 
     shlib_handle  shlibs_[32]{};
+    uint32_t      epoch_{0};
+    char          last_symbol_[96]{};
     app_instance  apps_[kMaxActiveApps]{};
 
     uint32_t      sym_lookups_{0};

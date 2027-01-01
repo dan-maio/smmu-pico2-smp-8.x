@@ -139,6 +139,9 @@ private:
     uint32_t         dir_gen_{0};
     uint32_t         next_ent_gen_{1};
     flash_dir_entry  entries_[kMaxEntries]{};
+    /// One sector, built here and not on the caller's stack (the loader calls
+    /// this from deep inside a link). In SRAM: read while the flash is off.
+    alignas(4) uint8_t sector_[kSectorBytes]{};
     uint32_t         pins_[32]{};
     uint8_t          pin_counts_[32]{};
     uint32_t         sector_erases_{0};

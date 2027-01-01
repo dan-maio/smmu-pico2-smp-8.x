@@ -983,7 +983,172 @@ void test_interactive_shell(const std::string& dir) {
           "rm * on empty microSD cleanly reports no matches");
 
     eng.shutdown();
+    CHECK(agy::global_mem().stats().sram_used_bytes == 0u &&
+          agy::global_mem().stats().ext_used_bytes == 0u,
+          "zero SRAM and zero PSRAM leaks after shell test");
 }
+
+// ============================================================================
+// Test 10: faults found in the analysis of 1 January 2027, one check each
+// ============================================================================
+namespace regress {
+
+using namespace agy::reloc;
+
+uint32_t g_shift = 0u; // where "this firmware" has its functions
+
+bool rt_find(void*, std::string_view nm, uint32_t& out) noexcept {
+    static std::map<std::string, uint32_t> known;
+    const std::string s(nm);
+    for (const char* own : {"app_", "broker", "compute", "dsp", "AppBase", "lib_", "make_lib"}) {
+        if (s.find(own) != std::string::npos) return false; // of a module, not of the firmware
+    }
+    auto it = known.find(s);
+    if (it == known.end()) it = known.emplace(s, 0x10002000u + static_cast<uint32_t>(known.size()) * 0x20u).first;
+    out = (it->second + g_shift) | 1u;
+    return true;
+}
+
+struct rig {
+    sim_nor_flash    nor{1024u * 1024u};
+    agy::flash_store store;
+    sim_sd_catalog   sd;
+    sim_tlb_env      tlb;
+    alignas(16) uint8_t veneers[kMaxVeneerSlots * kVeneerStride]{};
+    loader_engine    eng;
+
+    void boot(uint32_t build_id) {
+        store.init(nor.ops(), 1024u * 1024u, build_id);
+        loader_config c{};
+        c.share_va_base        = 0x6F001000u;
+        c.share_va_end         = 0x6FF00000u;
+        c.asid_veneer_va       = 0x6F000000u;
+        c.unresolved_trap_addr = 0x10001235u;
+        c.veneer_sram_buf      = veneers;
+        c.veneer_run_base      = 0x20008000u;
+        c.app_globals_run_base = 0x20010000u;
+        c.flash                = &store;
+        c.catalog              = sd.ops();
+        c.runtime              = runtime_resolver{rt_find, nullptr};
+        c.tlb                  = tlb.hooks();
+        eng.init(c);
+    }
+    // Words of the linked code that are addresses in [lo, hi).
+    uint32_t words(const flash_obj_header& h, uint32_t ext, uint32_t lo, uint32_t hi) const {
+        uint32_t n = 0u;
+        for (uint32_t o = 0u; o + 4u <= h.code_bytes; o += 2u) {
+            const uint32_t v = rd32_le(nor.mem.data() + ext + h.code_off + o);
+            if (v >= lo && v < hi) ++n;
+        }
+        return n;
+    }
+};
+
+void run(const std::string& dir) {
+    std::printf("[Test 10] new firmware, changed library, variables of the app, flash buffer\n");
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    app_instance* app = nullptr;
+    {
+        static rig g;
+        g_shift = 0u;
+        for (const char* f : {"libdsp-arm.lib", "app_alpha-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
+        g.boot(1u);
+        CHECK(g.eng.load_app("app_alpha-arm.elf", app) == status::ok, "app_alpha with the first firmware");
+        CHECK(app && g.words(app->hdr, app->extent_off, 0x10002000u, 0x10004000u) > 0u, "it calls the first firmware");
+        g.eng.unload_app(app);
+        g_shift = 0x4000u;
+        g.boot(2u);
+        CHECK(g.eng.load_app("app_alpha-arm.elf", app) == status::ok && !app->cache_hit, "new firmware: app linked again");
+        CHECK(app && g.words(app->hdr, app->extent_off, 0x10002000u, 0x10004000u) == 0u, "app: no address of the old firmware");
+        const auto* sh = g.eng.find_shlib("libdsp-arm.lib");
+        CHECK(sh && g.words(sh->hdr, sh->extent_off, 0x10002000u, 0x10004000u) == 0u, "library: no address of the old firmware");
+        g.eng.unload_app(app);
+        g.boot(2u);
+        CHECK(g.eng.load_app("app_alpha-arm.elf", app) == status::ok && app->cache_hit, "same firmware: from the flash");
+        g.eng.unload_app(app);
+        g_shift = 0u;
+        CHECK(agy::runtime_abi_id(0x20008000u) != agy::runtime_abi_id(0x20009000u), "the firmware's id follows the veneers' place");
+    }
+    for (int restart = 0; restart < 2; ++restart) {
+        static rig rigs[2];
+        rig& g = rigs[restart];
+        for (const char* f : {"libbroker-arm.lib", "libcompute-arm.lib", "app_mt_cpp-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
+        g.boot(1u);
+        CHECK(g.eng.load_app("app_mt_cpp-arm.elf", app) == status::ok, "app_mt_cpp");
+        const auto     old = g.eng.find_shlib("libbroker-arm.lib")->hdr;
+        const auto*    co0 = g.eng.find_shlib("libcompute-arm.lib");
+        const uint32_t calls = g.words(co0->hdr, co0->extent_off, old.code_run, old.code_run + old.code_bytes);
+        g.sd.files[0].bytes.push_back(0u); // another libbroker on the card
+        app_instance* second = nullptr;
+        CHECK(g.eng.load_app("app_mt_cpp-arm.elf", second) == status::ok && g.eng.stats().shlib_links == 2u,
+              "libraries of a running app stay as they are");
+        g.eng.unload_app(second);
+        g.eng.unload_app(app);
+        if (restart) g.boot(1u);
+        CHECK(g.eng.load_app("app_mt_cpp-arm.elf", app) == status::ok, "app_mt_cpp with the other libbroker");
+        const auto* br = g.eng.find_shlib("libbroker-arm.lib");
+        const auto* co = g.eng.find_shlib("libcompute-arm.lib");
+        CHECK(br && co && br->hdr.code_run != old.code_run, "libbroker linked at another place");
+        CHECK(co && g.words(co->hdr, co->extent_off, br->hdr.code_run, br->hdr.code_run + br->hdr.code_bytes) == calls && calls > 0u,
+              "libcompute: all its addresses of libbroker are the new ones");
+        g.eng.unload_app(app);
+        const uint32_t erases = g.nor.erases;
+        CHECK(g.eng.load_app("app_mt_cpp-arm.elf", app) == status::ok && g.nor.erases == erases, "then no flash write");
+        g.eng.unload_app(app);
+    }
+    {
+        static rig g;
+        for (const char* f : {"libvar-arm.lib", "app_var-arm.elf", "librtti-arm.lib", "app_rtti-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
+        g.boot(1u);
+        CHECK(g.eng.load_app("app_var-arm.elf", app) == status::data_import && std::strcmp(g.eng.last_symbol(), "app_var") == 0,
+              "a library that reads a variable of the app is refused");
+        CHECK(g.eng.load_app("app_rtti-arm.elf", app) == status::data_import && std::strcmp(g.eng.last_symbol(), "_ZTI7AppBase") == 0,
+              "a library that needs the app's type information is refused");
+        CHECK(g.eng.active_app_count() == 0u && g.tlb.spaces_alive == 0u && agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+    }
+    {
+        // A card that holds many other libraries, listed before the one needed.
+        static rig g;
+        for (int i = 0; i < 20; ++i) {
+            char other[24];
+            std::snprintf(other, sizeof(other), "other%02d-arm.lib", i);
+            CHECK(g.sd.add_disk_file(other, dir + "/libvar-arm.lib"), other);
+        }
+        for (const char* f : {"libdsp-arm.lib", "app_alpha-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
+        g.boot(1u);
+        CHECK(g.eng.load_app("app_alpha-arm.elf", app) == status::ok, "the library is found after 20 others on the card");
+        if (app) g.eng.unload_app(app);
+    }
+    {
+        // SRAM full, PSRAM free: what is programmed must still never come from PSRAM.
+        static std::vector<uint8_t> psram(8u * 1024u * 1024u);
+        static uint32_t from_psram;
+        from_psram = 0u;
+        static rig g;
+        for (const char* f : {"libdsp-arm.lib", "app_alpha-arm.elf"}) CHECK(g.sd.add_disk_file(f, dir + "/" + f), f);
+        for (uint32_t keep_kb = 4u; keep_kb <= 64u; keep_kb += 4u) {
+            agy::global_mem().init(arena, sizeof(arena), 64u, psram.data(), static_cast<uint32_t>(psram.size()));
+            std::memset(g.nor.mem.data(), 0xFF, g.nor.mem.size());
+            g.boot(1u);
+            auto ops = g.nor.ops();
+            static agy::flash_ops inner;
+            inner = ops;
+            ops.program_page = [](void* c, uint32_t off, const uint8_t* src, uint32_t len) noexcept -> bool {
+                if (src >= psram.data() && src < psram.data() + psram.size()) ++from_psram;
+                return inner.program_page(c, off, src, len);
+            };
+            g.store.init(ops, 1024u * 1024u, 1u);
+            void* hog = agy::global_mem().alloc((448u - keep_kb) * 1024u, 8u, agy::mem_tier::sram_only);
+            CHECK(hog != nullptr, "fill the SRAM");
+            if (g.eng.load_app("app_alpha-arm.elf", app) == status::ok) g.eng.unload_app(app);
+            agy::global_mem().free(hog);
+        }
+        CHECK(from_psram == 0u, "the flash is never programmed from PSRAM");
+    }
+}
+
+} // namespace regress
 
 } // namespace
 
@@ -1004,6 +1169,7 @@ int main(int argc, char** argv) {
     test_complex_cpp_multilib("ARM Cortex-M33",  agy::reloc::kMachineArm,   mod_dir, "arm");
     test_complex_cpp_multilib("RISC-V Hazard3", agy::reloc::kMachineRiscv, mod_dir, "riscv");
     test_interactive_shell(mod_dir);
+    regress::run(mod_dir);
 
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);

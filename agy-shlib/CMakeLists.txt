@@ -127,7 +127,7 @@ add_subdirectory ("${REPO_ROOT}/tlb_smmu" "${CMAKE_BINARY_DIR}/tlb_smmu")
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   set (FW_NAME agy-shlib-riscv)
   set (FW_LD   "${PROJECT_SOURCE_DIR}/ld/agy_rv.ld")
-  set (MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=8192")
+  set (MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=12288")
 else ()
   set (FW_NAME agy-shlib-arm)
   set (FW_LD   "${PROJECT_SOURCE_DIR}/ld/agy_arm.ld")
@@ -321,3 +321,50 @@ foreach (_app IN ITEMS app_mt_cpp app_mt_cpp2)
 endforeach ()
 
 add_custom_target (agy-sd-modules ALL DEPENDS ${SD_MODULES})
+
+# ---- Test of the firmware on a board: cmake --preset <p> -DAGY_BOARD_TEST=ON -
+# The modules are inside the image; the test writes them to the card.
+option (AGY_BOARD_TEST "Run the board test at start, then the shell" OFF)
+if (AGY_BOARD_TEST)
+  set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
+  set (BT_MODULES ${SD_MODULES})
+  foreach (_m IN ITEMS libvar librtti app_var app_rtti app_static app_vram)
+    if (_m MATCHES "^lib")
+      set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
+      set (_crt)
+    else ()
+      set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.elf")
+      set (_crt "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c")
+    endif ()
+    add_custom_command (
+      OUTPUT "${_o}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/test-modules"
+      COMMAND "${CMAKE_CXX_COMPILER}" ${MOD_COMMON_EH} ${MOD_CXX_EH_FLAGS}
+              -x c++ ${_crt} "${BT_DIR}/modules/${_m}.cpp" -o "${_o}.full"
+      COMMAND "${CMAKE_OBJCOPY}" --strip-unneeded -R .comment ${MOD_STRIP_ATTR} "${_o}.full" "${_o}"
+      DEPENDS "${BT_DIR}/modules/${_m}.cpp" "${BT_DIR}/modules/rtti_iface.hpp" ${_crt}
+              "${PROJECT_SOURCE_DIR}/ld/agy_et_rel.ld"
+      VERBATIM)
+    list (APPEND BT_MODULES "${_o}")
+  endforeach ()
+  set (_list "")
+  set (_tab "")
+  set (_n 0)
+  foreach (_f IN LISTS BT_MODULES)
+    get_filename_component (_b "${_f}" NAME)
+    string (APPEND _list "module agy_mod_${_n}, ${_f}\n.section .rodata.agy_modules\nagy_modn_${_n}: .asciz \"${_b}\"\n")
+    string (APPEND _tab ".word agy_modn_${_n}, agy_mod_${_n}, agy_mod_${_n}_end\n")
+    math (EXPR _n "${_n} + 1")
+  endforeach ()
+  file (WRITE "${CMAKE_CURRENT_BINARY_DIR}/modules_list.h"
+    "${_list}.balign 4\n.global agy_modules\nagy_modules:\n${_tab}.global agy_module_count\nagy_module_count: .word ${_n}\n")
+  enable_language (ASM)
+  target_sources (${FW_NAME} PRIVATE "${BT_DIR}/board/board_test.cpp" "${BT_DIR}/board/modules.S")
+  set_source_files_properties ("${BT_DIR}/board/modules.S" PROPERTIES
+    OBJECT_DEPENDS "${BT_MODULES}" INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+  if (PICO2_NO_PSRAM)
+    target_compile_definitions (${FW_NAME} PRIVATE AGY_BOARD_TEST=1 AGY_BT_PSRAM=0)
+  else ()
+    target_compile_definitions (${FW_NAME} PRIVATE AGY_BOARD_TEST=1 AGY_BT_PSRAM=1)
+  endif ()
+endif ()

@@ -27,6 +27,10 @@ bool runtime_symbol_find(void* ctx, std::string_view name, uint32_t& out_addr) n
 /// Address of the guarded unresolved-veneer trap stub (for partial-subset apps).
 uint32_t unresolved_trap_addr() noexcept;
 
+/// Identifies what a linked image depends on in this firmware: the address of
+/// every exported function and of the veneers. Another value: link again.
+uint32_t runtime_abi_id(uint32_t veneer_base) noexcept;
+
 /// Run an app's + attached libraries' constructors, call app_entry(), run destructors.
 int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexcept;
 

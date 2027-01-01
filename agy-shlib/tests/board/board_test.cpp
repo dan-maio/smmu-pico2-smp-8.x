@@ -1,0 +1,150 @@
+/**
+ * @file board_test.cpp
+ * @brief Test of the real firmware on a board (cmake -DAGY_BOARD_TEST=ON).
+ *        The results are in memory, so that no serial port is needed.
+ */
+#include "board_test.hpp"
+#include "core/mem_mgr.hpp"
+#include "core/sd_fat_cache.hpp"
+#include "fat32.h"
+
+#include <cmsis-plus/rtos/os.h>
+#include <tlb_smmu/posix.h>
+#include <tlb_smmu/uos_smp.h>
+
+#include <cstdio>
+#include <cstring>
+
+extern "C" {
+volatile uint32_t agy_bt_pass = 0u;
+volatile uint32_t agy_bt_fail = 0u;
+volatile uint32_t agy_bt_done = 0u;
+volatile uint32_t agy_bt_stack_left = 0u; // of the main thread, the least seen
+char agy_bt_current[64] = "";             // the last check that ended
+char agy_bt_first_fail[64] = "";
+struct agy_module { const char* name; const uint8_t* begin; const uint8_t* end; };
+extern const agy_module agy_modules[];
+extern const uint32_t agy_module_count;
+}
+
+namespace agy {
+namespace {
+
+void check(bool ok, const char* what) noexcept {
+    std::snprintf(agy_bt_current, sizeof(agy_bt_current), "%s", what);
+    if (ok) {
+        agy_bt_pass = agy_bt_pass + 1u;
+    } else {
+        if (!agy_bt_first_fail[0]) std::snprintf(agy_bt_first_fail, sizeof(agy_bt_first_fail), "%s", what);
+        agy_bt_fail = agy_bt_fail + 1u;
+    }
+    std::printf("[test] %s %s\n", ok ? "PASS" : "FAIL", what);
+}
+
+const agy_module* module(const char* name) noexcept {
+    for (uint32_t i = 0u; i < agy_module_count; ++i) {
+        if (std::strcmp(agy_modules[i].name, name) == 0) return &agy_modules[i];
+    }
+    return nullptr;
+}
+
+// 0 = not there, 1 = the same, 2 = another content.
+int on_card(const fat32_vol_t* vol, const agy_module& m) noexcept {
+    struct cmp { const uint8_t* p; const uint8_t* end; } c{m.begin, m.end};
+    uint32_t got = 0u;
+    const int rc = fat32_read_chunks(vol, m.name, [](const uint8_t* d, uint32_t n, void* u) -> int {
+        auto* x = static_cast<cmp*>(u);
+        if (static_cast<uint32_t>(x->end - x->p) < n || std::memcmp(x->p, d, n) != 0) return 1;
+        x->p += n;
+        return 0;
+    }, &c, &got);
+    if (rc < 0) return 0;
+    return (rc == 0 && c.p == c.end) ? 1 : 2;
+}
+
+} // namespace
+
+void board_test(shell_env& env, const void* fat_vol) noexcept {
+    const auto* vol = static_cast<const fat32_vol_t*>(fat_vol);
+    const char* suf = (env.machine == reloc::kMachineArm) ? "arm" : "riscv";
+    char        nm[40], nm2[40];
+    auto        app = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.elf", base, suf); return out; };
+    auto        lib = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.lib", base, suf); return out; };
+    auto        run = [&](const char* base) { return env.run_app(env.ctx, app(base, nm), 0, nullptr); };
+    auto&       stk = os::rtos::this_thread::thread().stack();
+
+    std::printf("\n=== Agy-ShLib board test (%s) ===\n", suf);
+    check(vol->mounted, "card mounted");
+    check(tlb_uos_psram_ok() == (AGY_BT_PSRAM != 0), "PSRAM as expected for this board");
+    if (!vol->mounted) { agy_bt_done = 1u; return; }
+
+    // The flash keeps the modules linked at the end of an earlier run of this firmware.
+    const bool warm = env.flash->find_by_name(flash_kind::app, env.machine, app("app_alpha", nm)) != nullptr &&
+                      env.flash->find_by_name(flash_kind::app, env.machine, nm)->build_id == env.flash->build_id();
+    bool seeded = true;
+    for (uint32_t i = 0u; i < agy_module_count; ++i) {
+        const auto& m = agy_modules[i];
+        if (on_card(vol, m) == 1) continue;
+        seeded = fat32_write_file(vol, m.name, m.begin, static_cast<uint32_t>(m.end - m.begin)) == 0 &&
+                 on_card(vol, m) == 1 && seeded;
+    }
+    check(seeded, "modules on the card");
+
+    const auto s0 = env.loader->stats();
+    const auto m0 = global_mem().stats();
+    // As the guide says (readme-agy-shared.md, 7.3): alpha, beta, gamma, alpha again.
+    check(run("app_alpha") == 0, "app_alpha");
+    if (warm) check(env.loader->stats().app_links == s0.app_links && env.loader->stats().shlib_links == s0.shlib_links,
+                    "after a restart: app_alpha from the flash, nothing linked");
+    check(run("app_beta") == 0, "app_beta");
+    check(run("app_gamma") == 0, "app_gamma");
+    const auto f1 = env.flash->stats();
+    check(run("app_alpha") == 0 && env.flash->stats().sector_erases == f1.sector_erases, "app_alpha again, no flash write");
+    if (env.print_mem) env.print_mem(env.ctx);
+    check(run("app_mt_cpp") == 0, "app_mt_cpp: two libraries, exceptions, threads");
+    check(run("app_mt_cpp2") == 0, "app_mt_cpp2");
+
+    check(env.run_concurrent(env.ctx, app("app_alpha", nm), app("app_beta", nm2)) == 0, "app_alpha and app_beta together");
+    check(env.run_concurrent(env.ctx, app("app_mt_cpp", nm), app("app_mt_cpp2", nm2)) == 0, "app_mt_cpp and app_mt_cpp2 together");
+
+    // Fault 3: another libbroker on the card: libcompute must be linked again too.
+    const auto* br = module(lib("libbroker", nm));
+    const uint32_t br_n = br ? static_cast<uint32_t>(br->end - br->begin) : 0u;
+    auto* longer = br ? static_cast<uint8_t*>(global_mem().alloc(br_n + 4u, 8u, mem_tier::any)) : nullptr;
+    if (longer) {
+        std::memcpy(longer, br->begin, br_n);
+        std::memset(longer + br_n, 0, 4u);
+        const auto s1 = env.loader->stats();
+        check(fat32_write_file(vol, nm, longer, br_n + 4u) == 0, "write a changed libbroker");
+        check(run("app_mt_cpp") == 0, "app_mt_cpp with the changed libbroker");
+        check(env.loader->stats().shlib_links == s1.shlib_links + 2u, "changed libbroker: libcompute linked again");
+        lib("libbroker", nm);
+        check(fat32_write_file(vol, nm, br->begin, br_n) == 0, "write the first libbroker back");
+        check(run("app_mt_cpp") == 0, "app_mt_cpp with the first libbroker");
+        global_mem().free(longer);
+    } else {
+        check(false, "no libbroker, or no memory");
+    }
+
+    // Fault 4: refused, with the symbol's name.
+    check(run("app_var") != 0 && std::strcmp(env.loader->last_symbol(), "app_var") == 0, "variable of the app: refused");
+    check(run("app_rtti") != 0 && std::strcmp(env.loader->last_symbol(), "_ZTI7AppBase") == 0, "type information of the app: refused");
+    // Fault 6.
+    check(run("app_static") == 0, "static objects inside one another, and in three threads");
+    check(run("app_vram") == 0, "1 MB of virtual memory");
+
+    // Fault 1.
+    agy_bt_stack_left = static_cast<uint32_t>(stk.available());
+    check(stk.check_bottom_magic() && agy_bt_stack_left >= 1024u, "main stack: 1 KB or more never used");
+    check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
+
+    // The test's own modules leave the card; the examples stay.
+    for (const char* b : {"app_var", "app_rtti", "app_static", "app_vram"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"libvar", "librtti"}) (void)fat32_remove_file(vol, lib(b, nm));
+    std::printf("=== Agy-ShLib board test: %lu passed, %lu failed, %lu bytes of main stack never used ===\n",
+                static_cast<unsigned long>(agy_bt_pass), static_cast<unsigned long>(agy_bt_fail),
+                static_cast<unsigned long>(agy_bt_stack_left));
+    agy_bt_done = 1u;
+}
+
+} // namespace agy

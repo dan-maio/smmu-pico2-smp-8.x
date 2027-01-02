@@ -387,11 +387,13 @@ agy-arm:/# wait
 
 | Where | Result | Main stack never used |
 |---|---|---:|
-| PC, both projects | **1,695 passed, 0 failed** | |
+| PC, both projects | **1,716 passed, 0 failed** | |
 | QEMU, Arm, without PSRAM | **101 passed, 0 failed** | about 2 KB |
 | QEMU, Arm, 8 MB PSRAM | **103 passed, 0 failed** | about 2 KB |
 | Pico 2, Arm | **72 passed, 0 failed** | 3,444 B |
 | Pico 2, RISC-V | **71 passed, 0 failed** | 3,120 B |
+| WeAct RP2350B, Arm | **72 passed, 0 failed** | 3,452 B |
+| WeAct RP2350B, RISC-V | **71 passed, 0 failed** | 3,120 B |
 | RP2350-PiZero, Arm | **72 passed, 0 failed** | 3,444 B |
 | RP2350-PiZero, RISC-V | **71 passed, 0 failed** | 3,120 B |
 

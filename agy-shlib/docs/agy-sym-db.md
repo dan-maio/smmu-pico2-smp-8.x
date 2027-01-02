@@ -565,7 +565,7 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
 
 # 9. Measured Verification Results
 
-- **Host Unit & Real `ET_REL` Suite (`make -C agy-shlib/tests test`):** **1,695 passed, 0 failed** across both ARM Cortex-M33 and RISC-V Hazard3:
+- **Host Unit & Real `ET_REL` Suite (`make -C agy-shlib/tests test`):** **1,716 passed, 0 failed** across both ARM Cortex-M33 and RISC-V Hazard3:
   - Cold-load SD opens for `app_work` on a 33-library card: **37 → 4 opens** (**9.25× reduction** on both ARM and RISC-V).
   - Cold-load SD opens for `app_many` (32 libraries, 16-library cyclic ring): **191 → 126 opens** (65 redundant full-file SPI opens eliminated).
   - Verified simultaneous coexistence of `SYMA_A.IDX` (ARM) and `SYMR_A.IDX` (RISC-V) on the same SD card, single-pass and 16-bucket compaction A/B flips, simulated power-cut recovery (torn WAL tail + corrupted inactive base), external PC add/delete sync, 30-line `symdb dump` pager (`Space` continue + `'q'` quit), and **0 bytes** leaked SRAM.
@@ -579,7 +579,9 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
 |---|---|---|---:|
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **72 passed, 0 failed** | **3,444 B** |
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **71 passed, 0 failed** | **3,120 B** |
+| **WeAct RP2350B** (16 MB Flash, SRAM-only) | ARM Cortex-M33 | **72 passed, 0 failed** | **3,452 B** |
+| **WeAct RP2350B** (16 MB Flash, SRAM-only) | RISC-V Hazard3 | **71 passed, 0 failed** | **3,120 B** |
 | **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **72 passed, 0 failed** | **3,444 B** |
 | **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **71 passed, 0 failed** | **3,120 B** |
 
-*(ARM includes one extra hardware check over RISC-V: `LDREX`/`STREX` reservation across virtual memory. All 4 hardware configurations passed with 0 bytes SRAM leaked and ~15 s cold buffered bucketed compaction on SRAM-only Pico 2.)*
+*(ARM includes one extra hardware check over RISC-V: `LDREX`/`STREX` reservation across virtual memory. All 6 hardware configurations passed with 0 bytes SRAM leaked and ~15 s cold buffered bucketed compaction on SRAM-only Pico 2.)*

@@ -265,8 +265,10 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 | RP2350-PiZero (8 MB PSRAM) | RISC-V | **71 passed, 0 failed** | **3,120 B** |
 | Pico 2 (no PSRAM) | ARM | **72 passed, 0 failed** | **3,444 B** |
 | Pico 2 (no PSRAM) | RISC-V | **71 passed, 0 failed** | **3,120 B** |
+| WeAct RP2350B (no PSRAM) | ARM | **72 passed, 0 failed** | **3,452 B** |
+| WeAct RP2350B (no PSRAM) | RISC-V | **71 passed, 0 failed** | **3,120 B** |
 
-The main stack is 12,288 bytes. All four configurations passed with 0 bytes SRAM leaked. *(WeAct RP2350B was also verified on `agy-tlb-smmu-shared-8.x`: ARM 52/52, RISC-V 51/51 before the newer checks were added.)*
+The main stack is 12,288 bytes. All six configurations passed with 0 bytes SRAM leaked.
 
 On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory).
 

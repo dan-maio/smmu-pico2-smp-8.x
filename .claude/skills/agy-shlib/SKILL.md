@@ -136,7 +136,7 @@ Run the first line, then the second, for each ISA. About one to two minutes each
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
 | Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 72 / 0 | 71 / 0 |
-| WeAct | `weact` | `2e8a:000c` (the same probe) | not run on this branch | not run on this branch |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | 72 / 0 | 71 / 0 |
 
 The count stays at 0 / 0 for more than 30 s: the card does not answer (UART:
 `tlb_sd_init failed (rc=-10)`; later 1 / 1, `card mounted`). Do not run it again:

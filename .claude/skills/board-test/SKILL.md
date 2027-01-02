@@ -57,9 +57,9 @@ description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP
 | PiZero (PSRAM) | ~/Downloads/cortex-m33/cortex-m33-pico2 | 0416:5951 | XV-Link, ttyACM0 or 1 | ARM 471/0/1, RISC-V 469/0/4 |
 | Pico 2 (4 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
 | WeAct (16 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
-| PiZero, µOS++ 8.1 | ~/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x (`REPO=`) | 0416:5951 | as above | ARM 471/0/1, RISC-V 469/0/4 (2027-01-01, no patches) |
-| Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2027-01-01, no patches) |
-| WeAct, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2026-12-31) |
+| PiZero, µOS++ 8.1 | ~/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x (`REPO=`) | 0416:5951 | as above | ARM 471/0/1, RISC-V 469/0/4 (2027-01-02, no patches) |
+| Pico 2, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2027-01-02, no patches) |
+| WeAct, µOS++ 8.1 | ~/Downloads/PICO2/mmu-pico2-smp-8.x (`REPO=`) | 2e8a:000c | as above | ARM 219/0, RISC-V 219/0 (2027-01-02, no patches) |
 
 `brd.sh` uses the project it is started from: `REPO=<folder>` if given, else the
 project of the current folder, else the one the script is in. It prints it
@@ -77,17 +77,38 @@ read UART0 over SWD (`rvwords.sh "<VIDPID>" 0x40070018 7`: FR, ILPR, IBRD,
 FBRD, LCR_H, CR; GPIO0/1 CTRL at 0x40028004/0C = 2; pads 0x40038004):
 right values = the link or the terminal, not the firmware.
 
-**When the user's folder is on another branch** (on 2027-01-01 both were on
-`agy-tlb-smmu-shared-8.x`, with other work in progress), do not switch it: clone
+**When the user's folder is on another branch** (since 2027-01-02 both are on
+`agy-tlb-smmu-symdb-8.x`, with other work in progress), do not switch it: clone
 the branch to test from the local `origin` into the scratchpad, `xpm install`, and
 run `REPO=<copy> brd.sh ...`. To commit there, push to that `origin`, then update
 the folder's branch with `git fetch origin smp-8.1:smp-8.1`, which leaves the
-checked-out files alone.
+checked-out files alone. Faster: `git worktree add <scratchpad>/<name> smp-8.1`, a link
+to the project's `xpacks`, a copy of its `build/xpacks` (only if both branches have the same
+pins in `scripts/clone-deps.sh`), then `REPO=<worktree>`. Remove it after the run with
+`git worktree remove --force`. Never two builds in one tree at the same time.
+
+**A bad read starts the last 150 s again.** With several lines of `pass=4008636142`
+the FINAL line can come 10 minutes after the last check (WeAct, RISC-V, 2027-01-02).
+It is not a hang: compare the good lines with the expected count, and wait.
+
+**`WRONG BOARD (0 sectors ...)`** is a chip that does not answer, not another board:
+the power is off, or the probe is on the other board. One OpenOCD `init; shutdown`
+with `set RESCUE 1` shows it (`SWD DPIDR 0x4c013477` is good). Nothing was flashed.
 
 **Times** (2027-01-01): a run takes about 12 minutes on the PiZero and 8 on the
 Pico 2, the flashing (1 to 3 minutes) and the last 150 s included. Build both
 ISAs before the first flash. Arm and then RISC-V, in that order, needed no power
 cycle on either board: the image in the flash sets the mode.
+
+**After the agy tests on the PiZero** the first run of this OS can fail one check,
+`flash: the store is consistent` (Arm 470 / 1): the agy flash store begins lower and
+can write over both directories of this OS's store at `0x10400000`; the UART then
+says `flash check: no valid directory copy`. The run makes a new directory, and the
+next one passes (2027-01-01 and 02). Say so before the run. Any other
+failed check is a real one: read `g_first_fail` and `g_last_fail`.
+
+**Host tests of the two projects: one after the other.** At the same time two
+`shm_cpp` tests failed in one of them, and alone they passed (2027-01-01).
 
 Test only the tree the user means (the one just worked on): no other repo in the same queue without asking. The two probes can run at once. Never open the serial ports unless the user
 says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.

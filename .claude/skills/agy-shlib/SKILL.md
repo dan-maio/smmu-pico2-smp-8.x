@@ -172,8 +172,8 @@ already holds the same modules in its flash gives the restart number on the firs
 
 ## Working rules
 
-- Work in the user's folder, directly on `agy-tlb-smmu-shared-8.x`. Do not switch
-  the branch.
+- This branch is kept as it is. New work goes on `agy-tlb-smmu-symdb-8.x` (since
+  2 January 2027), which has all of it and more: load the skill from there.
 - The loader is the same in `cortex-m33-pico2-smp-8.x`: make each change in both
   projects, and test both.
 - A fault gets a PC test that fails before the fix and passes after it.

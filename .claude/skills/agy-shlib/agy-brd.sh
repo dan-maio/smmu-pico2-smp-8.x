@@ -2,6 +2,8 @@
 # agy-brd.sh <pizero|pico2|weact> <arm|riscv> [reset|build]
 # Agy-ShLib board test: build, flash over SWD, read the counters. It never opens
 # a serial port. "reset": only restart the board and read. "build": only build.
+# Another probe: PROBE="0xc251 0xf001" agy-brd.sh pico2 arm (numbers from lsusb).
+# QUIRK=enable: for a probe that fails on the last block of each transfer.
 B=$1; ISA=$2; MODE=$3
 HERE=$(cd "$(dirname "$0")" && pwd); R=${REPO:-$(cd "$HERE/../../.." && pwd)}
 cd "$R" || exit 1
@@ -10,9 +12,10 @@ case $B in
   pizero) V="0x0416 0x5951"; SIZE=0x1000000; SECT=4096;;
   pico2)  V="0x2e8a 0x000c"; SIZE=0x400000;  SECT=1024;;
   weact)  V="0x2e8a 0x000c"; SIZE=0x1000000; SECT=4096;;
-  *) sed -n '2,4p' "$0"; exit 1;;
+  *) sed -n '2,6p' "$0"; exit 1;;
 esac
-case $ISA in arm) NM=arm-none-eabi-nm;; riscv) NM=riscv-none-elf-nm;; *) sed -n '2,4p' "$0"; exit 1;; esac
+V=${PROBE:-$V}; export QUIRK=${QUIRK:-disable}
+case $ISA in arm) NM=arm-none-eabi-nm;; riscv) NM=riscv-none-elf-nm;; *) sed -n '2,6p' "$0"; exit 1;; esac
 if grep -q agy-weact-arm agy-shlib/CMakePresets.json; then PSRAM=0; else PSRAM=1; fi
 [ $B = pizero ] && WANT=1 || WANT=0
 if [ $PSRAM != $WANT ]; then
@@ -36,7 +39,7 @@ sym () { $NM "$ELF" | awk -v s=$1 '$3==s{print "0x"$1}'; }
 P=$(sym agy_bt_pass); F=$(sym agy_bt_fail); D=$(sym agy_bt_done)
 [ -n "$P" ] && [ -n "$F" ] && [ -n "$D" ] || { echo "no board test in $ELF"; exit 1; }
 pgrep -f "openocd.*$V" >/dev/null && { echo "an openocd already runs on this probe"; exit 1; }
-ocd () { openocd -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid $V" -c "adapter speed ${SPEED:-2000}" \
+ocd () { openocd -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid $V" -c "cmsis-dap quirk $QUIRK" -c "adapter speed ${SPEED:-2000}" \
   -c "set FLASHSIZE $SIZE" -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" "$@"; }
 rescue () { ocd -c "set RESCUE 1" -f target/rp2350.cfg -c "init; shutdown" >/dev/null 2>&1; }
 both () { ocd -c "set USE_CORE { cm0 cm1 }" -c "set USE_SMP 0" -f target/rp2350.cfg -c init "$@" -c shutdown; }
@@ -52,6 +55,7 @@ else
   for t in 1 2 3; do SPEED=$((t > 1 ? 500 : 1000)); rescue
     both -c "targets rp2350.cm0; halt; mww 0x40120158 0; mww 0x40018004 0x01000000; mww 0x40018004 0; rp2350.cm1 arp_examine" \
       -c "reset init" -c "program $ELF verify" -c "reset run" > "$LOG" 2>&1
+    cp "$LOG" "$LOG.try$t"
     grep -q "Verified OK" "$LOG" && break; done; unset SPEED
   grep -q "Verified OK" "$LOG" || { echo "FLASH FAILED, see $LOG"; exit 1; }
   echo "flashed $(date +%T)"

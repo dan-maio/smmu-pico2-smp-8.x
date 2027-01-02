@@ -493,6 +493,14 @@ Each failure is printed as `[test] FAIL`, with the name of the check. Files with
 
 For the WeAct, write `weact` in place of `pico2`. For RISC-V, write `riscv` in place of `arm`.
 
+**Another probe.** The script knows the Debug Probe and the XV-Link of the PiZero. For any other CMSIS-DAP probe, give its two numbers from `lsusb`:
+
+```sh
+PROBE="0x1993 0x2021" QUIRK=enable .claude/skills/agy-shlib/agy-brd.sh pico2 arm
+```
+
+`QUIRK=enable` is for older probes. Use it if the flash stops with `Failed to write memory`, always at the end of a block.
+
 ## 8.3 One Chosen Test, Then the Shell
 
 There is no firmware for one test alone. You use the **shell-only firmware**, put the test on the card, and start it by its name. Here with `app_work`, which needs `libwork`:

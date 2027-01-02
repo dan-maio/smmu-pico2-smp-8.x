@@ -175,8 +175,8 @@ It writes the example modules and the test modules to the main folder of the car
 
 | Board | ISA | Result | Main stack never used (of 12,288 B) |
 |---|---|---|---:|
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **72 passed, 0 failed** (before the 12 newest checks) | **3,444 B** |
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **71 passed, 0 failed** (before the 12 newest checks) | **3,120 B** |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **84 passed, 0 failed** (85 after a restart) | **6,508 B** (after a restart) |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **83 passed, 0 failed** (84 after a restart) | **3,072 B** |
 | WeAct RP2350B (SRAM-only, 2 KB Direct SHM) | ARM | **84 passed, 0 failed** | **3,644 B** |
 | WeAct RP2350B (SRAM-only, 2 KB Direct SHM) | RISC-V | **83 passed, 0 failed** | **3,072 B** |
 | RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | ARM | **84 passed, 0 failed** | **3,644 B** |

@@ -141,11 +141,19 @@ the card, runs them and counts in `agy_bt_pass`, `agy_bt_fail`, `agy_bt_done`.
 .claude/skills/agy-shlib/agy-brd.sh pico2 arm reset    # restart only: one check more, if app_alpha is still in the flash
 ```
 
+Another probe: `PROBE="0xVVVV 0xPPPP"` in front (numbers from `lsusb`). First copy a
+file to RAM and back (`load_image`, `dump_image`, `cmp`), then flash. Seen on 2 January 2027:
+
+- `1993:2021` (LUele CMSIS-DAP, HID) fails on the last block of each transfer: add `QUIRK=enable`; then all is right (14 KB/s).
+- `c251:f001` (Keil CMSIS_DAP) leaves the USB in long transfers; the cause is not known. Do not use it to flash.
+
+The log of each flash try is in `build/agy-bt-<board>-<isa>/agy-brd.log.try1` to `.try3`.
+
 Run the first line, then the second, for each ISA. About one to two minutes each. The script stops when nothing has changed for 90 s.
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 84 / 0 expected (72 / 0 before the 12 newest checks) | 83 / 0 expected (71 / 0) |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 84 / 0 | 83 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | 84 / 0 | 83 / 0 |
 
 The count stays at 0 / 0 for more than 30 s: the card does not answer (UART:

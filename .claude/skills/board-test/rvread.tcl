@@ -3,6 +3,7 @@
 # The xPack OpenOCD rp2350.cfg cannot make the rv0 target: plain DAP + DM regs.
 adapter driver cmsis-dap
 cmsis-dap vid_pid {*}$::env(VIDPID)
+if {[info exists ::env(QUIRK)]} { cmsis-dap quirk $::env(QUIRK) }
 transport select swd
 adapter speed 2000
 swd newdap rp2350 cpu -expected-id 0x4c013477

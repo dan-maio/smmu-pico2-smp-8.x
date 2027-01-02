@@ -572,7 +572,7 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 | **Pico 2 RISC-V (`agy-riscv` / `agy-shell-riscv`)** | **245.5 KB** Flash (`agy-shell-riscv`, leaving **3.5 MB** XIP store), **228 KB** SRAM arena (57 frames) |
 | **PC test suite (`make -C agy-shlib/tests test`)** | **1,844 passed, 0 failed** (including persistent per-ISA Mini-LSM `sym_db`: 37 → 4 SD opens on `app_work`, 191 → 126 on `app_many`) |
 | **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **115 passed, 0 failed** (SRAM only), **117 passed, 0 failed** (8 MB PSRAM, more than 2 KB of the main stack never used); plus interactive `qemu-shell` / `qemu-shell-psram` |
-| **WeAct board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V (2 Jan 2027)** | ARM **84 passed, 0 failed** (stack headroom **3,644 B**), RISC-V **83 passed, 0 failed** (stack headroom **3,072 B**); the Pico 2 passed with 72 and 71 checks, before the 12 newest ones — including live `sym_db` sync & buffered bucketed compaction on real FAT32 microSD |
+| **WeAct board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V (2 Jan 2027)** | ARM **84 passed, 0 failed** (stack headroom **3,644 B**), RISC-V **83 passed, 0 failed** (stack headroom **3,072 B**); the Pico 2 passed the same 84 and 83 checks — including live `sym_db` sync & buffered bucketed compaction on real FAT32 microSD |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

@@ -22,7 +22,7 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | QEMU, Arm, 8 MB PSRAM | 117 passed, 0 failed |
 | RP2350-PiZero and WeAct, Arm | whole board test: 84 passed, 0 failed; after a restart 85 passed, 0 failed |
 | RP2350-PiZero and WeAct, RISC-V | whole board test: 83 passed, 0 failed; after a restart 84 passed, 0 failed |
-| Pico 2 | 72 and 71 passed, 0 failed, before the 12 newest checks (`app_kinds`, `app_dup`) |
+| Pico 2 | 84 and 83 passed, 0 failed (85 and 84 after a restart) |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 

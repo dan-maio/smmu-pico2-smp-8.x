@@ -20,8 +20,8 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | PC (`g++`) | returns 0 (`test_agy_loader`: 1716 passed, 0 failed) |
 | QEMU, Arm, without PSRAM | 101 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 103 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, Arm | whole board test: 72 passed, 0 failed; after a restart (PiZero and Pico 2) 73 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, RISC-V | whole board test: 71 passed, 0 failed; after a restart (PiZero and Pico 2) 72 passed, 0 failed |
+| RP2350-PiZero, Pico 2 and WeAct, Arm | whole board test: 72 passed, 0 failed; after a restart 73 passed, 0 failed |
+| RP2350-PiZero, Pico 2 and WeAct, RISC-V | whole board test: 71 passed, 0 failed; after a restart 72 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 

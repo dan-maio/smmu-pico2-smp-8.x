@@ -1369,8 +1369,9 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "demo app_mt_cpp app_mt_cpp2") == 0,
            "LIVE Cortex-M33 CONCURRENT: demo app_mt_cpp + app_mt_cpp2 (concurrent threads + exceptions + Mode B!)");
 
-    QCHECK(agy::shell_exec_line(sh, "run app_work (libwork)") == 0, "app_work, with the name of its library in ()");
-    QCHECK(agy::shell_exec_line(sh, "app_work p1 p2 (libwork)") == 0, "app_work shorthand with params and (libwork)");
+    QCHECK(agy::shell_exec_line(sh, "run app_work (libwork)") == 0, "app_work, with (libwork) and argc==1 in main()");
+    QCHECK(agy::shell_exec_line(sh, "app_work --expect p1 p2 (libwork)") == 0, "app_work --expect p1 p2 (libwork): main() verifies params & stripped libs");
+    QCHECK(agy::shell_exec_line(sh, "app_work (libwork)") == 0, "app_work (libwork) shorthand without 'run'");
     QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
 
     // 5b. Live Lib -> App mutable variables & App RTTI (dynamic_cast + cross-boundary throw/catch)

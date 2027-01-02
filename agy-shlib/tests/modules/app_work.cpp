@@ -20,7 +20,22 @@ static void* worker(void* p) {
     return nullptr;
 }
 
-int main(int, char**) {
+static bool eq_str(const char* a, const char* b) {
+    if (!a || !b) return false;
+    while (*a && *b && *a == *b) { ++a; ++b; }
+    return *a == '\0' && *b == '\0';
+}
+
+int main(int argc, char** argv) {
+    // Verify execution parameters vs parenthesized shared libs:
+    // - `app_work --expect p1 p2 (libwork)` must deliver argc==4: [app_work, --expect, p1, p2]
+    // - `app_work (libwork)` / `app_work`   must deliver argc==1 (no lib names leaked into argv!)
+    if (argc >= 2 && eq_str(argv[1], "--expect")) {
+        if (argc != 4 || !eq_str(argv[2], "p1") || !eq_str(argv[3], "p2")) return 7;
+    } else if (argc != 1) {
+        return 8;
+    }
+
     Doubler d;
 
     // 1. Normal result.

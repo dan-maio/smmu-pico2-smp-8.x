@@ -380,11 +380,10 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run("app_static") == 0, "static objects inside one another, and in three threads");
     check(run("app_vram") == 0, "1 MB of virtual memory");
 
-    char  a0[] = "app_work", l0[] = "libwork";
-    char* app_av[] = {a0, nullptr};
-    char* lib_av[] = {l0, nullptr};
-    agy_bt_rc = env.run_app(env.ctx, app("app_work", nm), 1, app_av, 1, lib_av);
-    check(agy_bt_rc == 0, "app_work, with the name of its library");
+    agy_bt_rc = agy::shell_exec_line(env, "run app_work (libwork)");
+    check(agy_bt_rc == 0, "app_work, with (libwork) and argc==1");
+    agy_bt_rc = agy::shell_exec_line(env, "app_work --expect p1 p2 (libwork)");
+    check(agy_bt_rc == 0, "app_work --expect p1 p2 (libwork): params vs libs");
     check(run("app_work") == 0, "app_work: virtual calls, exception, threads, 1 MB");
 
 #if defined(__arm__)
@@ -393,7 +392,8 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
 
     // Three libraries that need each other: variables, classes, exceptions in all directions.
     const auto pr0 = env.loader->stats();
-    check(run("app_pair") == 0, "app_pair: three libraries that need each other");
+    check(agy::shell_exec_line(env, "app_pair (libpair_c, libpair_a)") == 0,
+          "app_pair (libpair_c, libpair_a): three libraries that need each other");
     check(run("app_pair2") == 0, "app_pair2: the same three, with a larger variable of the app");
     check(run2("app_pair", "app_pair2") == 0, "app_pair and app_pair2 together");
     check(env.loader->stats().shlib_links <= pr0.shlib_links + 6u, "the three libraries: linked once, and once more for the larger variable");

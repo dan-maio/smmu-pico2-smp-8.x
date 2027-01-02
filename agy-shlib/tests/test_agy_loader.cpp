@@ -1588,53 +1588,123 @@ struct large_rig : rig {
     }
 };
 
-/// Three libraries that need each other and the app: any of them named, in any order. The app
-/// uses the libraries, they use the app, and each library uses the others, both ways.
+/// Three libraries that need each other and the app: any of them named in `(...)`, in any order.
+/// The app uses the libraries, they use the app, and each library uses the others, both ways.
 void combinations(const std::string& dir, uint16_t mach, const std::string& isa) {
-    std::printf("[Test 16 - %s] libraries named in every combination\n", isa.c_str());
+    std::printf("[Test 16 - %s] libraries named in every combination: app [params] (lib1, ...)\n", isa.c_str());
     alignas(4096) static uint8_t arena[512 * 1024];
     uint32_t n = 0u, right = 0u, imports = 0u;
     for (int code = 0; code < 64; ++code) { // three places, each: a, b, c or nothing
-        const char* args[4] = {"app_pair"};
-        int         argc    = 1;
-        bool        good    = true;
-        const char* lib[3]  = {"libpair_a", "libpair_b", "libpair_c"};
+        std::vector<std::string> picked;
+        bool good = true;
+        const char* lib[3] = {"libpair_a", "libpair_b", "libpair_c"};
         for (int p = 0, c = code; p < 3; ++p, c /= 4) {
             if (c % 4 == 3) { good = good && (p == 2 || c / 4 % 4 == 3); continue; }
-            for (int k = 1; k < argc; ++k) good = good && std::strcmp(args[k], lib[c % 4]) != 0;
-            args[argc++] = lib[c % 4];
+            for (const auto& s : picked) good = good && (s != lib[c % 4]);
+            picked.emplace_back(lib[c % 4]);
         }
         if (!good) continue;
         ++n;
         agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
         auto g = std::make_unique<pair_rig>(dir, isa);
         g->boot(1u, mach, 0u);
-        app_instance* a  = nullptr;
+
+        // Alternate `run app_pair (lib1, ...)` and direct `app_pair p1 p2 (lib1, ...)`
+        std::string cmd = (n % 2u == 0u) ? "run app_pair" : "app_pair p1 p2";
+        if (!picked.empty()) {
+            cmd += " (";
+            for (size_t k = 0; k < picked.size(); ++k) {
+                if (k > 0) cmd += ", ";
+                cmd += picked[k];
+            }
+            cmd += ")";
+        }
+
+        struct rctx_t {
+            pair_rig*                rig;
+            status                   st{status::io_error};
+            uint32_t                 nlibs{0};
+            uint32_t                 imports{0};
+            bool                     right{false};
+            std::vector<std::string> got_argv;
+            std::vector<std::string> got_libs;
+        } rctx{};
+        rctx.rig = g.get();
+
+        agy::shell_env env{};
+        env.machine = mach;
+        env.loader  = &g->eng;
+        env.ctx     = &rctx;
+        env.sd_list = [](void* c, void (*cb)(const char*, uint32_t, void*), void* u) noexcept -> bool {
+            for (const auto& f : static_cast<rctx_t*>(c)->rig->sd.files) {
+                cb(f.name.c_str(), static_cast<uint32_t>(f.bytes.size()), u);
+            }
+            return true;
+        };
+        env.run_app = [](void* c, const char* nm, int app_argc, char** app_argv,
+                         int lib_count, char** lib_names) noexcept -> int {
+            auto* r = static_cast<rctx_t*>(c);
+            for (int i = 0; i < app_argc && app_argv; ++i) r->got_argv.emplace_back(app_argv[i]);
+            for (int i = 0; i < lib_count && lib_names; ++i) r->got_libs.emplace_back(lib_names[i]);
+            app_instance* a = nullptr;
+            r->st = r->rig->eng.load_app(nm, a, 8192u, 8192u, lib_count, lib_names);
+            if (r->st == status::ok && a) {
+                r->nlibs = a->nlibs;
+                for (uint32_t i = 0u; i < a->nlibs; ++i) r->imports += a->libs[i]->hdr->import_count;
+                r->right = r->rig->right();
+                r->rig->eng.unload_app(a);
+                return 0;
+            }
+            return -1;
+        };
+
         not_named.clear();
-        const auto    st = g->eng.load_app(g->app("").c_str(), a, 8192u, 8192u, argc, args);
-        uint32_t      im = 0u;
-        for (uint32_t i = 0u; a && i < a->nlibs; ++i) im += a->libs[i]->hdr->import_count;
-        if (n == 1u) imports = im;
-        const bool ok = st == status::ok && a && a->nlibs == 3u && g->right() && im == imports && g->eng.stats().shlib_links == 3u &&
-                        not_named.size() == (argc == 1 ? 0u : static_cast<size_t>(4 - argc)); // each one once
+        const int rc = agy::shell_exec_line(env, cmd.c_str());
+        if (n == 1u) imports = rctx.imports;
+        const std::vector<std::string> exp_argv =
+            (n % 2u == 0u) ? std::vector<std::string>{"app_pair"}
+                           : std::vector<std::string>{"app_pair", "p1", "p2"};
+        const bool ok = rc == 0 && rctx.st == status::ok && rctx.nlibs == 3u && rctx.right &&
+                        rctx.imports == imports && g->eng.stats().shlib_links == 3u &&
+                        rctx.got_argv == exp_argv && rctx.got_libs == picked &&
+                        not_named.size() == (picked.empty() ? 0u : (3u - picked.size()));
         right += ok;
-        if (!ok) std::printf("  wrong: %s %s %s\n", argc > 1 ? args[1] : "-", argc > 2 ? args[2] : "-", argc > 3 ? args[3] : "-");
-        if (a) g->eng.unload_app(a);
+        if (!ok) std::printf("  wrong cmd='%s'\n", cmd.c_str());
     }
     std::printf("  %u combinations, %u right\n", n, right);
-    CHECK(n == 16u && right == 16u, "any names in any order: every address is right");
+    CHECK(n == 16u && right == 16u, "any parenthesized lib names in any order: every address and argv is right");
 }
 
-/// The arguments of an app name its libraries: only those files are read.
+/// Parenthesized shared libraries `app [p1 ...] (lib1, ...)`: only those files are read,
+/// while unparenthesized execution parameters stay strictly in main()'s argv.
 void named(const std::string& dir, uint16_t mach, const std::string& isa) {
-    std::printf("[Test 15 - %s] the arguments name the libraries\n", isa.c_str());
+    std::printf("[Test 15 - %s] app [params] (lib1, ...) separates params from named libs\n", isa.c_str());
     alignas(4096) static uint8_t arena[512 * 1024];
     agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
-    const std::string app = "app_work-" + isa + ".elf";
+    const std::string app  = "app_work-" + isa + ".elf";
     const std::string full = "LIBWORK-" + isa + ".lib";
     uint32_t          opens[5]{}, bound[5]{};
-    const char*       args[5][4] = {{"app_work"}, {"app_work", "libwork"}, {"app_work", "-v", full.c_str(), "x"}, {"app_work", "libno", "12"}, {"app_work", "libdsp"}};
-    const int         argc[5]    = {1, 2, 4, 3, 2};
+    const std::string cmds[5] = {
+        "app_work",
+        "app_work (libwork)",
+        "run app_work -v x (" + full + ")",
+        "app_work libwork 12",       // unparenthesized 'libwork' is a main() param, NOT a library!
+        "app_work p1 (libdsp)",      // wrong library in (): others are searched too
+    };
+    const std::vector<std::string> exp_argv[5] = {
+        {"app_work"},
+        {"app_work"},
+        {"app_work", "-v", "x"},
+        {"app_work", "libwork", "12"},
+        {"app_work", "p1"},
+    };
+    const std::vector<std::string> exp_libs[5] = {
+        {},
+        {"libwork"},
+        {full},
+        {},
+        {"libdsp"},
+    };
     for (int i = 0; i < 5; ++i) {
         auto g = std::make_unique<large_rig>(mach, isa);
         for (const auto& e : std::filesystem::directory_iterator(dir)) {
@@ -1643,22 +1713,60 @@ void named(const std::string& dir, uint16_t mach, const std::string& isa) {
             if (n == app || (n.size() > s.size() && n.compare(n.size() - s.size(), s.size(), s) == 0)) CHECK(g->add(dir, n), n.c_str());
         }
         g->start();
-        app_instance* a = nullptr;
+
+        struct nctx_t {
+            large_rig*               rig;
+            status                   st{status::io_error};
+            uint32_t                 nlibs{0};
+            uint32_t                 bound{0};
+            std::vector<std::string> got_argv;
+            std::vector<std::string> got_libs;
+        } nctx{};
+        nctx.rig = g.get();
+
+        agy::shell_env env{};
+        env.machine = mach;
+        env.loader  = &g->eng;
+        env.ctx     = &nctx;
+        env.sd_list = [](void* c, void (*cb)(const char*, uint32_t, void*), void* u) noexcept -> bool {
+            for (const auto& f : static_cast<nctx_t*>(c)->rig->sd.files) {
+                cb(f.name.c_str(), static_cast<uint32_t>(f.bytes.size()), u);
+            }
+            return true;
+        };
+        env.run_app = [](void* c, const char* nm, int app_argc, char** app_argv,
+                         int lib_count, char** lib_names) noexcept -> int {
+            auto* x = static_cast<nctx_t*>(c);
+            for (int k = 0; k < app_argc && app_argv; ++k) x->got_argv.emplace_back(app_argv[k]);
+            for (int k = 0; k < lib_count && lib_names; ++k) x->got_libs.emplace_back(lib_names[k]);
+            app_instance* a = nullptr;
+            x->st = x->rig->eng.load_app(nm, a, 8192u, 8192u, lib_count, lib_names);
+            if (x->st == status::ok && a) {
+                x->nlibs = a->nlibs;
+                x->bound = x->rig->bound(*a);
+                x->rig->eng.unload_app(a);
+                return 0;
+            }
+            return -1;
+        };
+
         not_named.clear();
-        const auto    st = g->eng.load_app(app.c_str(), a, 8192u, 8192u, argc[i], args[i]);
-        const bool    wrong = i == 4; // another library is named
-        CHECK(wrong ? not_named == std::vector<std::string>{"libwork-" + isa + ".lib"} : not_named.empty(), "a message only for a library that is not named");
-        CHECK(st == status::ok && a && a->nlibs == 1u, (std::string("app_work: ") + status_name(st) + " " + g->eng.last_symbol()).c_str());
-        if (!a) return;
+        const int  rc    = agy::shell_exec_line(env, cmds[i].c_str());
+        const bool wrong = (i == 4);
+        CHECK(wrong ? not_named == std::vector<std::string>{"libwork-" + isa + ".lib"} : not_named.empty(),
+              "a message only for a library that is not named in ()");
+        CHECK(rc == 0 && nctx.st == status::ok && nctx.nlibs == 1u,
+              (std::string("app_work: ") + status_name(nctx.st) + " " + g->eng.last_symbol()).c_str());
+        CHECK(nctx.got_argv == exp_argv[i] && nctx.got_libs == exp_libs[i],
+              "main() argv and loader lib_names strictly separated");
         opens[i] = g->sd.opens;
-        bound[i] = g->bound(*a);
-        g->eng.unload_app(a);
+        bound[i] = nctx.bound;
         CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
     }
-    std::printf("  files opened: %u without a name, %u with it\n", opens[0], opens[1]);
-    CHECK(opens[1] <= 7u && opens[2] == opens[1] && opens[0] > 30u, "only the app and its library are read");
-    CHECK(opens[3] == opens[0], "other arguments change nothing");
-    CHECK(opens[4] <= opens[0], "a wrong library: the others are searched too");
+    std::printf("  files opened: %u without (), %u with (libwork)\n", opens[0], opens[1]);
+    CHECK(opens[1] <= 7u && opens[2] == opens[1] && opens[0] > 30u, "only the app and its () library are read");
+    CHECK(opens[3] == opens[0], "unparenthesized 'libwork' is treated as main() param, not a library");
+    CHECK(opens[4] <= opens[0], "a wrong library in (): the others are searched too");
     CHECK(bound[0] > 0u && bound[1] == bound[0] && bound[2] == bound[0] && bound[3] == bound[0] && bound[4] == bound[0], "the same result each time");
 }
 

@@ -97,8 +97,12 @@ guard_test (const char* app, bool guest)
       const int rc = app_run_rc (app, how);
       check (rc == -kSigFault, ST_MSG ("%s %s: a fault in a file transfer ends it (exit %d)", app, how, rc));
     }
+  /* The check of the pointer ends both apps before the card is used. So the
+   * restart of the card that follows a fault in a transfer is asked for here:
+   * the next transfer does it, with the card's lock held. */
+  tlb_sd_reset_req = 1u;
   const int rc = app_run_rc (ST_NATIVE ("files"));
-  check (rc == 0, ST_MSG ("files work after it (%d failed)", rc));
+  check (rc == 0 && tlb_sd_reset_req == 0u, ST_MSG ("files work after it (%d failed)", rc));
   (void)run_shell_cmd ("rm GUARD.TMP");
 }
 

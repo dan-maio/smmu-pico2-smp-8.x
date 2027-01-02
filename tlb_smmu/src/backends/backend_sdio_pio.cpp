@@ -1083,7 +1083,9 @@ extern "C"
 
     /* Read MBR sector 0 via 4-bit PIO SDIO and locate Partition 2 (0x82)! */
     uint8_t mbr[512] __attribute__ ((aligned (4)));
-    if (tlb_sd_read_sectors (0u, 1u, mbr) != 0)
+    /* Not tlb_sd_read_sectors (): a restart (sd_reset_if_asked ()) comes here
+     * with the card's lock, and the lock cannot be taken twice. */
+    if (sd_read_raw (0u, 1u, mbr) != 0)
       return -27;
 
     if (max_swap_bytes == 0u || max_swap_bytes > (1024u << 20))

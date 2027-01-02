@@ -234,7 +234,7 @@ sync && sudo umount /mnt/rp2350sd
 | **Host PC (`make -C agy-shlib/tests test`)** | ARM + RISC-V `ET_REL` | **1,844 passed, 0 failed** | Identical in both repos; includes `agy_shm` (2 KB & 512 KB), `spawn`/`wait`/`kill`/`shm`, `app_prod`/`app_cons`, and `sym_db` (`app_work` **37 → 4**, `app_many` **191 → 126**) |
 | **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **115 passed, 0 failed** | Real `fat32.cpp` SD image + **2 KB Direct SHM** + 32 MB VRAM; more than 2 KB of the main stack never used |
 | **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **117 passed, 0 failed** | **512 KB Direct SHM** + 256 MB VRAM + Tiered Swap; more than 2 KB of the main stack never used |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **84 passed, 0 failed** (85 after a restart) | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **6,508 B** (after a restart) (of 12,288 B) |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **84 passed, 0 failed** (85 after a restart) | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,644 B** (of 12,288 B) |
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **83 passed, 0 failed** (84 after a restart) | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,072 B** (of 12,288 B) |
 | **WeAct RP2350B** (16 MB Flash, SRAM-only) | ARM Cortex-M33 | **84 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,644 B** (of 12,288 B) |
 | **WeAct RP2350B** (16 MB Flash, SRAM-only) | RISC-V Hazard3 | **83 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,072 B** (of 12,288 B) |

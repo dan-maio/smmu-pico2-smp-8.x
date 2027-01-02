@@ -577,7 +577,7 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
 
 | Board | ISA | Result | Main Stack Never Used (of 12,288 B) |
 |---|---|---|---:|
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **84 passed, 0 failed** (85 after a restart) | **6,508 B** (after a restart) |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **84 passed, 0 failed** (85 after a restart) | **3,644 B** |
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **83 passed, 0 failed** (84 after a restart) | **3,072 B** |
 | **WeAct RP2350B** (16 MB Flash, SRAM-only) | ARM Cortex-M33 | **84 passed, 0 failed** | **3,644 B** |
 | **WeAct RP2350B** (16 MB Flash, SRAM-only) | RISC-V Hazard3 | **83 passed, 0 failed** | **3,072 B** |

@@ -144,7 +144,9 @@ the card, runs them and counts in `agy_bt_pass`, `agy_bt_fail`, `agy_bt_done`.
 Another probe: `PROBE="0xVVVV 0xPPPP"` in front (numbers from `lsusb`). First copy a
 file to RAM and back (`load_image`, `dump_image`, `cmp`), then flash. Seen on 2 January 2027:
 
+- `1a86:8011` (WCH-Link, CMSIS-DAP mode) works without a special setting, all four runs passed. Slow (9 to 11 KB/s): flash and verify take 3 to 4 minutes, and the UART is silent until the verify ends.
 - `1993:2021` (LUele CMSIS-DAP, HID) fails on the last block of each transfer: add `QUIRK=enable`; then all is right (14 KB/s).
+  Its original firmware has no serial port in Linux (wrong interfaces in the CDC Union descriptor) and sets the speed one step late. Both faults were repaired in the firmware of the two probes here; flashing was not tested again after that.
 - `c251:f001` (Keil CMSIS_DAP) leaves the USB in long transfers; the cause is not known. Do not use it to flash.
 
 The log of each flash try is in `build/agy-bt-<board>-<isa>/agy-brd.log.try1` to `.try3`.

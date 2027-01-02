@@ -390,7 +390,7 @@ agy-arm:/# wait
 | PC, both projects | **1,844 passed, 0 failed** | |
 | QEMU, Arm, without PSRAM | **115 passed, 0 failed** | more than 2 KB |
 | QEMU, Arm, 8 MB PSRAM | **117 passed, 0 failed** | more than 2 KB |
-| Pico 2, Arm | **84 passed, 0 failed** (85 after a restart) | 6,508 B (after a restart) |
+| Pico 2, Arm | **84 passed, 0 failed** (85 after a restart) | 3,644 B |
 | Pico 2, RISC-V | **83 passed, 0 failed** (84 after a restart) | 3,072 B |
 | WeAct RP2350B, Arm | **84 passed, 0 failed** | 3,644 B |
 | WeAct RP2350B, RISC-V | **83 passed, 0 failed** | 3,072 B |

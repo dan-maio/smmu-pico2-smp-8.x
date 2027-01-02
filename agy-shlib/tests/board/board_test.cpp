@@ -8,6 +8,7 @@
 #include "core/cpp_runtime.hpp"
 #include "core/atomic_rt.hpp"
 #include "core/mem_mgr.hpp"
+#include "core/tlb_tables.hpp"
 #include "core/sd_fat_cache.hpp"
 #include "core/wait_list.hpp"
 #include "fat32.h"
@@ -35,6 +36,7 @@ volatile int agy_bt_fail_rc = 0;          // the same, at the first failure
 struct agy_module { const char* name; const uint8_t* begin; const uint8_t* end; };
 extern const agy_module agy_modules[];
 extern const uint32_t agy_module_count;
+extern char __agy_arena_start[], __agy_arena_end[];
 }
 
 namespace agy {
@@ -255,6 +257,35 @@ bool crowd(reloc::loader_engine& eng, const char* a, const char* b) noexcept {
     return ok;
 }
 
+// What option -p prints: each real address is in the SRAM for apps, and has the bytes of the virtual one.
+bool report_is_right(shell_env& env, const char* name) noexcept {
+    static uint32_t in_sram, bad;
+    in_sram = bad = 0u;
+    reloc::app_instance* app = nullptr;
+    if (env.loader->load_app(name, app, 1024u, 0u) != reloc::status::ok) return false;
+    load_report_env re{};
+    re.write   = [](void*, const char* s) noexcept { std::printf("%s", s); };
+    re.page_of = [](void* space, uint32_t va) noexcept {
+        const page_place p = tlb_page_place(space, va);
+        if (p.where == page_place::unmapped) ++bad;
+        if (p.where != page_place::sram) return p;
+        ++in_sram;
+        uint8_t b[64]{};
+        if (p.real < reinterpret_cast<uintptr_t>(__agy_arena_start) ||
+            p.real >= reinterpret_cast<uintptr_t>(__agy_arena_end) ||
+            tlb_read(static_cast<tlb_space_t*>(space), va, b, sizeof(b)) != TLB_OK ||
+            std::memcmp(b, reinterpret_cast<const void*>(p.real), sizeof(b)) != 0) {
+            ++bad;
+        }
+        return p;
+    };
+    re.tlb_entries  = TLB_ENTRIES_PER_CPU;
+    re.xip_cache_kb = 16u;
+    print_load_report(*env.flash, *app, env.loader->last_load(), re);
+    env.loader->unload_app(app);
+    return in_sram > 0u && bad == 0u;
+}
+
 // Threads of apps: 48, or fewer if the SRAM ends first. Then one more is refused and nothing is lost.
 bool many_threads() noexcept {
     static std::atomic<uint32_t> ran;
@@ -430,6 +461,10 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
           "app_var and app_var2 together (per-ASID variable isolation)");
     check(run("app_var_big") == 0, "variable of the app with 3 pages");
     check(run2("app_var", "app_var_big") == 0, "app_var and app_var_big together");
+    check(report_is_right(env, app("app_var_big", nm)) && report_is_right(env, app("app_var", nm)),
+          "option -p: real addresses hold the virtual data");
+    check(agy::shell_exec_line(env, "run -p app_var") == 0 && agy::shell_exec_line(env, "demo -p app_var app_var2") == 0 &&
+          agy::shell_exec_line(env, "spawn -w -p app_var app_var2") == 0, "option -p with run, demo and spawn");
     check(run("app_var_sec") != 0 && std::strcmp(env.loader->last_symbol(), "app_var") == 0,
           "variable of the app inside a section with others: refused");
     // The same app twice: two copies, each with its own variables; both stay for the next time.

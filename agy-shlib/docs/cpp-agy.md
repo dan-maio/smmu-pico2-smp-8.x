@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 1695 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 92 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 94 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 65 passed, 0 failed; after a restart 66 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 64 passed, 0 failed; after a restart 65 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 1706 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 96 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 98 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 67 passed, 0 failed; after a restart 68 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 66 passed, 0 failed; after a restart 67 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -513,7 +513,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With all tests of section 12: **92 and 94 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With all tests of section 12: **92 and 98 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -542,7 +542,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With all tests of section 12: **Arm 65 passed, RISC-V 64**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
+With all tests of section 12: **Arm 67 passed, RISC-V 66**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 

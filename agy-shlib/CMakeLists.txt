@@ -25,7 +25,7 @@ endif ()
 
 set (BOARD_PROFILE "pico2" CACHE STRING "pico2 (4 MB Flash) or weact-rp2350 (16 MB Flash)")
 set (SYS_KHZ 250000 CACHE STRING "RP2350 system clock, kHz")
-set (SD_SPI_MHZ 12 CACHE STRING "SPI0 microSD clock, MHz")
+set (SD_SPI_MHZ 25 CACHE STRING "SPI0 microSD clock, MHz. Above 12 it is tested at the start; if the card fails, 12 is used")
 option (PICO2_NO_PSRAM "Disable QMI PSRAM probing (ON for Pico 2 / WeAct; OFF for PSRAM boards)" ON)
 option (SD_PIO_SDIO "Use PIO0 4-bit SDIO instead of SPI0" OFF)
 
@@ -156,6 +156,7 @@ add_executable (${FW_NAME}
   "${PROJECT_SOURCE_DIR}/core/atomic_rt.cpp"
   "${PROJECT_SOURCE_DIR}/core/wait_list.cpp"
   "${PROJECT_SOURCE_DIR}/core/sd_fat_cache.cpp"
+  "${PROJECT_SOURCE_DIR}/core/load_report.cpp"
   "${PROJECT_SOURCE_DIR}/core/sym_db.cpp"
   "${PROJECT_SOURCE_DIR}/core/flash_store.cpp"
   "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"

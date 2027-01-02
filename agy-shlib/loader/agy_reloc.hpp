@@ -151,12 +151,25 @@ struct shlib_handle {
     uint32_t         epoch;          ///< Load during which it was last checked against the card
     bool             in_use;
     bool             linking;        ///< Being linked now: no copy in the flash yet
+    bool             linked;         ///< Linked during the present load; else its copy was in the flash
     uint8_t          link_low;       ///< Lowest depth of the search that it reaches, itself or through others
     uint8_t          link_pos;       ///< 1, 2, ... in the order in which the searches ended; 0: not yet
     uint8_t          dir_index;      ///< Its entry in the directory of the flash store
     const obj_info&  info() const noexcept { return linking ? static_cast<const obj_info&>(*work) : *hdr; }
     const char*      name() const noexcept { return info().name; }
 };
+
+/// What the last load did, for print_load_report().
+struct load_info {
+    uint32_t linked_libs;      ///< Bit a: libs[a] was linked now; else its copy was in the flash
+    uint32_t card_hits;        ///< Sectors found in the cache of the card, and read from it
+    uint32_t card_reads;
+    uint32_t db_lookups;       ///< Names looked up in the symbol database, and found
+    uint32_t db_hits;
+    uint16_t card_cache_bytes; ///< 0: not used
+    bool     card_cache_ext;   ///< In the PSRAM
+};
+static_assert(kMaxAttachedLibs <= 32u, "linked_libs has one bit for each library");
 
 /// Active running app instance (owns dynamic SRAM globals/heap/stack & ASID space).
 struct app_instance {
@@ -331,6 +344,9 @@ public:
                          std::string_view name, uint32_t& out_addr,
                          bool* out_is_data = nullptr) const noexcept;
 
+    /// Of the last load_app(), until the next one begins.
+    const load_info& last_load() const noexcept { return load_; }
+
     /// The symbol that made the last load fail with status::data_import.
     const char* last_symbol() const noexcept { return last_symbol_; }
 
@@ -415,6 +431,8 @@ private:
     status   link_group(shlib_handle* const* members, uint32_t n) noexcept;
     status   lib_defines(const char* lib_name, std::string_view sym, bool& defines) noexcept;
     bool     hold(uint32_t extent_off) noexcept;
+    void          count_caches(load_info& out) const noexcept;
+    void          end_count(const app_instance& app) noexcept;
     /// True while the flash store still holds the copy that `sh` describes.
     bool          is_resident(const shlib_handle& sh) const noexcept;
     shlib_handle* free_handle() noexcept;
@@ -463,6 +481,7 @@ private:
     uint32_t      card_named_{0}; ///< The first ones: named by the arguments of the app
     bool          card_listed_{false};
     uint32_t      epoch_{0};
+    load_info     load_{}; ///< While load_app() runs: the counters of the caches at its start
     uint32_t      link_seq_{0};
     uint32_t      holds_[kMaxShlibs]{}; ///< Extents that stay until the end of ensure_shlib_impl
     uint32_t      hold_count_{0};

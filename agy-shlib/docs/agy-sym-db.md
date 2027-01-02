@@ -571,15 +571,15 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
   - Verified simultaneous coexistence of `SYMA_A.IDX` (ARM) and `SYMR_A.IDX` (RISC-V) on the same SD card, single-pass and 16-bucket compaction A/B flips, simulated power-cut recovery (torn WAL tail + corrupted inactive base), external PC add/delete sync, 30-line `symdb dump` pager (`Space` continue + `'q'` quit), and **0 bytes** leaked SRAM.
   - Verified a **full card**: a new library that does not fit makes the database `NOT COMPLETE`, a deleted one is no longer offered, `app_work` still starts (by the search of all libraries), and the next sync with free room completes the database. Verified 75 libraries, so more than one block of the module table, also after a restart.
 - **Live ARM Cortex-M33 QEMU Suite (`make -C agy-shlib/tests qemu-test`, 62 real ARM modules on real `fat32.cpp`):**
-  - **SRAM-only (32 MB VRAM):** **92 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 62 modules and 2,411 symbols, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
-  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **94 passed, 0 failed**, about 2 KB of the main stack never used.
+  - **SRAM-only (32 MB VRAM):** **96 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 62 modules and 2,411 symbols, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
+  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **98 passed, 0 failed**, about 2 KB of the main stack never used.
 - **Live RP2350 Hardware Board Self-Test Suite (`-DAGY_BOARD_TEST=ON`, 2 January 2027, verified over OpenOCD SWD on real FAT32 microSD cards holding ~138 coexisting `agy-shlib` + `unix-lite` binaries including `huge-*.elf`):**
 
 | Board | ISA | Result | Main Stack Never Used (of 12,288 B) |
 |---|---|---|---:|
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **65 passed, 0 failed** | **3,452 B** |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **64 passed, 0 failed** | **3,120 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **65 passed, 0 failed** | **3,452 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **64 passed, 0 failed** | **3,120 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **67 passed, 0 failed** | **3,444 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **66 passed, 0 failed** | **3,120 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **67 passed, 0 failed** | **3,444 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **66 passed, 0 failed** | **3,120 B** |
 
 *(ARM includes one extra hardware check over RISC-V: `LDREX`/`STREX` reservation across virtual memory. All 4 hardware configurations passed with 0 bytes SRAM leaked and ~15 s cold buffered bucketed compaction on SRAM-only Pico 2.)*

@@ -33,6 +33,10 @@ extern "C"
 #define SD_SPI_MHZ 12
 #endif
 
+/* The card starts at this speed. A higher SD_SPI_MHZ is used only if the
+ * card passes sd_fast_works () at the first start. */
+#define SD_SPI_SAFE_MHZ 12
+
 namespace
 {
   using rp2350::reg;
@@ -70,6 +74,8 @@ namespace
   constexpr uint32_t kPadSlewFast  = 1u << 0;
 
   bool           g_sdhc         = false;
+  enum : uint8_t { FAST_UNKNOWN, FAST_OK, FAST_NO };
+  uint8_t        g_fast         = FAST_UNKNOWN; /* does SD_SPI_MHZ work? */
   bool           g_led_phase    = true;
   uint32_t       g_led_last_cyc = 0u;
   tlb_sd_stats_t g_sd_stats     = { 0u, 0u, 0u };
@@ -471,6 +477,51 @@ extern "C"
     return ok ? 0 : -3;
   }
 
+  /* Does the card work at SD_SPI_MHZ? A pattern is written at that speed and
+   * read back at the safe one, then 64 KB are read at that speed: each byte
+   * must be right. lba: two sectors that may be written (the start of the
+   * swap, before its first use), or else only read. At the first start only. */
+  static bool
+  sd_fast_works (uint32_t lba, bool may_write)
+  {
+    constexpr uint32_t fast = static_cast<uint32_t> (SD_SPI_MHZ) * 1000000u;
+    constexpr uint32_t safe = static_cast<uint32_t> (SD_SPI_SAFE_MHZ) * 1000000u;
+    uint8_t want[1024], got[1024];
+    if (may_write)
+      {
+        uint32_t x = 0x2545F491u;
+        for (uint32_t i = 0u; i < sizeof (want); ++i)
+          {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            want[i] = (i & 64u) ? ((i & 1u) ? 0xAAu : 0x55u)
+                                : static_cast<uint8_t> (x);
+          }
+        (void)spi1_set_baud (fast);
+        if (sd_write_raw (lba, 2u, want) != 0)
+          return false;
+        (void)spi1_set_baud (safe);
+        if (sd_read_raw (lba, 2u, got) != 0
+            || std::memcmp (want, got, sizeof (want)) != 0)
+          return false;
+      }
+    else if (sd_read_raw (lba, 2u, want) != 0)
+      return false;
+
+    (void)spi1_set_baud (fast);
+    for (uint32_t k = 0u; k < 64u; ++k)
+      {
+        std::memset (got, 0, sizeof (got));
+        const bool ok = (k & 1u) ? sd_read_raw (lba, 1u, got) == 0
+                                       && sd_read_raw (lba + 1u, 1u, got + 512u) == 0
+                                 : sd_read_raw (lba, 2u, got) == 0;
+        if (!ok || std::memcmp (want, got, sizeof (want)) != 0)
+          return false;
+      }
+    return true;
+  }
+
   /* The card has a lock of its own (SIO spinlock 30, interrupts masked):
    * a file transfer does not hold tlb_port_lock (), so the other core's
    * page-table hits and misses go on meanwhile. Order: tlb_port_lock ()
@@ -624,7 +675,11 @@ extern "C"
         sd_deselect ();
       }
 
-    out->spi_hz = spi1_set_baud (static_cast<uint32_t> (SD_SPI_MHZ) * 1000000u);
+    constexpr uint32_t start_mhz
+        = SD_SPI_MHZ < SD_SPI_SAFE_MHZ ? SD_SPI_MHZ : SD_SPI_SAFE_MHZ;
+    out->spi_hz = spi1_set_baud (
+        static_cast<uint32_t> (g_fast == FAST_OK ? SD_SPI_MHZ : start_mhz)
+        * 1000000u);
 
     uint8_t mbr[512];
     if (tlb_sd_read_sectors (0u, 1u, mbr) != 0)
@@ -654,6 +709,14 @@ extern "C"
                 break;
               }
           }
+      }
+    if (SD_SPI_MHZ > SD_SPI_SAFE_MHZ && g_fast == FAST_UNKNOWN)
+      {
+        const bool swap = out->ready != 0u;
+        g_fast = sd_fast_works (swap ? out->swap_lba : 0u, swap) ? FAST_OK
+                                                                : FAST_NO;
+        /* Start the card again: at the speed that works. */
+        return tlb_sd_init (out, max_swap_bytes);
       }
     sd_led_idle ();
     return out->spi_hz ? 0 : -15;

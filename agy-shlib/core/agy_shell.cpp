@@ -60,12 +60,14 @@ int cmd_help(shell_env& env) noexcept {
         "  rm <name | pattern>    Delete file(s) from microSD (exact name, *, *.elf, ...)\n",
         "  run <app> [p1 ...] [(lib1, ...)]  Load & run app with main() params p1..pn and\n"
         "                         optional shared libs in () (e.g. 'run app_work p1 (libwork)')\n"
+        "  run -p <app> ...       The same, and print the addresses and caches of the app and its libs\n"
         "  <app> [p1 ...] [(lib1, ...)]      Shorthand for 'run <app> ...' when <app> is on SD\n",
-        "  spawn [-w] <a1> [a2 ...]          Launch apps concurrently in background (-w: wait);\n"
+        "  spawn [-w] [-p] <a1> [a2 ...]     Launch apps concurrently in background (-w: wait,\n"
+        "                         -p: print addresses and caches);\n"
         "                         use ';' for per-app params: 'spawn a1 p1 (l1) ; a2 p2'\n",
         "  wait [pid | all]       Wait for background spawned job(s) to finish\n",
         "  kill <pid|name|all>    Signal background job(s) to stop (agy_should_stop())\n",
-        "  demo [app1 app2]       Concurrent two-app demo (default: app_alpha + app_beta)\n",
+        "  demo [-p] [app1 app2]  Concurrent two-app demo (default: app_alpha + app_beta)\n",
         "  ps                     List active & background jobs (PID, ASID, state, libs)\n",
         "  libs                   List single-copy Flash XIP shared libs & SRAM veneers\n",
         "  shm [rm <name>|clear]  Inspect or manage Direct Shared RAM & Virtual TLB SHM\n",
@@ -746,6 +748,27 @@ bool sd_has_file_ci(shell_env& env, const char* target) noexcept {
     return ctx.found;
 }
 
+/// True, and `s` is after it, if the line goes on with the option `opt`.
+bool take_option(const char*& s, const char* opt) noexcept {
+    while (*s == ' ' || *s == '\t') ++s;
+    const size_t n = std::strlen(opt);
+    if (std::strncmp(s, opt, n) != 0 || (s[n] != ' ' && s[n] != '\t' && s[n] != '\0')) return false;
+    s += n;
+    while (*s == ' ' || *s == '\t') ++s;
+    return true;
+}
+
+/// Option -p, for one command.
+struct report_scope {
+    shell_env& env;
+    const bool on;
+    report_scope(shell_env& e, bool want) noexcept : env(e), on(want && e.report_loads) {
+        if (on) env.report_loads(env.ctx, true);
+    }
+    ~report_scope() noexcept { if (on) env.report_loads(env.ctx, false); }
+    report_scope(const report_scope&) = delete;
+};
+
 int exec_parsed_app(shell_env& env, const char* spec) noexcept {
     if (!env.run_app) {
         sh_printf(env, "run: app launcher unavailable\n");
@@ -767,19 +790,14 @@ int cmd_spawn(shell_env& env, const char* rest) noexcept {
         return -1;
     }
     while (*rest == ' ' || *rest == '\t') ++rest;
-    bool wait_all = false;
-    if ((std::strncmp(rest, "-w", 2) == 0 && (rest[2] == ' ' || rest[2] == '\t' || rest[2] == '\0'))) {
-        wait_all = true;
-        rest += 2;
-        while (*rest == ' ' || *rest == '\t') ++rest;
-    } else if ((std::strncmp(rest, "--wait", 6) == 0 &&
-                (rest[6] == ' ' || rest[6] == '\t' || rest[6] == '\0'))) {
-        wait_all = true;
-        rest += 6;
-        while (*rest == ' ' || *rest == '\t') ++rest;
+    bool wait_all = false, print = false;
+    for (;;) {
+        if (take_option(rest, "-w") || take_option(rest, "--wait")) wait_all = true;
+        else if (take_option(rest, "-p")) print = true;
+        else break;
     }
     if (!*rest) {
-        sh_printf(env, "usage: spawn [-w] <app1> [app2 ...]  |  spawn [-w] <app1> [p1...] [(l1,...)] ; <app2> ...\n");
+        sh_printf(env, "usage: spawn [-w] [-p] <app1> [app2 ...]  |  spawn [-w] [-p] <app1> [p1...] [(l1,...)] ; <app2> ...\n");
         return -1;
     }
 
@@ -935,6 +953,7 @@ int cmd_spawn(shell_env& env, const char* rest) noexcept {
         return -1;
     }
 
+    const report_scope report(env, print);
     const int rc = env.spawn_apps(env.ctx, box->specs, count, wait_all);
     free_box();
     return rc;
@@ -1003,9 +1022,9 @@ int shell_exec_line(shell_env& env, const char* line) noexcept {
     }
     if (std::strcmp(cmd, "run") == 0) {
         const char* rest = raw + 3;
-        while (*rest == ' ' || *rest == '\t') ++rest;
+        const report_scope report(env, take_option(rest, "-p"));
         if (!*rest) {
-            sh_printf(env, "usage: run <app> [p1 p2 ...] [(lib1, lib2, ...)]\n");
+            sh_printf(env, "usage: run [-p] <app> [p1 p2 ...] [(lib1, lib2, ...)]\n");
             return -1;
         }
         return exec_parsed_app(env, rest);
@@ -1051,8 +1070,11 @@ int shell_exec_line(shell_env& env, const char* line) noexcept {
             return -1;
         }
         char a1[64], a2[64];
-        resolve_app_name(env.machine, (argc >= 2) ? argv[1] : "app_alpha", a1, sizeof(a1));
-        resolve_app_name(env.machine, (argc >= 3) ? argv[2] : "app_beta",  a2, sizeof(a2));
+        const bool print = argc >= 2 && std::strcmp(argv[1], "-p") == 0;
+        const int  first = print ? 2 : 1;
+        resolve_app_name(env.machine, (argc > first) ? argv[first] : "app_alpha", a1, sizeof(a1));
+        resolve_app_name(env.machine, (argc > first + 1) ? argv[first + 1] : "app_beta", a2, sizeof(a2));
+        const report_scope report(env, print);
         return env.run_concurrent(env.ctx, a1, a2);
     }
 

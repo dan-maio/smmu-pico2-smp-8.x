@@ -489,6 +489,19 @@ bool copy_job_argv(bg_job& j, int argc, char** argv) noexcept {
     return true;
 }
 
+bool s_report_loads = false; // Option -p of the shell
+
+/// With option -p: where the app and its libraries are. Directly after its load, with s_loader_mtx.
+void report_load(const agy::reloc::app_instance& app) noexcept {
+    if (!s_report_loads) return;
+    agy::load_report_env env{};
+    env.page_of      = agy::tlb_page_place;
+    env.write        = [](void*, const char* s) noexcept { std::printf("%s", s); };
+    env.tlb_entries  = TLB_ENTRIES_PER_CPU;
+    env.xip_cache_kb = 16u;
+    agy::print_load_report(s_flash, app, s_loader.last_load(), env);
+}
+
 constexpr int kWaitStopped = -0x7FFFFFFF; // Ctrl-C. No app returns this.
 
 int wait_jobs_cb(void*, int want_pid) noexcept {
@@ -614,6 +627,7 @@ int spawn_apps_cb(void*, const agy::shell_spawn_spec* specs, uint32_t count, boo
         agy::clear_app_stop(app->tlb_space);
         pids[i] = j.pid;
         ++loaded;
+        report_load(*app);
     }
 
     // 2. Launch all worker threads!
@@ -741,7 +755,10 @@ int launch_app_argv(const char* app_name, int argc, char** argv,
     agy::reloc::app_instance* app = nullptr;
     s_loader_mtx.lock();
     const auto st = s_loader.load_app(app_name, app, 8192u, 8192u, lib_count, lib_names);
-    if (st == agy::reloc::status::ok && app) agy::clear_app_stop(app->tlb_space);
+    if (st == agy::reloc::status::ok && app) {
+        agy::clear_app_stop(app->tlb_space);
+        report_load(*app);
+    }
     s_loader_mtx.unlock();
     if (st != agy::reloc::status::ok) {
         std::printf("[agy] load '%s' failed: %s %s\n", app_name, agy::reloc::status_name(st),
@@ -791,6 +808,7 @@ int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcep
         std::printf("[demo] failed to load '%s': %s\n", app1_name, agy::reloc::status_name(st1));
         return -1;
     }
+    report_load(*a1);
     auto st2 = s_loader.load_app(app2_name, a2, 8192u, 8192u);
     if (st2 != agy::reloc::status::ok || !a2) {
         s_loader.unload_app(a1);
@@ -798,6 +816,7 @@ int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcep
         std::printf("[demo] failed to load '%s': %s\n", app2_name, agy::reloc::status_name(st2));
         return -1;
     }
+    report_load(*a2);
     agy::clear_app_stop(a1->tlb_space);
     agy::clear_app_stop(a2->tlb_space);
     const auto ls_conc = s_loader.stats();
@@ -942,6 +961,11 @@ int os_main(int, char**) {
     const int trc = tlb_uos_smp_init(&tcfg, &sd_info);
     std::printf("[agy] tlb_uos_smp_init rc=%d (frames=%lu, sd_ready=%u)\n",
                 trc, static_cast<unsigned long>(tcfg.nframes), static_cast<unsigned>(sd_info.ready));
+    if (sd_info.spi_hz != 0u) {
+        std::printf("[agy] SD card at %lu.%lu MHz%s\n", static_cast<unsigned long>(sd_info.spi_hz / 1000000u),
+                    static_cast<unsigned long>(sd_info.spi_hz / 100000u % 10u),
+                    (SD_SPI_MHZ > 12 && sd_info.spi_hz <= 12000000u) ? " (the test at a higher speed failed)" : "");
+    }
 
     // 2. Initialize unified dynamic memory manager (Tier 0 SRAM + detected Tier 1 PSRAM).
     void*    psram_base = nullptr;
@@ -1079,6 +1103,7 @@ int os_main(int, char**) {
         return launch_concurrent_demo(a1, a2);
     };
     sh.spawn_apps     = spawn_apps_cb;
+    sh.report_loads   = [](void*, bool on) noexcept { s_report_loads = on; };
     sh.wait_jobs      = wait_jobs_cb;
     sh.kill_jobs      = kill_jobs_cb;
     sh.reap_jobs      = [](void*) noexcept { reap_finished_jobs(false); };

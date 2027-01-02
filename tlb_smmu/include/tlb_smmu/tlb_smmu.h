@@ -334,6 +334,17 @@ typedef struct tlb_map_info
   uint32_t resident, swapped;
 } tlb_map_info_t;
 bool         tlb_map_info (tlb_space_t* sp, uint32_t i, tlb_map_info_t* out);
+/* Where the page of va is now: looks it up in the tables of sp and changes
+ * nothing (no fault, no page read in). */
+typedef enum
+{
+  TLB_PAGE_UNMAPPED  = 0,
+  TLB_PAGE_NOT_READ  = 1, /* mapped, not used yet */
+  TLB_PAGE_SRAM      = 2, /* in a frame: *out_phys is the address of va */
+  TLB_PAGE_SWAP_FAST = 3, /* only in the swap: PSRAM part */
+  TLB_PAGE_SWAP_SLOW = 4  /* only in the swap: the rest (SD card) */
+} tlb_page_where_t;
+tlb_page_where_t tlb_page_where (tlb_space_t* sp, uint32_t va, uint32_t* out_phys);
 /* The tag the next tlb_frames_return records in the frames it frees (for
  * the written-while-free report). */
 void         tlb_frames_free_tag (uint32_t tag);

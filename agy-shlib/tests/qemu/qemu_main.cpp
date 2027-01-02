@@ -1117,6 +1117,34 @@ void q_reg_exidx(void*, uint32_t cb, uint32_t cs, uint32_t eb, uint32_t ec) noex
 }
 void q_unreg_exidx(void*, uint32_t cb) noexcept { dl_exidx_unregister(cb); }
 
+bool     s_report_loads = false; // Option -p of the shell
+uint32_t s_report_bad   = 0u;    // Addresses in the report that are not right
+uint32_t s_reports      = 0u;
+
+/// The real address in the report is where the bytes of the page are.
+agy::page_place q_page_of(void* space, uint32_t va) noexcept {
+    const agy::page_place p = agy::tlb_page_place(space, va);
+    if (p.where == agy::page_place::unmapped) ++s_report_bad;
+    if (p.where == agy::page_place::sram) {
+        uint8_t b[64]{};
+        if (tlb_read(static_cast<tlb_space_t*>(space), va, b, sizeof(b)) != TLB_OK ||
+            std::memcmp(b, reinterpret_cast<const void*>(p.real), sizeof(b)) != 0) {
+            ++s_report_bad;
+        }
+    }
+    return p;
+}
+
+void q_report_load(const agy::reloc::app_instance& app) noexcept {
+    if (!s_report_loads) return;
+    ++s_reports;
+    agy::load_report_env env{};
+    env.page_of     = q_page_of;
+    env.write       = [](void*, const char* s) noexcept { std::printf("%s", s); };
+    env.tlb_entries = TLB_ENTRIES_PER_CPU;
+    agy::print_load_report(s_flash, app, s_loader.last_load(), env);
+}
+
 int q_run_app(void*, const char* nm, int argc, char** argv, int lib_count, char** lib_names) noexcept {
     agy::reloc::app_instance* app = nullptr;
     auto st = s_loader.load_app(nm, app, 8192u, 8192u, lib_count, lib_names);
@@ -1124,6 +1152,7 @@ int q_run_app(void*, const char* nm, int argc, char** argv, int lib_count, char*
         std::printf("[qemu] load '%s' failed: %s %s\n", nm, agy::reloc::status_name(st), s_loader.last_symbol());
         return -1;
     }
+    q_report_load(*app);
     q_clear_app_stop(app->tlb_space);
     auto* sp = static_cast<tlb_space_t*>(app->tlb_space);
     s_thr[s_cur_thr].space = sp;
@@ -1381,6 +1410,7 @@ int q_spawn_apps(void*, const agy::shell_spawn_spec* specs, uint32_t count, bool
         q_clear_app_stop(app->tlb_space);
         pids[i] = j.pid;
         ++loaded;
+        q_report_load(*app);
     }
 
     for (uint32_t i = 0u; i < loaded; ++i) {
@@ -1481,12 +1511,14 @@ int q_run_concurrent(void*, const char* a1, const char* a2) noexcept {
         std::printf("[qemu-demo] load '%s' failed: %s\n", a1, agy::reloc::status_name(st1));
         return -1;
     }
+    q_report_load(*p1);
     auto st2 = s_loader.load_app(a2, p2, 8192u, 8192u);
     if (st2 != agy::reloc::status::ok) {
         std::printf("[qemu-demo] load '%s' failed: %s\n", a2, agy::reloc::status_name(st2));
         s_loader.unload_app(p1);
         return -1;
     }
+    q_report_load(*p2);
     const auto ls = s_loader.stats();
     std::printf("[qemu-demo] concurrent '%s' + '%s' -> ModeA=%lu ModeB=%lu\n",
                 a1, a2, static_cast<unsigned long>(ls.veneers_mode_a),
@@ -1716,6 +1748,7 @@ void* qemu_test_thread(void*) {
     sh.run_app        = q_run_app;
     sh.run_concurrent = q_run_concurrent;
     sh.spawn_apps     = q_spawn_apps;
+    sh.report_loads   = [](void*, bool on) noexcept { s_report_loads = on; };
     sh.wait_jobs      = q_wait_jobs;
     sh.kill_jobs      = q_kill_jobs;
     sh.reap_jobs      = [](void*) noexcept { q_reap_finished(false); };
@@ -1780,6 +1813,12 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "app_work --expect p1 p2 (libwork)") == 0, "app_work --expect p1 p2 (libwork): main() verifies params & stripped libs");
     QCHECK(agy::shell_exec_line(sh, "app_work (libwork)") == 0, "app_work (libwork) shorthand without 'run'");
     QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
+    QCHECK(s_reports == 0u, "without -p no addresses are printed");
+    QCHECK(agy::shell_exec_line(sh, "run -p app_work --expect p1 p2 (libwork)") == 0 && s_reports == 1u, "run -p prints once");
+    QCHECK(agy::shell_exec_line(sh, "run -p app_var_big") == 0 && agy::shell_exec_line(sh, "demo -p app_var app_var2") == 0 &&
+           agy::shell_exec_line(sh, "spawn -p -w app_var app_var2") == 0 && s_reports == 6u && !s_report_loads,
+           "-p with run, demo and spawn: one report for each app");
+    QCHECK(s_report_bad == 0u, "the real addresses in the reports hold the bytes of the virtual ones");
 
     // 5b. Live Lib -> App mutable variables & App RTTI (dynamic_cast + cross-boundary throw/catch)
     QCHECK(agy::shell_exec_line(sh, "run app_var") == 0,

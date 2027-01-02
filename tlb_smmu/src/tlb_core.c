@@ -1943,6 +1943,36 @@ tlb_map_info (tlb_space_t* sp, uint32_t i, tlb_map_info_t* out)
   return ok;
 }
 
+tlb_page_where_t
+tlb_page_where (tlb_space_t* sp, uint32_t va, uint32_t* out_phys)
+{
+  if (!sp || !tlb_in_window (va))
+    return TLB_PAGE_UNMAPPED;
+  uint32_t         s   = tlb_port_lock ();
+  tlb_page_where_t w   = TLB_PAGE_UNMAPPED;
+  const uint32_t   vpn = (va - G.cfg.window_base) >> TLB_PAGE_SHIFT;
+  for (uint32_t k = 0u; sp->vmas && k < sp->vma_hw; ++k)
+    if (sp->vmas[k].in_use && va >= sp->vmas[k].start && va < sp->vmas[k].end)
+      w = TLB_PAGE_NOT_READ;
+  const tlb_l2_table_t* l2 = sp->l1t ? sp->l1t->l2[vpn >> TLB_L2_BITS] : NULL;
+  if (l2)
+    {
+      const tlb_pte_t* pte = &l2->pte[vpn & TLB_L2_MASK];
+      if (!(pte->flags & TLB_PTE_VALID))
+        ;
+      else if (pte->flags & TLB_PTE_PRESENT)
+        {
+          w = TLB_PAGE_SRAM;
+          if (out_phys)
+            *out_phys = (uint32_t)(uintptr_t)tlb_frame_ptr (pte->frame) + (va & TLB_PAGE_MASK);
+        }
+      else if (pte->flags & TLB_PTE_SWAPPED)
+        w = pte->backing < G.cfg.fast_swap_slots ? TLB_PAGE_SWAP_FAST : TLB_PAGE_SWAP_SLOW;
+    }
+  tlb_port_unlock (s);
+  return w;
+}
+
 void
 tlb_set_segv_hook (tlb_segv_hook_t hook, void* ctx)
 {

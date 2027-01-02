@@ -52,6 +52,10 @@ public:
 
     cache_stats_t stats() const noexcept { return stats_; }
 
+    /// Of all files since the start, and the memory of the last cache that was made.
+    struct totals_t { uint32_t hits, misses, bytes; bool ext; };
+    static totals_t totals() noexcept { return totals_; }
+
     /// Compute IEEE CRC32 across the entire file through the cache.
     bool compute_crc32(uint32_t& out_crc) noexcept;
 
@@ -72,6 +76,7 @@ private:
     uint32_t        clock_{0};
     slot_meta       meta_[kMaxSlots]{};
     cache_stats_t   stats_{};
+    static inline totals_t totals_{};
 };
 
 /// IEEE 802.3 CRC32 helper (shared by sd_fat_cache, flash_store, and agy_reloc).

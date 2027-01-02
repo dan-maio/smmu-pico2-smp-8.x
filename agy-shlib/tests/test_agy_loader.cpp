@@ -22,6 +22,7 @@
 #include "../core/cpp_runtime.hpp"
 #include "../core/flash_store.hpp"
 #include "../core/mem_mgr.hpp"
+#include "../core/load_report.hpp"
 #include "../core/sd_fat_cache.hpp"
 #include "../core/sym_db.hpp"
 #include "../loader/agy_reloc.hpp"
@@ -923,6 +924,7 @@ void test_interactive_shell(const std::string& dir) {
         uint32_t                   ps_during_demo{0};
         std::vector<std::string>   last_app_argv;
         std::vector<std::string>   last_lib_names;
+        agy::flash_store*          fstore{nullptr};
     } sctx{&sd, &eng, {}, false, false, 0, {}, {}};
 
     agy::shell_env env{};
@@ -1036,6 +1038,56 @@ void test_interactive_shell(const std::string& dir) {
           sctx.out.find("libdsp-arm.lib") != std::string::npos &&
           sctx.out.find("ModeA(12ns)") != std::string::npos,
           "libs prints single-copy Flash XIP shlib & Mode A veneers");
+
+    // 3c. The report of `run -p`: addresses of the app and its library, and the caches
+    {
+        static bool s_want;
+        s_want           = false;
+        env.report_loads = [](void*, bool on) noexcept { s_want = on; };
+        auto run_app     = env.run_app;
+        env.run_app      = [](void* c, const char* nm, int, char**, int, char**) noexcept -> int {
+            auto* sc = static_cast<sh_ctx_t*>(c);
+            agy::reloc::app_instance* app = nullptr;
+            if (sc->eng->load_app(nm, app, 4096u, 4096u) != agy::reloc::status::ok) return -1;
+            agy::load_report_env re{};
+            re.ctx     = c;
+            re.write   = [](void* u, const char* s) noexcept { static_cast<sh_ctx_t*>(u)->out += s; };
+            re.page_of = [](void*, uint32_t va) noexcept {
+                agy::page_place p{};
+                p.where = (va & 0x1000u) ? agy::page_place::sram : agy::page_place::not_read;
+                p.real  = 0x20030000u;
+                return p;
+            };
+            if (s_want) agy::print_load_report(*sc->fstore, *app, sc->eng->last_load(), re);
+            sc->eng->unload_app(app);
+            return 0;
+        };
+        sctx.fstore = &fstore;
+        sctx.out.clear();
+        CHECK(agy::shell_exec_line(env, "run app_alpha") == 0 && sctx.out.empty(), "run without -p prints no addresses");
+        CHECK(agy::shell_exec_line(env, "run -p app_alpha") == 0 && !s_want, "run -p");
+        char line[96];
+        const auto* lib = eng.find_shlib("libdsp-arm.lib");
+        CHECK(lib != nullptr, "libdsp is known");
+        if (lib) {
+            std::snprintf(line, sizeof(line), "Flash 0x%08lX, %lu bytes", static_cast<unsigned long>(lib->hdr->code_run),
+                          static_cast<unsigned long>(lib->hdr->code_bytes));
+            CHECK(sctx.out.find("lib libdsp-arm.lib: Flash cache hit") != std::string::npos &&
+                  sctx.out.find(line) != std::string::npos, "the report has the code of the library");
+            std::snprintf(line, sizeof(line), "virtual 0x%08lX, %lu bytes", static_cast<unsigned long>(lib->hdr->data_run),
+                          static_cast<unsigned long>(lib->hdr->share_bytes));
+            CHECK(lib->hdr->share_bytes == 0u || (sctx.out.find(line) != std::string::npos &&
+                  sctx.out.find("real SRAM 0x20030000") != std::string::npos), "and its data, virtual and real");
+        }
+        CHECK(sctx.out.find("app app_alpha-arm.elf: Flash cache hit") != std::string::npos &&
+              sctx.out.find("2 of 2 found") != std::string::npos, "the report has the app and the Flash cache");
+        CHECK(agy::shell_exec_line(env, "flash-clear") == 0, "flash-clear before the cold report");
+        sctx.out.clear();
+        CHECK(agy::shell_exec_line(env, "run -p app_alpha") == 0 &&
+              sctx.out.find("lib libdsp-arm.lib: linked now") != std::string::npos &&
+              sctx.out.find("0 of 2 found") != std::string::npos, "the report after a first load: both linked now");
+        env.run_app = run_app;
+    }
 
     // 4. Test concurrent `demo` (default app_alpha + app_beta)
     CHECK(agy::shell_exec_line(env, "demo") == 0, "demo runs concurrently");
@@ -2824,6 +2876,17 @@ void run(const std::string& dir) {
           "spawn single background app with --flags parses as 1 app with argv");
 
     // 3d. Syntax errors rejected cleanly
+    // 3c-3. Option -p, in any order with -w, and only before the name of the app
+    static uint32_t s_on, s_off;
+    s_on = s_off = 0u;
+    sh.report_loads = [](void*, bool on) noexcept { ++(on ? s_on : s_off); };
+    CHECK(agy::shell_exec_line(sh, "spawn -p -w app_alpha app_beta") == 0 && mj.last_wait_all && mj.apps.size() == 2u &&
+          s_on == 1u && s_off == 1u, "spawn -p -w: both options");
+    CHECK(agy::shell_exec_line(sh, "spawn -w -p app_alpha") == 0 && mj.last_wait_all && mj.apps.size() == 1u &&
+          s_on == 2u && s_off == 2u, "spawn -w -p: the same");
+    CHECK(agy::shell_exec_line(sh, "spawn app_prod -p") == 0 && (mj.argvs[0] == std::vector<std::string>{"app_prod", "-p"}) &&
+          s_on == 2u, "spawn app -p: the option is for the app");
+
     CHECK(agy::shell_exec_line(sh, "spawn") != 0, "spawn without args returns error");
     CHECK(agy::shell_exec_line(sh, "spawn app_alpha (libdsp") != 0, "spawn unclosed '(' returns error");
 

@@ -164,7 +164,7 @@ What this single command builds and verifies:
 
 1. Compiles `libdsp.so`, `native_alpha`, and `native_beta` natively on Linux and runs them to confirm reciprocal C++ virtual dispatch (`[ALPHA] avg=7.50`, `[BETA] avg=-1.00`).
 2. Cross-compiles the **real** ARM Cortex-M33 and RISC-V Hazard3 `ET_REL` binaries (`libdsp-{arm,riscv}.lib` and `app_{alpha,beta,gamma}-{arm,riscv}.elf`) with `-fno-pic -r`.
-3. Runs `test_agy_loader` (**1,695 checks**, the same in both repositories), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, persistent per-ISA Mini-LSM `sym_db` (dual-ISA, A/B compaction, power-cut recovery, 30-line paged `symdb dump`, and 32-lib cold-load benchmarks), and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`). It also tests the C++ library, libraries that need each other, the sizes of the tables, and libraries named in the arguments. All tests in tables: `cpp-agy.md`, section 12.
+3. Runs `test_agy_loader` (**1,706 checks**, the same in both repositories), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, persistent per-ISA Mini-LSM `sym_db` (dual-ISA, A/B compaction, power-cut recovery, 30-line paged `symdb dump`, and 32-lib cold-load benchmarks), and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`). It also tests the C++ library, libraries that need each other, the sizes of the tables, and libraries named in the arguments. All tests in tables: `cpp-agy.md`, section 12.
 
 ## 5.2 Build the RP2350 Firmware & SD-Card Modules
 
@@ -261,10 +261,10 @@ The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD 
 
 | Board | ISA | Result (`agy-tlb-smmu-symdb-8.x`) | Main stack never used |
 |---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | **65 passed, 0 failed** | **3,452 B** |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | **64 passed, 0 failed** | **3,120 B** |
-| Pico 2 (no PSRAM) | ARM | **65 passed, 0 failed** | **3,452 B** |
-| Pico 2 (no PSRAM) | RISC-V | **64 passed, 0 failed** | **3,120 B** |
+| RP2350-PiZero (8 MB PSRAM) | ARM | **67 passed, 0 failed** | **3,444 B** |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | **66 passed, 0 failed** | **3,120 B** |
+| Pico 2 (no PSRAM) | ARM | **67 passed, 0 failed** | **3,444 B** |
+| Pico 2 (no PSRAM) | RISC-V | **66 passed, 0 failed** | **3,120 B** |
 
 The main stack is 12,288 bytes. All four configurations passed with 0 bytes SRAM leaked. *(WeAct RP2350B was also verified on `agy-tlb-smmu-shared-8.x`: ARM 52/52, RISC-V 51/51 before the newer checks were added.)*
 

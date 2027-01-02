@@ -79,6 +79,8 @@ bool cached_byte_source::init(const file_reader_ops& ops, uint8_t* external_buf,
         if (!buf_) return false;
         owns_buf_ = true;
     }
+    totals_.bytes = slots * kSectorSize;
+    totals_.ext   = global_mem().is_ext(buf_);
     return true;
 }
 
@@ -88,6 +90,7 @@ const uint8_t* cached_byte_source::fetch_sector(uint32_t sector) noexcept {
         if (meta_[i].valid && meta_[i].sector == sector) {
             meta_[i].stamp = ++clock_;
             ++stats_.hits;
+            ++totals_.hits;
             return buf_ + i * kSectorSize;
         }
     }
@@ -108,6 +111,7 @@ const uint8_t* cached_byte_source::fetch_sector(uint32_t sector) noexcept {
     if (!ops_.read_sector(ops_.ctx, sector, dst)) return nullptr;
     meta_[victim] = slot_meta{sector, ++clock_, true};
     ++stats_.misses;
+    ++totals_.misses;
     return dst;
 }
 

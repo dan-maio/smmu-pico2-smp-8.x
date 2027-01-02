@@ -53,6 +53,10 @@ struct shell_env {
     /// proving single-copy .lib sharing and Mode A -> Mode B -> Mode A veneers!
     int  (*run_concurrent)(void* ctx, const char* app1, const char* app2) noexcept = nullptr;
 
+    /// Option -p of `run`, `spawn` and `demo`: until it is switched off, the three callbacks
+    /// around here print where each app and library is after its load (print_load_report()).
+    void (*report_loads)(void* ctx, bool on) noexcept = nullptr;
+
     /// Launch 1..kMaxActiveApps apps concurrently (background by default; wait_all=true for `-w`).
     int  (*spawn_apps)(void* ctx, const shell_spawn_spec* specs, uint32_t count,
                        bool wait_all) noexcept = nullptr;

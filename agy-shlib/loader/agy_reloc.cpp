@@ -1747,6 +1747,33 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
     return status::ok;
 }
 
+/// What the caches have done since the start. Apart from load_app(), to keep that one's stack small.
+__attribute__((noinline)) void loader_engine::count_caches(load_info& out) const noexcept {
+    const auto card      = cached_byte_source::totals();
+    out.card_hits        = card.hits;
+    out.card_reads       = card.misses;
+    out.card_cache_bytes = static_cast<uint16_t>(card.bytes);
+    out.card_cache_ext   = card.ext;
+    if (!cfg_.sym_db) return;
+    const auto db  = cfg_.sym_db->stats();
+    out.db_lookups = db.lookups;
+    out.db_hits    = db.hits;
+}
+
+__attribute__((noinline)) void loader_engine::end_count(const app_instance& app) noexcept {
+    load_info now{};
+    count_caches(now);
+    now.card_hits  -= load_.card_hits;
+    now.card_reads -= load_.card_reads;
+    now.db_lookups -= load_.db_lookups;
+    now.db_hits    -= load_.db_hits;
+    if (now.card_hits + now.card_reads == 0u) now.card_cache_bytes = 0u;
+    for (uint32_t a = 0u; a < app.nlibs; ++a) {
+        if (app.libs[a]->linked) now.linked_libs |= 1u << a;
+    }
+    load_ = now;
+}
+
 bool loader_engine::is_resident(const shlib_handle& sh) const noexcept {
     const flash_dir_entry* e = cfg_.flash->entry_at(sh.dir_index);
     return e && e->kind == static_cast<uint8_t>(flash_kind::shlib) && e->extent_off == sh.extent_off &&
@@ -1755,7 +1782,10 @@ bool loader_engine::is_resident(const shlib_handle& sh) const noexcept {
 
 /// The handle of a library that is in the flash.
 void loader_engine::fill_handle(shlib_handle& sh, const char* name, uint32_t extent_off, uint32_t generation) noexcept {
+    const bool same   = sh.in_use && !sh.linking && sh.extent_off == extent_off && sh.generation == generation;
+    const bool linked = same && sh.linked;
     sh            = shlib_handle{};
+    sh.linked     = linked;
     sh.in_use     = true;
     sh.key        = key_of(name);
     sh.machine    = cfg_.machine;
@@ -2364,6 +2394,7 @@ status loader_engine::link_group(shlib_handle* const* members, uint32_t n) noexc
     for (uint32_t i = 0u; i < n; ++i) {
         link_work* done = members[i]->work;
         fill_handle(*members[i], done->name, members[i]->extent_off, members[i]->generation);
+        members[i]->linked = true;
         global_mem().free(done);
         ++shlib_links_;
         if (!hold(members[i]->extent_off)) return status::too_many_libs;
@@ -2400,6 +2431,8 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     out = nullptr;
     begin_load();
     last_symbol_[0] = '\0';
+    for (auto& sh : shlibs_) sh.linked = false;
+    count_caches(load_);
     if (!cfg_.catalog.open) return status::io_error;
 
     // Pick a free active app slot.
@@ -2706,6 +2739,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         app.libs[a] = attached[a];
         ++attached[a]->refcount;
     }
+    end_count(app);
 
     if (cfg_.tlb.space_create) {
         app.tlb_space = cfg_.tlb.space_create(cfg_.tlb.ctx, app.name);

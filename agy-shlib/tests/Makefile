@@ -223,7 +223,7 @@ $(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf $(OUT)/app_stdcpp-riscv.elf:
 
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
 $(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
-                        ../core/sd_fat_cache.cpp ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
+                        ../core/sd_fat_cache.cpp ../core/load_report.cpp ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                         ../core/cpp_runtime.cpp ../core/atomic_rt.cpp $(wildcard ../core/*.hpp ../loader/*.hpp) | $(OUT)
 	$(HOST_CXX) $(HOST_FLAGS) -pthread $(filter %.cpp,$^) -o $@
 
@@ -264,7 +264,7 @@ QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
                $(REPO_ROOT)/tlb_smmu/src/backends/backend_tiered.c
 QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
 QEMU_CXX_SRCS := qemu/qemu_main.cpp \
-                 ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp \
+                 ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp ../core/load_report.cpp \
                  ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \

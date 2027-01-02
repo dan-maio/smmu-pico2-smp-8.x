@@ -25,11 +25,11 @@ Branch `agy-tlb-smmu-symdb-8.x` is based on the updated **`smp-8.1`** branch (`0
 
 | Preset | Target Board | Flash / XIP Store | RAM / VRAM | microSD |
 |---|---|---:|---|---|
-| **`agy-arm`** | Raspberry Pi Pico 2 (ARM Cortex-M33) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 12 MHz |
-| **`agy-riscv`** | Raspberry Pi Pico 2 (RISC-V Hazard3) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 12 MHz |
-| **`agy-weact-arm`** | WeAct RP2350B (ARM Cortex-M33) | 16 MB / **15.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 12 MHz |
-| **`agy-psram-arm`** | RP2350B + 8 MB QMI PSRAM (ARM) | 16 MB / **15.5 MB** | 520 KB SRAM + **8 MB PSRAM** / **256 MB VRAM** | SPI0 12 MHz |
-| **`agy-shell-arm`** / **`agy-shell-riscv`** | Pico 2 ARM / RISC-V (interactive shell only, skips boot demos/tests) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 12 MHz |
+| **`agy-arm`** | Raspberry Pi Pico 2 (ARM Cortex-M33) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 25 MHz, or 12 MHz if the test at the start fails |
+| **`agy-riscv`** | Raspberry Pi Pico 2 (RISC-V Hazard3) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 25 MHz, or 12 MHz if the test at the start fails |
+| **`agy-weact-arm`** | WeAct RP2350B (ARM Cortex-M33) | 16 MB / **15.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 25 MHz, or 12 MHz if the test at the start fails |
+| **`agy-psram-arm`** | RP2350B + 8 MB QMI PSRAM (ARM) | 16 MB / **15.5 MB** | 520 KB SRAM + **8 MB PSRAM** / **256 MB VRAM** | SPI0 25 MHz, or 12 MHz if the test at the start fails |
+| **`agy-shell-arm`** / **`agy-shell-riscv`** | Pico 2 ARM / RISC-V (interactive shell only, skips boot demos/tests) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 25 MHz, or 12 MHz if the test at the start fails |
 
 > **Using a Waveshare RP2350-PiZero (8 MB PSRAM, SPI1 42 MHz, LED GP5)?**
 > Use the dedicated sibling repository **`cortex-m33-pico2-smp-8.x`** (same branch `agy-tlb-smmu-symdb-8.x`), where 8 MB QMI PSRAM and Waveshare board pins are the default for both ARM and RISC-V.
@@ -130,7 +130,7 @@ make -C agy-shlib/tests test
 Look for the final summary line:
 
 ```text
-  Agy-ShLib Test Suite: 1695 passed, 0 failed
+  Agy-ShLib Test Suite: 1706 passed, 0 failed
 ```
 
 ## 4.2 Live ARM Cortex-M33 Hardware-Emulation Tests in QEMU (`qemu-test` & `qemu-shell`)
@@ -144,8 +144,8 @@ make -C agy-shlib/tests qemu-test
 Expected output:
 
 ```text
-  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 92 passed, 0 failed
-  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 94 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 96 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 98 passed, 0 failed
 ```
 
 To jump straight into the **interactive QEMU shell** without running the test suite:
@@ -173,10 +173,10 @@ It writes the example modules and the test modules to the main folder of the car
 
 | Board | ISA | Result | Main stack never used (of 12,288 B) |
 |---|---|---|---:|
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **65 passed, 0 failed** | **3,452 B** |
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **64 passed, 0 failed** | **3,120 B** |
-| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | ARM | **65 passed, 0 failed** | **3,452 B** |
-| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | RISC-V | **64 passed, 0 failed** | **3,120 B** |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **67 passed, 0 failed** | **3,444 B** |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **66 passed, 0 failed** | **3,120 B** |
+| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | ARM | **67 passed, 0 failed** | **3,444 B** |
+| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | RISC-V | **66 passed, 0 failed** | **3,120 B** |
 
 *(WeAct RP2350B was also verified on `agy-tlb-smmu-shared-8.x`: 52/51, before the newer checks were added.)*
 
@@ -394,6 +394,7 @@ After the boot self-check completes, the firmware drops straight into an interac
 | `wait [pid \| all]` | Wait for background spawned job(s) to finish and print exit status. `Ctrl-C` ends the waiting, not the jobs |
 | `kill <pid \| name \| all>` | Cooperatively stop running background job(s) via `agy_should_stop()` |
 | `shm [rm <name> \| clear]` | Inspect Direct Shared RAM (**2 KB** SRAM / **512 KB** PSRAM) and Virtual TLB SHM (1 MB VRAM), unlink a named segment, or all of them. The memory of a segment that is still open is free when the last app closes it |
+| `run -p ...`, `spawn -p ...`, `demo -p ...` | The same commands, and print after the load the addresses of each app and library (code, virtual and real data) and the caches used (`README.md`, section 9.4) |
 | `demo [app1 app2]` | Concurrent SMP multi-app demo (defaults to `app_alpha` + `app_beta`; try `demo app_mt_cpp app_mt_cpp2`) proving single-copy `.lib` sharing and live **Mode A → Mode B → Mode A** SRAM veneers |
 | `ps` | Show active & background jobs (`PID`, `ASID`, `STATE`, `LIBS`, `CODE_XIP`, `NAME`) |
 | `libs` | Inspect all single-copy Flash XIP shared libraries (`refcount`, CoW VA) and every Adaptive SRAM Import Veneer slot (`ModeA(12ns)` vs. `ModeB(ASID)`) |

@@ -110,7 +110,7 @@ Run on your Linux PC with no RP2350 hardware attached:
 # 1. Host unit + real ARM & RISC-V ET_REL + sym_db + spawn/shm suite (1,695 assertions)
 make -C agy-shlib/tests test
 
-# 2. Live ARM Cortex-M33 QEMU hardware emulation (SRAM-only 92/92 + 8 MB PSRAM 94/94)
+# 2. Live ARM Cortex-M33 QEMU hardware emulation (SRAM-only 96/96 + 8 MB PSRAM 98/98)
 make -C agy-shlib/tests qemu-test
 ```
 
@@ -204,6 +204,7 @@ sync && sudo umount /mnt/rp2350sd
 | `ls [pattern]` | List files on FAT32 Partition 1 (supports `*` and `?` globs, e.g., `ls *.lib`) |
 | `rm <name \| pattern>` | Delete file(s) from FAT32 (`rm app_gamma-arm.elf`, `rm *.elf`, `rm *`), pruning idle Flash cache entries and tombstoning removed modules in `sym_db` |
 | `run <app> [p1 ...] [(lib1, lib2, ...)]` | Load and run an app (short names auto-resolve to `-arm.elf`/`-riscv.elf`). Execution parameters `p1 ... pn` are passed strictly to `main(argc, argv)`; optional shared library names inside `(...)` (comma- or space-separated, e.g. `run app_work p1 p2 (libwork)` or `run app_pair (libpair_a, libpair_b)`) are searched first by `agy::reloc`, with unresolved symbols falling back to `sym_db` |
+| `run -p ...`, `spawn -p ...`, `demo -p ...` | The same commands, and print after the load where each app and library is: code (Flash), data (virtual and real address), and the caches used (`README.md`, section 9.4). `-p` comes before the name of the app |
 | `<app> [p1 ...] [(lib1, lib2, ...)]` | Direct shorthand for `run <app> ...` whenever `<app>` exists on the microSD card (e.g. `app_work p1 p2 (libwork)`, `app_pair (libpair_a, libpair_b)`, or `app_alpha`) |
 | `spawn [-w\|--wait] <a1> [(l1,...)] <a2> ...` | Launch multiple apps concurrently in the **background** (returns immediately to the prompt; pass `-w` / `--wait` to wait synchronously). Supports space-separated shorthand (`spawn app_alpha (libdsp) app_beta (libdsp)`), single-app flags (`spawn app_prod --forever --seg live_r`), and `;`-separated full per-app params + `(libs)` (`spawn app_prod --count 64 ; app_cons --count 64 --unlink`) |
 | `wait [pid \| all]` | Wait for a specific background job `pid` or all active spawned background jobs to finish and print exit codes. **`Ctrl-C` ends the waiting, not the jobs** (also for `spawn -w`) |
@@ -231,12 +232,12 @@ sync && sudo umount /mnt/rp2350sd
 | Suite / Board | Architecture | Result | Notes |
 |---|---|---|---|
 | **Host PC (`make -C agy-shlib/tests test`)** | ARM + RISC-V `ET_REL` | **1,695 passed, 0 failed** | Identical in both repos; includes `agy_shm` (2 KB & 512 KB), `spawn`/`wait`/`kill`/`shm`, `app_prod`/`app_cons`, and `sym_db` (`app_work` **37 → 4**, `app_many` **191 → 126**) |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **92 passed, 0 failed** | Real `fat32.cpp` SD image + **2 KB Direct SHM** + 32 MB VRAM; about 2 KB of the main stack never used |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **94 passed, 0 failed** | **512 KB Direct SHM** + 256 MB VRAM + Tiered Swap; about 2 KB of the main stack never used |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **65 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,452 B** (of 12,288 B) |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **64 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,120 B** (of 12,288 B) |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **65 passed, 0 failed** | **512 KB Direct SHM** (`0x11180000`) + `spawn`/`kill`/`shm` IPC; main stack never used: **3,452 B** (of 12,288 B) |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **64 passed, 0 failed** | **512 KB Direct SHM** (`0x11180000`) + `spawn`/`kill`/`shm` IPC; main stack never used: **3,120 B** (of 12,288 B) |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **96 passed, 0 failed** | Real `fat32.cpp` SD image + **2 KB Direct SHM** + 32 MB VRAM; about 2 KB of the main stack never used |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **98 passed, 0 failed** | **512 KB Direct SHM** + 256 MB VRAM + Tiered Swap; about 2 KB of the main stack never used |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **67 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,444 B** (of 12,288 B) |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **66 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,120 B** (of 12,288 B) |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **67 passed, 0 failed** | **512 KB Direct SHM** (`0x11180000`) + `spawn`/`kill`/`shm` IPC; main stack never used: **3,444 B** (of 12,288 B) |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **66 passed, 0 failed** | **512 KB Direct SHM** (`0x11180000`) + `spawn`/`kill`/`shm` IPC; main stack never used: **3,120 B** (of 12,288 B) |
 
 ---
 

@@ -89,6 +89,10 @@ public:
     void  free(void* ptr) noexcept;
 
     bool                  has_ext_ram() const noexcept { return ext_.available; }
+    /// Is it a block of the PSRAM?
+    bool                  is_ext(const void* p) const noexcept {
+        return ext_.available && reinterpret_cast<uintptr_t>(p) - ext_.dyn_heap_addr < ext_.dyn_heap_bytes;
+    }
     const ext_ram_layout& ext_layout()  const noexcept { return ext_; }
     mem_stats_t           stats()       const noexcept;
 

@@ -96,7 +96,7 @@ The last lines must be:
 
 ```text
 ============================================================
-  Agy-ShLib Test Suite: 1695 passed, 0 failed
+  Agy-ShLib Test Suite: 1706 passed, 0 failed
 ============================================================
 ```
 
@@ -186,8 +186,8 @@ make -C agy-shlib/tests qemu-test && make -C agy-shlib/tests qemu-shell
 `qemu-test` runs both kinds, one after the other, and ends by itself:
 
 ```text
-  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 92 passed, 0 failed
-  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 94 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 96 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 98 passed, 0 failed
 ```
 
 A failure is printed as `[QEMU FAIL] text`. The shell then starts only if all tests passed; with `;` in place of `&&` it always starts.
@@ -383,7 +383,7 @@ The results are in the main folder of the repository:
 | `AGY_BOARD_TEST=ON` | `OFF` | Runs all tests at the start, then the shell |
 | `BOARD_PROFILE=weact-rp2350` | `pico2` | Flash of 16 MB (WeAct) in place of 4 MB |
 | `SYS_KHZ=...` | `250000` | Clock of the processor, in kHz |
-| `SD_SPI_MHZ=...` | `12` | Clock of the card, in MHz. Try a lower one if the card gives errors |
+| `SD_SPI_MHZ=...` | `25` | Clock of the card, in MHz. Above 12 it is tested at each start: a pattern is written and 64 KB are read, and if one byte is wrong the card runs at 12 MHz. The start text says which one is used: `[agy] SD card at ... MHz` |
 
 If `AGY_SHELL_ONLY` and `AGY_BOARD_TEST` are both on, only the shell starts. CMake keeps an option in the build folder: give each kind its own folder with `-B`, as in section 8.2.
 
@@ -472,14 +472,14 @@ cmake --build ../build/agy-bt-riscv
 Flash it (section 7.3) with `ELF=build/agy-bt-arm/agy-shlib-arm.elf`. After one to two minutes the terminal shows:
 
 ```text
-=== Agy-ShLib board test: 65 passed, 0 failed, 3452 B of main stack never used ===
+=== Agy-ShLib board test: 67 passed, 0 failed, 3444 B of main stack never used ===
 agy-arm:/# 
 ```
 
 | | Arm | RISC-V |
 |---|---|---|
-| First start | 65 passed, 0 failed | 64 passed, 0 failed |
-| After a restart, if `app_alpha` is still in the Flash | 66 passed, 0 failed | 65 passed, 0 failed |
+| First start | 67 passed, 0 failed | 66 passed, 0 failed |
+| After a restart, if `app_alpha` is still in the Flash | 68 passed, 0 failed | 67 passed, 0 failed |
 
 Each failure is printed as `[test] FAIL`, with the name of the check. Files with the same names on the card are replaced. At the end the firmware **removes the test modules from the card**; the examples and `libcxx` stay, and the shell starts.
 
@@ -536,12 +536,14 @@ Agy-ShLib Interactive Shell Commands:
   rm <name | pattern>    Delete file(s) from microSD (exact name, *, *.elf, ...)
   run <app> [p1 ...] [(lib1, ...)]  Load & run app with main() params p1..pn and
                          optional shared libs in () (e.g. 'run app_work p1 (libwork)')
+  run -p <app> ...       The same, and print the addresses and caches of the app and its libs
   <app> [p1 ...] [(lib1, ...)]      Shorthand for 'run <app> ...' when <app> is on SD
-  spawn [-w] <a1> [a2 ...]          Launch apps concurrently in background (-w: wait);
+  spawn [-w] [-p] <a1> [a2 ...]     Launch apps concurrently in background (-w: wait,
+                         -p: print addresses and caches);
                          use ';' for per-app params: 'spawn a1 p1 (l1) ; a2 p2'
   wait [pid | all]       Wait for background spawned job(s) to finish
   kill <pid|name|all>    Signal background job(s) to stop (agy_should_stop())
-  demo [app1 app2]       Concurrent two-app demo (default: app_alpha + app_beta)
+  demo [-p] [app1 app2]  Concurrent two-app demo (default: app_alpha + app_beta)
   ps                     List active & background jobs (PID, ASID, state, libs)
   libs                   List single-copy Flash XIP shared libs & SRAM veneers
   shm [rm <name>|clear]  Inspect or manage Direct Shared RAM & Virtual TLB SHM
@@ -578,6 +580,7 @@ run  app_work  p1 p2  (libwork, libvar)
 | Command | Example | What it does |
 |---|---|---|
 | `run <app> [p1 ...] [(libs)]` | `run app_alpha` | Runs one app, and waits for its end |
+| `run -p <app> ...` | `run -p app_work` | The same, and first prints where the app and its libraries are (section 9.4). Also `demo -p` and `spawn -p` |
 | `demo [app1 app2]` | `demo app_var app_var2` | Runs two apps at the same time, and waits. Without names: `app_alpha` and `app_beta` |
 | `spawn <a1> [<a2> ...]` | `spawn app_alpha app_beta` | Starts up to 16 apps in the background; the prompt comes back at once |
 | `spawn -w ...` | `spawn -w app_work (libwork)` | The same, but waits, and shows `rc` of each |
@@ -590,7 +593,47 @@ Without `;`, all words are names of apps. But if one word after the first app be
 
 The result of an app that ended in the background is printed before the next command: `[bg] pid=3 'app_prod-arm.elf' exited rc=0 (695 ms)`.
 
-## 9.4 Looking Inside
+## 9.4 Addresses and Caches: the Option `-p`
+
+`run -p`, `demo -p` and `spawn -p` (also `spawn -w -p`) print, when the loader has finished and before the app starts, where each app and each library is. Without `-p` nothing more is printed.
+
+Put `-p` **before** the name of the app. What is after the name goes to the app. The short form without `run` has no `-p`.
+
+```text
+agy-qemu:/# run -p app_var_big
+[load] app app_var_big-arm.elf: Flash cache hit
+    code   Flash 0x10088000, 248 bytes (real = virtual)
+    data   none
+    data used by libs: virtual 0x61EFD000, 12288 bytes
+           0x61EFD000..0x61EFDFFF real SRAM 0x38040000
+           0x61EFE000..0x61EFFFFF real Flash 0x1008B000, goes to the SRAM at its first use
+[load] lib libvar-arm.lib: Flash cache hit
+    code   Flash 0x10083000, 128 bytes (real = virtual)
+    data   virtual 0x61B01000, 4096 bytes
+           0x61B01000..0x61B01FFF real SRAM 0x3803F000
+[load] caches used by this load:
+    Flash, linked copies    2 of 2 found
+    SD card sectors         4 KB in SRAM: 96 found, 53 read from the card
+    symbol database         0 of 0 names found
+  caches used when it runs:
+    software TLB            32 entries for each core, for virtual data
+```
+
+| Line | What it says |
+|---|---|
+| `linked now` / `Flash cache hit` | It was linked during this load / the linked copy of an earlier load is used |
+| `code` | The code and the constants. They run **from the Flash**, and are not copied to the SRAM or the PSRAM. The real address is also the virtual one |
+| `data` of an app | Its variables, in the SRAM. Real address = virtual address |
+| `data` of a library | Its variables. All apps see them at the same **virtual** address (from `0x61B01000`), but each app has its own **real** pages of 4 KB |
+| `data used by libs` | Variables of the app that a library uses by name: also virtual |
+| `goes to the SRAM at its first use` | No app has used this page yet: its first values are still in the Flash |
+| `SD card sectors` | The cache for reading files: 4 KB in SRAM on this board. `found` = in the cache |
+| `symbol database` | Names of functions that were looked up to find the library |
+| `XIP cache of the chip` | 16 KB of hardware, only on the board |
+
+The real address of a virtual page is the one at this moment. When the SRAM is full, a page can go to the swap and come back to another address; the virtual address stays.
+
+## 9.5 Looking Inside
 
 | Command | What it shows or does |
 |---|---|
@@ -602,7 +645,7 @@ The result of an app that ended in the background is printed before the next com
 | `clear`, `help` (or `?`) | Empties the screen; shows the help |
 | `quit`, `exit` | Only in QEMU: ends it |
 
-## 9.5 The Symbol Database
+## 9.6 The Symbol Database
 
 | Command | What it does |
 |---|---|
@@ -614,7 +657,7 @@ The result of an app that ended in the background is printed before the next com
 | `symdb compact` | Puts the changes of the log into a new index file |
 | `symdb rebuild` | Makes the database again from all files |
 
-## 9.6 A Session to Try
+## 9.7 A Session to Try
 
 Two apps that talk through shared memory (output from QEMU):
 

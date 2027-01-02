@@ -73,7 +73,7 @@ NATIVE_BINS := \
     $(OUT)/libdsp.so $(OUT)/native_alpha $(OUT)/native_beta \
     $(OUT)/libbroker.so $(OUT)/libcompute.so $(OUT)/native_mt_cpp $(OUT)/native_mt_cpp2
 
-.PHONY: all test qemu-test clean
+.PHONY: all test qemu-test qemu-shell qemu-shell-psram clean
 
 all: $(OUT)/test_agy_loader $(ET_MODS) $(TEST_MODS) $(MANY_ARM) $(MANY_RV) $(CXX_MODS) $(NATIVE_BINS)
 
@@ -221,7 +221,7 @@ $(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf $(OUT)/app_stdcpp-riscv.elf:
 
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
 $(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
-                        ../core/sd_fat_cache.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
+                        ../core/sd_fat_cache.cpp ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                         ../core/cpp_runtime.cpp ../core/atomic_rt.cpp $(wildcard ../core/*.hpp ../loader/*.hpp) | $(OUT)
 	$(HOST_CXX) $(HOST_FLAGS) -pthread $(filter %.cpp,$^) -o $@
 
@@ -263,7 +263,7 @@ QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
 QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
 QEMU_CXX_SRCS := qemu/qemu_main.cpp \
                  ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp \
-                 ../core/flash_store.cpp ../loader/agy_reloc.cpp \
+                 ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
                  $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf \
@@ -299,6 +299,28 @@ $(QOUT)/qemu_psram.elf: $(QEMU_CXX_SRCS) $(wildcard ../core/*.hpp ../loader/*.hp
 	$(ARM_CXX) $(QEMU_ARCH) -std=gnu++20 $(QEMU_INCS) -DAGY_QEMU_PSRAM=1 -DVRAM_WINDOW_MB=256u \
 	  -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
 	  $(QEMU_LDFLAGS) $(QEMU_CXX_SRCS) $(QOUT)/tlb_psram.o "$(ARM_LIBSUP)" -lm -o $@
+
+$(QOUT)/qemu_shell_sram.elf: $(QEMU_CXX_SRCS) $(wildcard ../core/*.hpp ../loader/*.hpp) $(QOUT)/tlb_sram.o qemu/mps2_an505.ld | $(QOUT)
+	$(ARM_CXX) $(QEMU_ARCH) -std=gnu++20 $(QEMU_INCS) -DAGY_QEMU_PSRAM=0 -DAGY_QEMU_SHELL=1 -DTLB_SRAM_L2_TABLES=48u -DVRAM_WINDOW_MB=32u \
+	  -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
+	  $(QEMU_LDFLAGS) $(QEMU_CXX_SRCS) $(QOUT)/tlb_sram.o "$(ARM_LIBSUP)" -lm -o $@
+
+$(QOUT)/qemu_shell_psram.elf: $(QEMU_CXX_SRCS) $(wildcard ../core/*.hpp ../loader/*.hpp) $(QOUT)/tlb_psram.o qemu/mps2_an505.ld | $(QOUT)
+	$(ARM_CXX) $(QEMU_ARCH) -std=gnu++20 $(QEMU_INCS) -DAGY_QEMU_PSRAM=1 -DAGY_QEMU_SHELL=1 -DVRAM_WINDOW_MB=256u \
+	  -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
+	  $(QEMU_LDFLAGS) $(QEMU_CXX_SRCS) $(QOUT)/tlb_psram.o "$(ARM_LIBSUP)" -lm -o $@
+
+qemu-shell: $(QOUT)/sdcard.img $(QOUT)/qemu_shell_sram.elf
+	qemu-system-arm -M mps2-an505 -nographic -monitor none \
+	  -semihosting-config enable=on,target=native \
+	  -kernel $(QOUT)/qemu_shell_sram.elf \
+	  -device loader,file=$(QOUT)/sdcard.img,addr=0x80800000,force-raw=on
+
+qemu-shell-psram: $(QOUT)/sdcard.img $(QOUT)/qemu_shell_psram.elf
+	qemu-system-arm -M mps2-an505 -nographic -monitor none \
+	  -semihosting-config enable=on,target=native \
+	  -kernel $(QOUT)/qemu_shell_psram.elf \
+	  -device loader,file=$(QOUT)/sdcard.img,addr=0x80800000,force-raw=on
 
 qemu-test: $(QOUT)/sdcard.img $(QOUT)/qemu_sram.elf $(QOUT)/qemu_psram.elf
 	@echo "=== Running LIVE ARM Cortex-M33 QEMU Test #1: SRAM-only (32 MB VRAM + real FAT32 SD) ==="

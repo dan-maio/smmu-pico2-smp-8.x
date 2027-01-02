@@ -18,6 +18,7 @@
 #include "loader/error.hpp"
 #include "veneer_emit.hpp"
 #include "../core/flash_store.hpp"
+#include "../core/sym_db.hpp"
 
 #include <cstdint>
 #include <span>
@@ -250,6 +251,7 @@ struct loader_config {
     uint32_t         veneer_run_base{0u};        ///< Optional runtime VA override (0 = ptr addr)
     uint32_t         app_globals_run_base{0u};   ///< Optional fixed app globals VA (0 = dynamic ptr)
     flash_store*     flash{nullptr};
+    symdb::sym_db*   sym_db{nullptr};            ///< Optional persistent SD-card symbol DB (last-resort fallback)
     file_catalog     catalog{};
     runtime_resolver runtime{};
     tlb_loader_hooks tlb{};
@@ -402,7 +404,12 @@ private:
     /// Finds and brings up to date what the file `src` of `self` needs.
     status   find_deps(shlib_handle& self, loader::byte_source& src, uint32_t depth) noexcept;
     void     tell_not_named(uint32_t c) noexcept;
+    void     tell_not_named_by_name(const char* lib_name) noexcept;
     void     listed_first(int argc, const char* const* argv) noexcept;
+    status   resolve_from_symdb(std::string_view nm, const char* exclude_name,
+                                uint32_t depth, bool for_dep,
+                                char (&name_buf)[kNameMax],
+                                shlib_handle*& out_sh, bool& found) noexcept;
     status   link_waiting(uint32_t before) noexcept;
     status   link_group(shlib_handle* const* members, uint32_t n) noexcept;
     status   lib_defines(const char* lib_name, std::string_view sym, bool& defines) noexcept;

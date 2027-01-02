@@ -457,14 +457,7 @@ const char* status_name(status s) noexcept {
 
 /// Another kind of hash than FNV-1a (Murmur3's steps), so that the two do not fail together.
 static uint32_t second_hash(std::string_view s) noexcept {
-    uint32_t h = 0x9747B28Cu;
-    for (const char c : s) {
-        uint32_t k = static_cast<uint8_t>(c) * 0xCC9E2D51u;
-        k = (k << 15 | k >> 17) * 0x1B873593u;
-        h ^= k;
-        h = (h << 13 | h >> 19) * 5u + 0xE6546B64u;
-    }
-    return h;
+    return agy::hash2_32(s.data(), s.size());
 }
 
 sym_index::~sym_index() { destroy(); }
@@ -1862,6 +1855,60 @@ void loader_engine::tell_not_named(uint32_t c) noexcept {
     cfg_.not_named(card_[c].name);
 }
 
+void loader_engine::tell_not_named_by_name(const char* lib_name) noexcept {
+    if (card_named_ == 0u || !cfg_.not_named || !lib_name) return;
+    for (uint32_t c = 0u; c < card_count_; ++c) {
+        if (name_eq_ci(card_[c].name, lib_name)) {
+            tell_not_named(c);
+            return;
+        }
+    }
+    cfg_.not_named(lib_name);
+}
+
+status loader_engine::resolve_from_symdb(std::string_view nm, const char* exclude_name,
+                                         uint32_t depth, bool for_dep,
+                                         char (&name_buf)[kNameMax],
+                                         shlib_handle*& out_sh, bool& found) noexcept {
+    out_sh = nullptr;
+    found  = false;
+    if (!cfg_.sym_db || !cfg_.sym_db->ready()) return status::ok;
+
+    // Leaf lookup pops before recursing into ensure_member() (kMaxLinkDepth=16).
+    auto pick_first_lib = [&]() __attribute__((noinline)) -> bool {
+        symdb::lookup_hit hit{};
+        if (!cfg_.sym_db->find_first(cfg_.machine, nm, exclude_name, true, hit)) return false;
+        std::snprintf(name_buf, sizeof(name_buf), "%s", hit.module_name);
+        return true;
+    };
+
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        if (!pick_first_lib()) break;
+
+        shlib_handle* sh = nullptr;
+        const auto st = for_dep ? ensure_member(name_buf, sh, depth + 1u, false)
+                                : ensure_shlib_impl(name_buf, sh);
+        if (st == status::io_error) {
+            (void)cfg_.sym_db->on_file_removed(name_buf);
+            continue;
+        }
+        if (st != status::ok) return st;
+
+        if (!sh->linking) {
+            uint32_t dummy = 0u;
+            if (!find_obj_export(*sh->hdr, sh->extent_off, nm, dummy)) {
+                (void)cfg_.sym_db->on_file_saved(name_buf);
+                continue;
+            }
+        }
+        tell_not_named_by_name(name_buf);
+        out_sh = sh;
+        found  = true;
+        return status::ok;
+    }
+    return status::ok;
+}
+
 /// The libraries that the arguments of an app name, as `libwork` or `libwork-arm.lib`, go to
 /// the front, in that order: they are searched first. Any other argument is only for the app.
 void loader_engine::listed_first(int argc, const char* const* argv) noexcept {
@@ -2074,6 +2121,13 @@ status loader_engine::ensure_member(const char* lib_name, shlib_handle*& out, ui
     uint32_t             fsize = 0u, fcrc = 0u;
     void*                tok   = nullptr;
     if (!cfg_.catalog.open(cfg_.catalog.ctx, lib_name, src, fsize, fcrc, tok)) return status::io_error;
+    // Lazy exact-CRC check: if file changed in-place externally on PC, heal sym_db immediately.
+    if (cfg_.sym_db && cfg_.sym_db->ready()) {
+        uint32_t db_crc = 0u;
+        if (!cfg_.sym_db->module_crc(lib_name, db_crc) || db_crc != fcrc) {
+            (void)cfg_.sym_db->reindex_open_file(lib_name, 0u, *src, fsize, fcrc);
+        }
+    }
     shlib_handle* self = find_shlib(lib_name);
     if (!self) self = free_handle();
     status st = self ? status::ok : status::too_many_libs;
@@ -2204,7 +2258,10 @@ status loader_engine::find_deps(shlib_handle& self, loader::byte_source& src, ui
             found = true;
         }
 
-        for (uint32_t c = 0u; c < card_count_ && !found; ++c) {
+        // Search CLI-named libraries first (if any).
+        const bool use_db = (cfg_.sym_db && cfg_.sym_db->ready() && !cfg_.sym_db->truncated());
+        const uint32_t named_limit = use_db ? card_named_ : card_count_;
+        for (uint32_t c = 0u; c < named_limit && !found; ++c) {
             // The app named its libraries, and none of them has it, but the app has: it is the
             // one that is meant, as for a linker. No need to read the other files.
             if (c == card_named_ && c > 0u && cur_app_has_ && cur_app_has_(cur_app_data_ctx_, nm)) break;
@@ -2217,6 +2274,21 @@ status loader_engine::find_deps(shlib_handle& self, loader::byte_source& src, ui
             if (const auto st = ensure_member(card_[c].name, dep, depth + 1u, false); st != status::ok) return st;
             if (const auto st = add_dep(*dep); st != status::ok) return st;
             found = true;
+        }
+
+        // Last resort: query persistent SD-card symbol DB (pick the first eligible .lib).
+        if (!found && cfg_.sym_db && cfg_.sym_db->ready()) {
+            const bool app_owns = (card_named_ > 0u && cur_app_has_ && cur_app_has_(cur_app_data_ctx_, nm));
+            if (!app_owns) {
+                shlib_handle* dep = nullptr;
+                if (const auto st = resolve_from_symdb(nm, self.name(), depth, true, k.other_name, dep, found);
+                    st != status::ok) {
+                    return st;
+                }
+                if (found && dep) {
+                    if (const auto st = add_dep(*dep); st != status::ok) return st;
+                }
+            }
         }
     }
     return status::ok;
@@ -2329,6 +2401,13 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     if (!cfg_.catalog.open(cfg_.catalog.ctx, app_name, src, fsize, fcrc, tok)) {
         return status::io_error;
     }
+    // Lazy exact-CRC check for the app itself in sym_db.
+    if (cfg_.sym_db && cfg_.sym_db->ready()) {
+        uint32_t db_crc = 0u;
+        if (!cfg_.sym_db->module_crc(app_name, db_crc) || db_crc != fcrc) {
+            (void)cfg_.sym_db->reindex_open_file(app_name, 0u, *src, fsize, fcrc);
+        }
+    }
     auto close_app = [&]() {
         if (cfg_.catalog.close && tok) cfg_.catalog.close(cfg_.catalog.ctx, tok);
     };
@@ -2431,8 +2510,10 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         }
         if (found) continue;
 
-        // Probe SD candidate .lib files; load matching library ONCE via ensure_shlib()!
-        for (uint32_t c = 0u; c < card_count_ && !found; ++c) {
+        // Probe CLI-named SD candidate .lib files first (or all card files if no/truncated sym_db).
+        const bool use_db = (cfg_.sym_db && cfg_.sym_db->ready() && !cfg_.sym_db->truncated());
+        const uint32_t named_limit = use_db ? card_named_ : card_count_;
+        for (uint32_t c = 0u; c < named_limit && !found; ++c) {
             bool has = false;
             if (const auto st = lib_defines(card_[c].name, nm, has); st != status::ok) { close_app(); return st; }
             if (has) {
@@ -2443,6 +2524,18 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
                 st = attach(sh);
                 if (st != status::ok) { close_app(); return st; }
                 found = true;
+            }
+        }
+
+        // Last resort: query persistent SD-card symbol DB (pick the first eligible .lib).
+        if (!found && cfg_.sym_db && cfg_.sym_db->ready()) {
+            shlib_handle* sh = nullptr;
+            char db_lib[kNameMax];
+            auto st = resolve_from_symdb(nm, app_name, 0u, false, db_lib, sh, found);
+            if (st != status::ok) { close_app(); return st; }
+            if (found && sh) {
+                st = attach(sh);
+                if (st != status::ok) { close_app(); return st; }
             }
         }
     }

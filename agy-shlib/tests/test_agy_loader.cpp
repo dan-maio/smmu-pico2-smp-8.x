@@ -22,6 +22,7 @@
 #include "../core/flash_store.hpp"
 #include "../core/mem_mgr.hpp"
 #include "../core/sd_fat_cache.hpp"
+#include "../core/sym_db.hpp"
 #include "../loader/agy_reloc.hpp"
 
 #include <algorithm>
@@ -2046,6 +2047,392 @@ void large_app(const std::string& dir, uint16_t machine, const std::string& suf,
 
 } // namespace cxx
 
+// ============================================================================
+// Test 13: Persistent Mini-LSM Symbol Database (sym_db) + agy::reloc fallback
+// ============================================================================
+namespace symdb_test {
+
+using namespace agy::symdb;
+using namespace agy::reloc;
+
+struct sim_rw_fh {
+    std::string name;
+    bool        write;
+};
+
+struct sim_rw_sd : sim_sd_catalog {
+    std::map<std::string, uint32_t> clusters;
+    uint32_t                        next_clus{10u};
+
+    sim_sd_file* find_file(const std::string& nm) {
+        auto eq_ci = [](const std::string& a, const std::string& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i) {
+                char ca = (a[i] >= 'A' && a[i] <= 'Z') ? char(a[i] - 'A' + 'a') : a[i];
+                char cb = (b[i] >= 'A' && b[i] <= 'Z') ? char(b[i] - 'A' + 'a') : b[i];
+                if (ca != cb) return false;
+            }
+            return true;
+        };
+        for (auto& f : files) {
+            if (eq_ci(f.name, nm)) return &f;
+        }
+        return nullptr;
+    }
+
+    bool add_disk_file_tracked(const std::string& sd_name, const std::string& disk_path) {
+        if (!add_disk_file(sd_name, disk_path)) return false;
+        clusters[sd_name] = next_clus++;
+        return true;
+    }
+
+    bool remove_file(const std::string& nm) {
+        auto* f = find_file(nm);
+        if (!f) return false;
+        const size_t idx = static_cast<size_t>(f - files.data());
+        clusters.erase(files[idx].name);
+        files.erase(files.begin() + static_cast<ptrdiff_t>(idx));
+        return true;
+    }
+
+    sym_db_io db_io() noexcept {
+        return sym_db_io{
+            // list_root
+            [](void* c, void (*cb)(const char*, uint32_t, uint32_t, void*), void* u) noexcept -> bool {
+                auto* sd = static_cast<sim_rw_sd*>(c);
+                for (const auto& f : sd->files) {
+                    const uint32_t cl = sd->clusters.count(f.name) ? sd->clusters[f.name] : 1u;
+                    cb(f.name.c_str(), static_cast<uint32_t>(f.bytes.size()), cl, u);
+                }
+                return true;
+            },
+            // open_rw
+            [](void* c, const char* nm, unsigned mode) noexcept -> void* {
+                auto* sd = static_cast<sim_rw_sd*>(c);
+                auto* f  = sd->find_file(nm);
+                if (!f) {
+                    if (!(mode & kOpenCreate)) return nullptr;
+                    sd->files.push_back(sim_sd_file{nm, {}});
+                    sd->clusters[nm] = sd->next_clus++;
+                    f = &sd->files.back();
+                } else if (mode & kOpenTrunc) {
+                    f->bytes.clear();
+                }
+                return new sim_rw_fh{f->name, (mode & kOpenWrite) != 0u};
+            },
+            // read
+            [](void* c, void* vfh, uint32_t off, void* dst, uint32_t len) noexcept -> int32_t {
+                auto* sd = static_cast<sim_rw_sd*>(c);
+                auto* fh = static_cast<sim_rw_fh*>(vfh);
+                auto* f  = sd->find_file(fh->name);
+                if (!f || off > f->bytes.size()) return -1;
+                uint32_t take = static_cast<uint32_t>(f->bytes.size() - off);
+                if (take > len) take = len;
+                if (take > 0u) std::memcpy(dst, f->bytes.data() + off, take);
+                return static_cast<int32_t>(take);
+            },
+            // write
+            [](void* c, void* vfh, uint32_t off, const void* src, uint32_t len) noexcept -> int32_t {
+                auto* sd = static_cast<sim_rw_sd*>(c);
+                auto* fh = static_cast<sim_rw_fh*>(vfh);
+                auto* f  = sd->find_file(fh->name);
+                if (!f || !fh->write || off > f->bytes.size()) return -1;
+                if (off + len > f->bytes.size()) f->bytes.resize(off + len);
+                if (len > 0u) std::memcpy(f->bytes.data() + off, src, len);
+                return static_cast<int32_t>(len);
+            },
+            // sync
+            [](void*, void*) noexcept -> bool { return true; },
+            // close
+            [](void*, void* vfh) noexcept { delete static_cast<sim_rw_fh*>(vfh); },
+            // remove
+            [](void* c, const char* nm) noexcept -> bool {
+                return static_cast<sim_rw_sd*>(c)->remove_file(nm);
+            },
+            // file_size
+            [](void* c, void* vfh) noexcept -> uint32_t {
+                auto* sd = static_cast<sim_rw_sd*>(c);
+                auto* fh = static_cast<sim_rw_fh*>(vfh);
+                auto* f  = sd->find_file(fh->name);
+                return f ? static_cast<uint32_t>(f->bytes.size()) : 0u;
+            },
+            // open_elf
+            [](void* c, const char* nm, loader::byte_source*& out_src,
+               uint32_t& out_sz, uint32_t& out_crc, void*& out_tok) noexcept -> bool {
+                auto* sd  = static_cast<sim_rw_sd*>(c);
+                auto  ops = sd->ops();
+                return ops.open(ops.ctx, nm, out_src, out_sz, out_crc, out_tok);
+            },
+            // close_elf
+            [](void* c, void* tok) noexcept {
+                auto* sd  = static_cast<sim_rw_sd*>(c);
+                auto  ops = sd->ops();
+                ops.close(ops.ctx, tok);
+            },
+            this,
+        };
+    }
+};
+
+void run(const std::string& dir) {
+    std::printf("[Test 13] Persistent Mini-LSM sym_db (dual-ISA, A/B compact, power-cut, sync, 32-lib benchmark)\n");
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+
+    // 1. Separate per-architecture DBs (SYMA_* for ARM, SYMR_* for RISC-V) coexisting on ONE SD card!
+    sim_rw_sd sd;
+    const std::vector<std::string> seed = {
+        "libdsp-arm.lib", "libbroker-arm.lib", "libcompute-arm.lib", "libcxx-arm.lib",
+        "app_alpha-arm.elf", "app_beta-arm.elf", "app_cxx1-arm.elf",
+        "libdsp-riscv.lib", "app_alpha-riscv.elf",
+    };
+    for (const auto& f : seed) {
+        CHECK(sd.add_disk_file_tracked(f, dir + "/" + f), ("symdb seed " + f).c_str());
+    }
+
+    sym_db db;
+    CHECK(db.init(sd.db_io(), kMachineArm), "sym_db ARM init");
+    const uint32_t sram_after_init = agy::global_mem().stats().sram_used_bytes;
+    CHECK(db.sync_sd(false), "sym_db ARM initial sync_sd");
+    CHECK(agy::global_mem().stats().sram_used_bytes == sram_after_init,
+          "sym_db sync_sd leaks 0 SRAM bytes");
+
+    const auto st0 = db.stats();
+    CHECK(st0.active_base == 'A' && st0.base_gen == 1u && st0.machine == kMachineArm,
+          "ARM initial sync builds SYMA_A.IDX gen=1");
+    CHECK(st0.lib_count == 4u && st0.app_count == 3u && st0.module_count == 7u,
+          "ARM sym_db indexed ONLY the 4 ARM libs and 3 ARM apps (skipped RISC-V)");
+    CHECK(st0.base_symbols > 300u, "ARM sym_db indexed >300 non-local symbols");
+    CHECK(st0.delta_bytes == 0u, "delta log empty right after initial compact");
+
+    // Mount RISC-V DB on the EXACT SAME SD card simultaneously -> SYMR_A.IDX!
+    sym_db db_rv;
+    CHECK(db_rv.init(sd.db_io(), kMachineRiscv) && db_rv.sync_sd(false),
+          "sym_db RISC-V init & sync on same SD card");
+    CHECK(db_rv.stats().active_base == 'A' && db_rv.stats().machine == kMachineRiscv &&
+          db_rv.stats().lib_count == 1u && db_rv.stats().app_count == 1u,
+          "RISC-V sym_db indexed ONLY the 1 RV32 lib and 1 RV32 app into SYMR_A.IDX");
+    CHECK(sd.find_file(kArmBaseFileA) != nullptr && sd.find_file(kRiscvBaseFileA) != nullptr,
+          "SYMA_A.IDX and SYMR_A.IDX coexist cleanly on the same FAT32 SD card");
+
+    // 2. Verify ALL non-local symbols (apps AND libs, strict ISA isolation, priority ordering)
+    lookup_hit hits[16];
+    const uint32_t n_ent_arm = db.find(kMachineArm, "app_entry", hits, 16u);
+    CHECK(n_ent_arm == 3u, "app_entry found in all 3 ARM .elf apps");
+    CHECK(db_rv.find(kMachineRiscv, "app_entry", hits, 16u) == 1u,
+          "app_entry found in 1 RISC-V .elf app");
+
+    lookup_hit first_hit{};
+    CHECK(db.find_first(kMachineArm, "_ZN3dsp12dsp_last_avgEv", nullptr, true, first_hit) &&
+          std::string(first_hit.module_name) == "libdsp-arm.lib" &&
+          first_hit.kind == mod_kind::lib,
+          "ARM find_first locates libdsp-arm.lib for _ZN3dsp12dsp_last_avgEv");
+    CHECK(db_rv.find_first(kMachineRiscv, "_ZN3dsp12dsp_last_avgEv", nullptr, true, first_hit) &&
+          std::string(first_hit.module_name) == "libdsp-riscv.lib",
+          "RISC-V find_first locates libdsp-riscv.lib for _ZN3dsp12dsp_last_avgEv");
+    CHECK(!db.find_first(kMachineArm, "app_entry", nullptr, true, first_hit),
+          "libs_only=true skips app-only symbols (does not auto-load unloaded .elf)");
+    CHECK(db.find_first(kMachineArm, "app_entry", nullptr, false, first_hit) &&
+          first_hit.kind == mod_kind::app,
+          "libs_only=false returns .elf app provider");
+    db_rv.shutdown();
+
+    // 3. Firmware incremental delta log: add a new lib + delete an existing lib
+    CHECK(sd.add_disk_file_tracked("libwork-arm.lib", dir + "/libwork-arm.lib"), "add libwork");
+    CHECK(db.on_file_saved("libwork-arm.lib"), "on_file_saved appends to SYMA.LOG");
+    CHECK(db.stats().delta_bytes > 0u && db.stats().delta_ops == 1u, "delta log updated");
+    CHECK(db.find_first(kMachineArm, "_ZN4work5callsEv", nullptr, true, first_hit) &&
+          std::string(first_hit.module_name) == "libwork-arm.lib",
+          "delta lookup finds symbol from newly saved libwork-arm.lib");
+
+    CHECK(sd.remove_file("libwork-arm.lib") && db.on_file_removed("libwork-arm.lib"),
+          "on_file_removed tombstones deleted lib");
+    CHECK(!db.find_first(kMachineArm, "_ZN4work5callsEv", nullptr, true, first_hit),
+          "tombstoned libwork no longer returned");
+
+    // 4. Test BOTH compaction paths: 16-bucket streaming AND single-pass A/B flip!
+    db.set_force_bucketed(true);
+    CHECK(db.compact(), "16-bucket streaming compact A -> B");
+    CHECK(db.stats().active_base == 'B' && db.stats().base_gen == 2u && db.stats().delta_bytes == 0u,
+          "bucketed compact flipped A -> B gen=2");
+    CHECK(db.find_first(kMachineArm, "_ZN3dsp12dsp_last_avgEv", nullptr, true, first_hit) &&
+          std::string(first_hit.module_name) == "libdsp-arm.lib",
+          "bucketed index lookup intact");
+    CHECK(db.find(kMachineArm, "app_entry", hits, 16u) == 3u, "bucketed index keeps all 3 ARM app_entry postings");
+
+    db.set_force_bucketed(false);
+    CHECK(db.compact(), "single-pass compact B -> A");
+    CHECK(db.stats().active_base == 'A' && db.stats().base_gen == 3u,
+          "single-pass compact flipped B -> A gen=3");
+
+    // 5. Power-cut recovery tests:
+    // (a) Corrupt inactive/newer SYMDB_B.IDX -> mount falls back cleanly to valid SYMDB_A.IDX!
+    // (b) Append torn trailing garbage to SYMDB.LOG -> mount recovers prior delta & auto-compacts!
+    CHECK(sd.add_disk_file_tracked("libvar-arm.lib", dir + "/libvar-arm.lib"), "add libvar");
+    CHECK(db.on_file_saved("libvar-arm.lib"), "log libvar in SYMDB.LOG");
+    if (auto* logf = sd.find_file(kArmLogFile)) {
+        // Append partial/corrupted record simulating power loss mid-write.
+        const uint8_t torn[12] = {2u, 0u, 0u, 0u, 0xFFu, 0x00u, 0x00u, 0x00u, 0xDEu, 0xADu, 0xBEu, 0xEFu};
+        logf->bytes.insert(logf->bytes.end(), torn, torn + sizeof(torn));
+    }
+    if (auto* bf = sd.find_file(kArmBaseFileB)) {
+        // Corrupt SYMA_B.IDX body to simulate interrupted compaction.
+        if (bf->bytes.size() > 80u) bf->bytes[72] ^= 0xFFu;
+    }
+    db.shutdown();
+    CHECK(db.init(sd.db_io(), kMachineArm), "remount after simulated power cut succeeds");
+    CHECK(db.find_first(kMachineArm, "lib_add_var", nullptr, true, first_hit) &&
+          std::string(first_hit.module_name) == "libvar-arm.lib",
+          "power-cut recovery preserved committed libvar record & healed torn log");
+    CHECK(db.stats().delta_bytes == 0u, "torn tail healed via clean auto-compaction");
+
+    // 6. External PC edits (add + delete + same-size in-place edit)
+    CHECK(sd.add_disk_file_tracked("libwords-arm.lib", dir + "/libwords-arm.lib"), "external add libwords");
+    CHECK(sd.remove_file("libvar-arm.lib"), "external delete libvar");
+    CHECK(db.sync_sd(false), "sync_sd catches external add & delete");
+    CHECK(!db.find_first(kMachineArm, "lib_add_var", nullptr, true, first_hit),
+          "sync_sd removed externally deleted libvar");
+    CHECK(db.find_first(kMachineArm, "_ZN5words3hitEv", nullptr, true, first_hit) &&
+          std::string(first_hit.module_name) == "libwords-arm.lib",
+          "sync_sd indexed externally added libwords");
+
+    // 7. Interactive shell `symdb` commands + 30-line paged `symdb dump`
+    struct sh_cap {
+        std::string out;
+        uint32_t    pauses{0u};
+        uint32_t    max_pauses{2u};
+    } cap{};
+    agy::shell_env sh{};
+    sh.machine = kMachineArm;
+    sh.sym_db  = &db;
+    sh.ctx     = &cap;
+    sh.write_str = [](void* c, const char* s) noexcept { static_cast<sh_cap*>(c)->out += s; };
+    CHECK(agy::shell_exec_line(sh, "symdb status") == 0 &&
+          cap.out.find("Mini-LSM, ARM") != std::string::npos &&
+          cap.out.find("SYMA_") != std::string::npos,
+          "shell: symdb status shows ARM + SYMA_*.IDX");
+    cap.out.clear();
+    CHECK(agy::shell_exec_line(sh, "symdb find _ZN3dsp12dsp_last_avgEv") == 0 &&
+          cap.out.find("libdsp-arm.lib") != std::string::npos &&
+          cap.out.find("libdsp-riscv.lib") == std::string::npos,
+          "shell: symdb find isolates ARM provider");
+    // Test 30-line pager: continue twice (' '), then quit on 3rd pause ('q')!
+    cap.out.clear();
+    cap.pauses = 0u;
+    sh.read_char = [](void* c) noexcept -> int {
+        auto* sc = static_cast<sh_cap*>(c);
+        ++sc->pauses;
+        return (sc->pauses <= sc->max_pauses) ? ' ' : 'q';
+    };
+    CHECK(agy::shell_exec_line(sh, "symdb dump") == 0 && cap.pauses == 3u &&
+          cap.out.find("-- More") != std::string::npos &&
+          cap.out.find("End of DB") == std::string::npos,
+          "shell: symdb dump pauses every 30 lines, continues on Space, quits on 'q'");
+    sh.read_char = nullptr;
+    CHECK(agy::shell_exec_line(sh, "symdb sync --crc") == 0, "shell: symdb sync --crc");
+    CHECK(agy::shell_exec_line(sh, "symdb rebuild") == 0 && db.stats().base_gen == 1u,
+          "shell: symdb rebuild");
+
+    db.shutdown();
+    CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "sym_db shutdown frees 100% of SRAM");
+
+    // 8. Cold-load benchmark on real 32-library `app_many` (with 16-lib cycle!)
+    //    AND `app_work` on a crowded 34-library SD card:
+    //    compare SD file opens WITHOUT sym_db vs WITH sym_db (both ARM & RISC-V).
+    auto bench_many = [&](uint16_t machine, const std::string& suf) {
+        std::set<std::string> fw_names;
+        {
+            std::ifstream in(dir + "/firmware-" + suf + ".txt");
+            for (std::string s; in >> s;) fw_names.insert(s);
+        }
+        struct fw_ctx { const std::set<std::string>* names; uint32_t thumb; } fwc{&fw_names, machine == kMachineArm ? 1u : 0u};
+
+        auto run_once = [&](const std::string& target_app, uint32_t expect_libs,
+                            bool use_db, uint32_t& out_opens) -> bool {
+            sim_rw_sd bsd;
+            for (uint32_t k = 0u; k < 32u; ++k) {
+                char nm[80];
+                std::snprintf(nm, sizeof(nm), "libmany_%02u_%s-%s.lib", k,
+                              k == 0u ? "a_name_as_long_as_the_driver_of_a_card_can" : "with_a_long_name",
+                              suf.c_str());
+                if (!bsd.add_disk_file_tracked(nm, dir + "/" + nm)) return false;
+            }
+            if (!bsd.add_disk_file_tracked("libwork-" + suf + ".lib", dir + "/libwork-" + suf + ".lib")) return false;
+            if (!bsd.add_disk_file_tracked("app_many-" + suf + ".elf", dir + "/app_many-" + suf + ".elf")) return false;
+            if (!bsd.add_disk_file_tracked("app_work-" + suf + ".elf", dir + "/app_work-" + suf + ".elf")) return false;
+
+            sym_db bdb;
+            if (use_db) {
+                if (!bdb.init(bsd.db_io(), machine) || !bdb.sync_sd(false)) return false;
+            }
+            // Reset open counter AFTER DB is warm (simulating normal boot with existing SYM{A|R}_A.IDX).
+            bsd.opens = 0u;
+
+            sim_nor_flash nor(1024u * 1024u);
+            agy::flash_store store;
+            store.init(nor.ops(), 1024u * 1024u, 1u);
+            sim_tlb_env tlb;
+            alignas(16) uint8_t veneers[kMaxVeneerSlots * kVeneerStride]{};
+
+            loader_config c{};
+            c.machine              = machine;
+            c.share_va_base        = 0x61B01000u;
+            c.share_va_end         = 0x61F00000u;
+            c.asid_veneer_va       = 0x61B00000u;
+            c.unresolved_trap_addr = 0x10001234u | fwc.thumb;
+            c.veneer_sram_buf      = veneers;
+            c.veneer_run_base      = 0x20008000u;
+            c.app_globals_run_base = 0x20010000u;
+            c.flash                = &store;
+            c.sym_db               = use_db ? &bdb : nullptr;
+            c.catalog              = bsd.ops();
+            c.runtime              = runtime_resolver{
+                [](void* vc, std::string_view nm, uint32_t& a) noexcept -> bool {
+                    auto* fc = static_cast<const fw_ctx*>(vc);
+                    if (!fc->names->count(std::string(nm))) return false;
+                    a = 0x10002000u | fc->thumb;
+                    return true;
+                },
+                &fwc};
+            c.tlb = tlb.hooks();
+
+            loader_engine eng;
+            if (!eng.init(c)) return false;
+            app_instance* app = nullptr;
+            const auto st = eng.load_app(target_app.c_str(), app);
+            out_opens = bsd.opens;
+            const bool ok = (st == status::ok && app && app->nlibs == expect_libs);
+            if (app) eng.unload_app(app);
+            eng.shutdown();
+            if (use_db) bdb.shutdown();
+            return ok;
+        };
+
+        uint32_t opens_no_db = 0u, opens_with_db = 0u;
+        CHECK(run_once("app_many-" + suf + ".elf", 32u, false, opens_no_db),
+              ("app_many (" + suf + ") without sym_db").c_str());
+        CHECK(run_once("app_many-" + suf + ".elf", 32u, true, opens_with_db),
+              ("app_many (" + suf + ") WITH sym_db").c_str());
+        std::printf("  [bench %s] app_many (32 libs, 16-lib cycle) SD opens: without sym_db=%u, WITH sym_db=%u\n",
+                    suf.c_str(), opens_no_db, opens_with_db);
+        CHECK(opens_with_db < opens_no_db, ("sym_db reduced cold-load SD opens for app_many (" + suf + ")").c_str());
+
+        uint32_t w_no_db = 0u, w_with_db = 0u;
+        CHECK(run_once("app_work-" + suf + ".elf", 1u, false, w_no_db),
+              ("app_work (" + suf + ") on 33-lib card without sym_db").c_str());
+        CHECK(run_once("app_work-" + suf + ".elf", 1u, true, w_with_db),
+              ("app_work (" + suf + ") on 33-lib card WITH sym_db").c_str());
+        std::printf("  [bench %s] app_work (1 lib on 33-lib card)  SD opens: without sym_db=%u, WITH sym_db=%u\n",
+                    suf.c_str(), w_no_db, w_with_db);
+        CHECK(w_with_db * 4u < w_no_db, ("sym_db gives >4x fewer SD opens for app_work (" + suf + ")").c_str());
+    };
+    bench_many(kMachineArm, "arm");
+    bench_many(kMachineRiscv, "riscv");
+    CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "zero SRAM leaked after Test 13");
+}
+
+} // namespace symdb_test
+
 int main(int argc, char** argv) {
     // Initialize global mem_mgr with a 512 KB host SRAM arena for the test suite.
     alignas(4096) static uint8_t g_arena[512 * 1024];
@@ -2078,6 +2465,7 @@ int main(int argc, char** argv) {
     cxx::libcxx(mod_dir, agy::reloc::kMachineRiscv, "riscv");
     cxx::large_app(mod_dir, agy::reloc::kMachineArm, "arm", 232u);
     cxx::large_app(mod_dir, agy::reloc::kMachineRiscv, "riscv", 208u);
+    symdb_test::run(mod_dir);
 
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);

@@ -26,6 +26,17 @@ uint32_t fnv1a_32(const char* s, size_t len) noexcept {
     return h ? h : 1u;
 }
 
+uint32_t hash2_32(const char* s, size_t len) noexcept {
+    uint32_t h = 0x9747B28Cu;
+    for (size_t i = 0; i < len; ++i) {
+        uint32_t k = static_cast<uint8_t>(s[i]) * 0xCC9E2D51u;
+        k = (k << 15 | k >> 17) * 0x1B873593u;
+        h ^= k;
+        h = (h << 13 | h >> 19) * 5u + 0xE6546B64u;
+    }
+    return h;
+}
+
 uint32_t fnv1a_32_ci(const char* s) noexcept {
     uint32_t h = 2166136261u;
     for (; *s; ++s) {

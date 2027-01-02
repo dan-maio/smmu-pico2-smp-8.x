@@ -12,6 +12,7 @@
 #include "tlb_tables.hpp"
 #include "wait_list.hpp"
 #include "sd_fat_cache.hpp"
+#include "sym_db.hpp"
 #include "../loader/agy_reloc.hpp"
 #if defined(AGY_BOARD_TEST)
 #include "../tests/board/board_test.hpp"
@@ -56,7 +57,8 @@ constexpr uint16_t kHostMachine = agy::reloc::kMachineArm;
 os::rtos::mutex s_mem_mtx{"mem"};
 os::rtos::mutex s_fs_mtx{"fs"};
 fat32_vol_t     s_fs{};
-agy::flash_store         s_flash;
+agy::flash_store          s_flash;
+agy::symdb::sym_db        s_symdb;
 agy::reloc::loader_engine s_loader;
 // At a fixed place: the libraries in the flash hold these addresses.
 alignas(16) uint8_t s_veneers[agy::reloc::kMaxVeneerSlots * agy::reloc::kVeneerStride];
@@ -209,6 +211,89 @@ void sd_close_file(void*, void* tok) noexcept {
     if (h->clus_map) agy::global_mem().free(h->clus_map);
     h->~open_fat_handle();
     agy::global_mem().free(h);
+}
+
+// ---- FAT32 adapter for persistent Mini-LSM sym_db --------------------------
+bool symdb_list_root(void*,
+                     void (*cb)(const char* name, uint32_t size, uint32_t first_clus, void* u),
+                     void* u) noexcept {
+    if (!s_fs.mounted) return false;
+    struct lctx {
+        void (*cb)(const char*, uint32_t, uint32_t, void*);
+        void* u;
+    } ctx{cb, u};
+    s_fs_mtx.lock();
+    const int rc = fat32_list_root(
+        &s_fs,
+        [](const fat32_dirent_info_t* e, void* c) {
+            auto* lc = static_cast<lctx*>(c);
+            if ((e->attr & 0x10u) != 0u) return;
+            lc->cb(e->name, e->size, e->first_clus, lc->u);
+        },
+        &ctx);
+    s_fs_mtx.unlock();
+    return rc >= 0;
+}
+
+void* symdb_open_rw(void*, const char* name, unsigned mode) noexcept {
+    if (!s_fs.mounted) return nullptr;
+    auto* fh = static_cast<fat32_fh_t*>(
+        agy::global_mem().alloc(sizeof(fat32_fh_t), 8u, agy::mem_tier::any));
+    if (!fh) return nullptr;
+    std::memset(fh, 0, sizeof(fat32_fh_t));
+    s_fs_mtx.lock();
+    const int rc = fat32_fh_open(&s_fs, name, mode, fh);
+    s_fs_mtx.unlock();
+    if (rc != 0) {
+        agy::global_mem().free(fh);
+        return nullptr;
+    }
+    return fh;
+}
+
+int32_t symdb_read(void*, void* vfh, uint32_t off, void* dst, uint32_t len) noexcept {
+    if (!vfh) return -1;
+    s_fs_mtx.lock();
+    const int32_t rc = fat32_fh_read(static_cast<fat32_fh_t*>(vfh), off, dst, len);
+    s_fs_mtx.unlock();
+    return rc;
+}
+
+int32_t symdb_write(void*, void* vfh, uint32_t off, const void* src, uint32_t len) noexcept {
+    if (!vfh) return -1;
+    s_fs_mtx.lock();
+    const int32_t rc = fat32_fh_write(static_cast<fat32_fh_t*>(vfh), off, src, len);
+    s_fs_mtx.unlock();
+    return rc;
+}
+
+bool symdb_sync(void*, void* vfh) noexcept {
+    if (!vfh) return false;
+    s_fs_mtx.lock();
+    const int rc = fat32_fh_sync(static_cast<fat32_fh_t*>(vfh));
+    s_fs_mtx.unlock();
+    return rc == 0;
+}
+
+void symdb_close(void*, void* vfh) noexcept {
+    if (!vfh) return;
+    auto* fh = static_cast<fat32_fh_t*>(vfh);
+    s_fs_mtx.lock();
+    (void)fat32_fh_close(fh);
+    s_fs_mtx.unlock();
+    agy::global_mem().free(fh);
+}
+
+bool symdb_remove(void*, const char* name) noexcept {
+    if (!s_fs.mounted) return false;
+    s_fs_mtx.lock();
+    const int rc = fat32_remove_file(&s_fs, name);
+    s_fs_mtx.unlock();
+    return rc == 0;
+}
+
+uint32_t symdb_file_size(void*, void* vfh) noexcept {
+    return vfh ? static_cast<fat32_fh_t*>(vfh)->size : 0u;
 }
 
 // ---- libtlb_smmu per-app address-space & CoW mapping hooks -----------------
@@ -492,9 +577,25 @@ int os_main(int, char**) {
 
     tlb_uos_smp_launch_core1();
 
-    // 3. Mount FAT32 Partition 1 on SPI0 microSD.
+    // 3. Mount FAT32 Partition 1 on SPI0 microSD & sync persistent Mini-LSM symbol DB.
     if (fat32_mount(&s_fs) == 0) {
         std::printf("[agy] FAT32 mounted on SPI0 microSD\n");
+        agy::symdb::sym_db_io dbio{
+            symdb_list_root, symdb_open_rw, symdb_read, symdb_write, symdb_sync,
+            symdb_close, symdb_remove, symdb_file_size, sd_open_file, sd_close_file, nullptr};
+        if (s_symdb.init(dbio, kHostMachine)) {
+            (void)s_symdb.sync_sd(false);
+            const auto dbs = s_symdb.stats();
+            std::printf("[agy] sym_db (%s) ready: base=%s gen=%lu (%lu mod: %lu lib, %lu app; %lu syms, log=%lu B)\n",
+                        (kHostMachine == agy::reloc::kMachineRiscv) ? "RISC-V" : "ARM",
+                        s_symdb.active_base_filename(),
+                        static_cast<unsigned long>(dbs.base_gen),
+                        static_cast<unsigned long>(dbs.module_count),
+                        static_cast<unsigned long>(dbs.lib_count),
+                        static_cast<unsigned long>(dbs.app_count),
+                        static_cast<unsigned long>(dbs.base_symbols),
+                        static_cast<unsigned long>(dbs.delta_bytes));
+        }
     } else {
         std::printf("[agy] warning: no FAT32 card detected\n");
     }
@@ -514,6 +615,7 @@ int os_main(int, char**) {
     lcfg.unresolved_trap_addr = agy::unresolved_trap_addr();
     lcfg.veneer_sram_buf      = s_veneers;
     lcfg.flash                = &s_flash;
+    lcfg.sym_db               = s_symdb.ready() ? &s_symdb : nullptr;
     lcfg.catalog              = agy::reloc::file_catalog{sd_list_suffix, sd_open_file, sd_close_file, nullptr};
     lcfg.runtime              = agy::reloc::runtime_resolver{agy::runtime_symbol_find, nullptr};
     lcfg.tlb                  = agy::reloc::tlb_loader_hooks{
@@ -533,7 +635,7 @@ int os_main(int, char**) {
     print_status();
 
     // 6. Auto-run reciprocal C++ virtual + multithreaded template/exception demos if on microSD!
-#if !defined(AGY_BOARD_TEST)
+#if !defined(AGY_BOARD_TEST) && !defined(AGY_SHELL_ONLY)
     if (s_fs.mounted) {
         const char* suf = (kHostMachine == agy::reloc::kMachineArm) ? "arm" : "riscv";
         char a1[32], a2[32], a3[32], a4[32], a5[32];
@@ -559,6 +661,7 @@ int os_main(int, char**) {
     sh.machine        = kHostMachine;
     sh.loader         = &s_loader;
     sh.flash          = &s_flash;
+    sh.sym_db         = s_symdb.ready() ? &s_symdb : nullptr;
     sh.sd_list        = sd_list_all_cb;
     sh.sd_remove      = sd_remove_cb;
     sh.run_app        = [](void*, const char* nm, int ac, char** av) noexcept {
@@ -568,7 +671,7 @@ int os_main(int, char**) {
         return launch_concurrent_demo(a1, a2);
     };
     sh.print_mem      = [](void*) noexcept { print_status(); };
-#if defined(AGY_BOARD_TEST)
+#if defined(AGY_BOARD_TEST) && !defined(AGY_SHELL_ONLY)
     agy::board_test(sh, &s_fs);
 #endif
     agy::shell_run_uart0(sh);

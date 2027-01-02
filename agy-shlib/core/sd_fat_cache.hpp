@@ -80,6 +80,9 @@ uint32_t crc32_ieee(const void* data, size_t len, uint32_t seed = 0u) noexcept;
 /// FNV-1a 32-bit hash (never returns 0 so 0 can mark empty hash slots).
 uint32_t fnv1a_32(const char* s, size_t len) noexcept;
 
+/// Independent secondary 32-bit hash (Murmur3-style avalanche mix) paired with fnv1a_32.
+uint32_t hash2_32(const char* s, size_t len) noexcept;
+
 /// Case-insensitive FNV-1a 32-bit hash for FAT32 filenames.
 uint32_t fnv1a_32_ci(const char* s) noexcept;
 

@@ -309,6 +309,12 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
                  on_card(vol, m) == 1 && seeded;
     }
     check(seeded, "modules on the card");
+    if (env.sym_db && env.sym_db->ready()) {
+        check(env.sym_db->sync_sd(false), "sym_db synced with seeded card");
+        const auto dbs = env.sym_db->stats();
+        check(dbs.lib_count >= 10u && dbs.app_count >= 10u && dbs.base_symbols > 200u,
+              "sym_db indexed libs and apps on card");
+    }
 
     check(clock_never_back(0u), "clock never goes back, core 0");
     check(clock_never_back(1u), "clock never goes back, core 1");
@@ -342,10 +348,12 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
         std::memset(longer + br_n, 0, 4u);
         const auto s1 = env.loader->stats();
         check(fat32_write_file(vol, nm, longer, br_n + 4u) == 0, "write a changed libbroker");
+        if (env.sym_db && env.sym_db->ready()) (void)env.sym_db->on_file_saved(nm);
         check(run("app_mt_cpp") == 0, "app_mt_cpp with the changed libbroker");
         check(env.loader->stats().shlib_links == s1.shlib_links + 2u, "changed libbroker: libcompute linked again");
         lib("libbroker", nm);
         check(fat32_write_file(vol, nm, br->begin, br_n) == 0, "write the first libbroker back");
+        if (env.sym_db && env.sym_db->ready()) (void)env.sym_db->on_file_saved(nm);
         check(run("app_mt_cpp") == 0, "app_mt_cpp with the first libbroker");
         global_mem().free(longer);
     } else {
@@ -416,6 +424,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     for (uint32_t i = 0u; i < agy_module_count; ++i) {
         if (std::strncmp(agy_modules[i].name, "libmany_", 8u) == 0) (void)fat32_remove_file(vol, agy_modules[i].name);
     }
+    if (env.sym_db && env.sym_db->ready()) (void)env.sym_db->sync_sd(false);
     std::printf("=== Agy-ShLib board test: %lu passed, %lu failed, %lu bytes of main stack never used ===\n",
                 static_cast<unsigned long>(agy_bt_pass), static_cast<unsigned long>(agy_bt_fail),
                 static_cast<unsigned long>(agy_bt_stack_left));

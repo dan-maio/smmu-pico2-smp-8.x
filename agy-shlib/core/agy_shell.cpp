@@ -59,6 +59,7 @@ int cmd_help(shell_env& env) noexcept {
         "  demo [app1 app2]       Concurrent multi-app demo (default: app_alpha + app_beta)\n",
         "  ps                     List active running apps & ASID slots\n",
         "  libs                   List single-copy Flash XIP shared libs & SRAM veneers\n",
+        "  symdb [cmd]            SD symbol DB: status | dump | find <sym> | sync [--crc] | compact | rebuild\n",
         "  mem                    Show SRAM, PSRAM, tiered swap, Flash XIP, and loader stats\n",
         "  flash-clear            Erase persistent Flash XIP store & reset loader cache\n",
         "  clear                  Clear terminal screen\n",
@@ -134,6 +135,9 @@ int cmd_rm(shell_env& env, int argc, char** argv) noexcept {
                     (void)env.flash->remove_entry(flash_kind::app, env.machine, pat);
                     (void)env.flash->remove_entry(flash_kind::shlib, env.machine, pat);
                 }
+                if (env.sym_db && env.sym_db->ready()) {
+                    (void)env.sym_db->on_file_removed(pat);
+                }
             } else {
                 sh_printf(env, "rm: cannot remove '%s' (err=%d)\n", pat, rc);
                 ++total_errors;
@@ -188,6 +192,9 @@ int cmd_rm(shell_env& env, int argc, char** argv) noexcept {
                     if (env.flash && (!env.loader || env.loader->active_app_count() == 0u)) {
                         (void)env.flash->remove_entry(flash_kind::app, env.machine, batch->names[i]);
                         (void)env.flash->remove_entry(flash_kind::shlib, env.machine, batch->names[i]);
+                    }
+                    if (env.sym_db && env.sym_db->ready()) {
+                        (void)env.sym_db->on_file_removed(batch->names[i]);
                     }
                 } else {
                     sh_printf(env, "rm: failed '%s' (err=%d)\n", batch->names[i], rc);
@@ -306,6 +313,195 @@ int cmd_flash_clear(shell_env& env) noexcept {
     return 0;
 }
 
+struct shell_pager {
+    shell_env& env;
+    uint32_t   lines{0u};
+    uint32_t   page_lines{30u};
+    bool       quit{false};
+
+    bool emit_line(const char* fmt, ...) noexcept {
+        if (quit) return false;
+        char buf[384];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(buf, sizeof(buf), fmt, ap);
+        va_end(ap);
+        sh_printf(env, "%s\n", buf);
+        ++lines;
+        if (lines >= page_lines) {
+            lines = 0u;
+            if (env.read_char) {
+                sh_printf(env, "-- More (Enter/Space: continue, q: quit) --");
+                const int c = env.read_char(env.ctx);
+                sh_printf(env, "\r\x1b[2K");
+                if (c < 0 || c == 'q' || c == 'Q' || c == 0x03) {
+                    quit = true;
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+};
+
+int cmd_symdb_dump(shell_env& env) noexcept {
+    const auto st   = env.sym_db->stats();
+    const char* isa = (st.machine == reloc::kMachineRiscv) ? "RISC-V" : "ARM";
+    shell_pager pg{env, 0u, 30u, false};
+
+    if (!pg.emit_line("=== SD Symbol DB Dump [%s] base=%s (gen=%lu, mods=%lu, syms=%lu, log=%lu B) ===",
+                      isa, env.sym_db->active_base_filename(),
+                      static_cast<unsigned long>(st.base_gen),
+                      static_cast<unsigned long>(st.module_count),
+                      static_cast<unsigned long>(st.base_symbols),
+                      static_cast<unsigned long>(st.delta_bytes))) {
+        return 0;
+    }
+
+    if (!pg.emit_line("--- Indexed Modules (%lu lib, %lu app) ---",
+                      static_cast<unsigned long>(st.lib_count),
+                      static_cast<unsigned long>(st.app_count))) {
+        return 0;
+    }
+    for (uint32_t i = 0u; i < symdb::kMaxModules; ++i) {
+        symdb::db_module_rec m{};
+        if (!env.sym_db->module_at(i, m)) continue;
+        const char* kind = (m.kind == static_cast<uint8_t>(symdb::mod_kind::lib)) ? "LIB" : "APP";
+        if (!pg.emit_line("  #%03u [%s] %-32s %7lu B  crc=0x%08lX",
+                          static_cast<unsigned>(m.module_id), kind, m.name,
+                          static_cast<unsigned long>(m.file_size),
+                          static_cast<unsigned long>(m.file_crc))) {
+            return 0;
+        }
+    }
+
+    if (!pg.emit_line("--- Exported Non-Local Symbols ---")) return 0;
+
+    struct dump_ctx {
+        shell_pager* pg;
+        uint32_t     shown;
+    } dctx{&pg, 0u};
+
+    (void)env.sym_db->for_each_symbol(
+        [](std::string_view sym_name, const symdb::lookup_hit* hits, uint32_t nhits, void* u) noexcept -> bool {
+            auto* dc = static_cast<dump_ctx*>(u);
+            ++dc->shown;
+            char list[220];
+            size_t pos = 0u;
+            list[0]    = '\0';
+            for (uint32_t i = 0u; i < nhits && pos + 8u < sizeof(list); ++i) {
+                const char* k = (hits[i].kind == symdb::mod_kind::lib) ? "L" : "A";
+                const char* b = (hits[i].sym_bind == 2u) ? "W" : "G";
+                const char* t = (hits[i].sym_type == 2u) ? "F" : (hits[i].sym_type == 1u) ? "O" : "?";
+                const int   w = std::snprintf(list + pos, sizeof(list) - pos, "%s%s[%s%s%s]",
+                                              i ? ", " : "", hits[i].module_name, k, b, t);
+                if (w <= 0) break;
+                pos += static_cast<size_t>(w);
+            }
+            const int nlen = (sym_name.size() > 120u) ? 120 : static_cast<int>(sym_name.size());
+            return dc->pg->emit_line("  %4lu. %.*s%s -> %s",
+                                     static_cast<unsigned long>(dc->shown),
+                                     nlen, sym_name.data(),
+                                     (sym_name.size() > 120u) ? "..." : "",
+                                     list);
+        },
+        &dctx);
+
+    if (!pg.quit) {
+        (void)pg.emit_line("--- End of DB (%lu symbol(s) shown) ---",
+                           static_cast<unsigned long>(dctx.shown));
+    }
+    return 0;
+}
+
+int cmd_symdb(shell_env& env, int argc, char** argv) noexcept {
+    if (!env.sym_db || !env.sym_db->ready()) {
+        sh_printf(env, "symdb: SD symbol database unavailable\n");
+        return -1;
+    }
+    const char* sub = (argc >= 2) ? argv[1] : "status";
+    if (std::strcmp(sub, "status") == 0) {
+        const auto st   = env.sym_db->stats();
+        const char* isa = (st.machine == reloc::kMachineRiscv) ? "RISC-V" : "ARM";
+        sh_printf(env,
+                  "SD Symbol DB (Mini-LSM, %s):\n"
+                  "  Base index : %s (gen=%lu, symbols=%lu)\n"
+                  "  Modules    : %lu total (%lu lib, %lu app)\n"
+                  "  Delta log  : %s (%lu B, %lu op(s)), compactions=%lu\n"
+                  "  Lookups    : %lu total, %lu hit(s)\n",
+                  isa,
+                  env.sym_db->active_base_filename(),
+                  static_cast<unsigned long>(st.base_gen),
+                  static_cast<unsigned long>(st.base_symbols),
+                  static_cast<unsigned long>(st.module_count),
+                  static_cast<unsigned long>(st.lib_count),
+                  static_cast<unsigned long>(st.app_count),
+                  symdb::log_file_name(st.machine),
+                  static_cast<unsigned long>(st.delta_bytes),
+                  static_cast<unsigned long>(st.delta_ops),
+                  static_cast<unsigned long>(st.compactions),
+                  static_cast<unsigned long>(st.lookups),
+                  static_cast<unsigned long>(st.hits));
+        return 0;
+    }
+    if (std::strcmp(sub, "dump") == 0 || std::strcmp(sub, "list") == 0 || std::strcmp(sub, "show") == 0) {
+        return cmd_symdb_dump(env);
+    }
+    if (std::strcmp(sub, "find") == 0) {
+        if (argc < 3) {
+            sh_printf(env, "usage: symdb find <symbol>\n");
+            return -1;
+        }
+        auto* hits = static_cast<symdb::lookup_hit*>(
+            global_mem().alloc(16u * sizeof(symdb::lookup_hit), alignof(symdb::lookup_hit), mem_tier::any));
+        if (!hits) {
+            sh_printf(env, "symdb: out of memory\n");
+            return -1;
+        }
+        const uint32_t n = env.sym_db->find(env.sym_db->machine(), argv[2], hits, 16u);
+        if (n == 0u) {
+            global_mem().free(hits);
+            sh_printf(env, "symdb: '%s' not found\n", argv[2]);
+            return -1;
+        }
+        sh_printf(env, "symdb: '%s' exported by %lu module(s):\n",
+                  argv[2], static_cast<unsigned long>(n));
+        for (uint32_t i = 0u; i < n; ++i) {
+            const auto& h = hits[i];
+            const char* arch = (h.machine == reloc::kMachineArm) ? "ARM "
+                             : (h.machine == reloc::kMachineRiscv) ? "RV32"
+                                                                   : "????";
+            const char* kind = (h.kind == symdb::mod_kind::lib) ? "LIB" : "APP";
+            const char* bind = (h.sym_bind == 2u) ? "WEAK  " : "GLOBAL";
+            const char* type = (h.sym_type == 2u) ? "FUNC"
+                             : (h.sym_type == 1u) ? "OBJ "
+                                                  : "OTH ";
+            sh_printf(env, "  %2lu. [%s %s %s %s] %s\n",
+                      static_cast<unsigned long>(i + 1u), arch, kind, bind, type, h.module_name);
+        }
+        global_mem().free(hits);
+        return 0;
+    }
+    if (std::strcmp(sub, "sync") == 0) {
+        const bool crc = (argc >= 3 && std::strcmp(argv[2], "--crc") == 0);
+        const bool ok  = env.sym_db->sync_sd(crc);
+        sh_printf(env, "symdb: sync%s %s\n", crc ? " --crc" : "", ok ? "ok" : "failed");
+        return ok ? 0 : -1;
+    }
+    if (std::strcmp(sub, "compact") == 0) {
+        const bool ok = env.sym_db->compact();
+        sh_printf(env, "symdb: compact %s\n", ok ? "ok" : "failed");
+        return ok ? 0 : -1;
+    }
+    if (std::strcmp(sub, "rebuild") == 0) {
+        const bool ok = env.sym_db->rebuild();
+        sh_printf(env, "symdb: rebuild %s\n", ok ? "ok" : "failed");
+        return ok ? 0 : -1;
+    }
+    sh_printf(env, "usage: symdb [status | dump | find <symbol> | sync [--crc] | compact | rebuild]\n");
+    return -1;
+}
+
 } // namespace
 
 bool shell_glob_match_ci(const char* pattern, const char* text) noexcept {
@@ -364,6 +560,9 @@ int shell_exec_line(shell_env& env, const char* line) noexcept {
     }
     if (std::strcmp(cmd, "libs") == 0) {
         return cmd_libs(env);
+    }
+    if (std::strcmp(cmd, "symdb") == 0) {
+        return cmd_symdb(env, argc, argv);
     }
     if (std::strcmp(cmd, "mem") == 0 || std::strcmp(cmd, "status") == 0) {
         if (env.print_mem) {
@@ -432,6 +631,12 @@ void redraw_prompt(shell_env& env, const char* prompt, const char* line) noexcep
 } // namespace
 
 void shell_run_uart0(shell_env& env) noexcept {
+    // Wire interactive blocking keypress reader for paged commands (`symdb dump`).
+    if (!env.read_char) {
+        env.read_char = [](void*) noexcept -> int {
+            return static_cast<unsigned char>(uart0_getc_blocking());
+        };
+    }
     // Drain stale RX FIFO noise before showing prompt.
     auto* const fr = reinterpret_cast<const volatile uint32_t*>(kUart0Fr);
     auto* const dr = reinterpret_cast<const volatile uint32_t*>(kUart0Dr);

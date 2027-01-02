@@ -80,7 +80,7 @@ Whenever an app or library calls `tlb_vmalloc(2 * 1024 * 1024)` (for example, a 
 
 1. **C1 — 16 KB Hardware QMI XIP Cache:** Accelerates Flash XIP code, C++ vtables, and cached PSRAM reads automatically in silicon (~4–8 ns).
 2. **C2 — Per-Core 32-Entry Soft-TLB:** Remembers recent `(ASID, page)` translations on Core 0 and Core 1 (~2.1 µs vs. ~4 µs page walk; zero-IPI shootdown).
-3. **C3 — Unified Hashed Symbol Index + Flash Export Tables:** Replaces slow linear ELF scans with **$O(1)$ FNV-1a lookups** (measured for `libdsp` and its apps: **1.07 probes/lookup** on ARM, **1.18** on RISC-V; 1.6 to 1.7 for the larger `libbroker` example).
+3. **C3 — Unified Hashed Symbol Index + Flash Export Tables + Persistent Per-ISA SD Symbol DB (`sym_db`):** Replaces slow linear ELF scans with **$O(1)$ FNV-1a lookups** (1.07 probes/lookup on ARM, 1.18 on RISC-V) and adds a persistent Mini-LSM microSD symbol database (`SYMA_A/B.IDX` + `SYMA.LOG` for ARM, `SYMR_A/B.IDX` + `SYMR.LOG` for RISC-V) indexing all defined non-local symbols across `.lib` and `.elf` modules as a last-resort loader fallback (cutting cold-load SD opens by up to **9.25×**; see `agy-sym-db.md` / `agy-sym-db.pdf`).
 4. **C4 — FAT32 Sector LRU Cache (`sd_fat_cache`):** Caches 8 sectors (4 KB in SRAM) or **16 sectors (8 KB in PSRAM)** while reading `.elf`/`.lib` files from microSD — measured **98% cache hit rate!**
 5. **C5 — Persistent Dual-Copy Flash Store (`flash_store`) + Tiered Swap:** Linked `FK_SHLIB` and `FK_APP` images survive power cuts and reboots. On a **warm launch**, the loader checks the SD CRC32 and jumps straight to Flash XIP with **0 relinks and 0 Flash writes!**
 
@@ -156,7 +156,7 @@ The included example (`agy-shlib/examples/`) demonstrates **every cross-module C
 From either repository (`cortex-m33-pico2-smp-8.x` with PSRAM, or `mmu-pico2-smp-8.x` without PSRAM):
 
 ```sh
-git checkout agy-tlb-smmu-shared-8.x
+git checkout agy-tlb-smmu-symdb-8.x
 make -C agy-shlib/tests test
 ```
 
@@ -164,7 +164,7 @@ What this single command builds and verifies:
 
 1. Compiles `libdsp.so`, `native_alpha`, and `native_beta` natively on Linux and runs them to confirm reciprocal C++ virtual dispatch (`[ALPHA] avg=7.50`, `[BETA] avg=-1.00`).
 2. Cross-compiles the **real** ARM Cortex-M33 and RISC-V Hazard3 `ET_REL` binaries (`libdsp-{arm,riscv}.lib` and `app_{alpha,beta,gamma}-{arm,riscv}.elf`) with `-fno-pic -r`.
-3. Runs `test_agy_loader` (**1,462 checks**, the same in both repositories), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`). It also tests the C++ library, libraries that need each other, the sizes of the tables, and libraries named in the arguments. All tests in tables: `cpp-agy.md`, section 12.
+3. Runs `test_agy_loader` (**1,528 checks**, the same in both repositories), testing `mem_mgr` (SRAM-only & 8 MB PSRAM), `sd_fat_cache` LRU hits, `flash_store` NOR physics & power-cut recovery, `sym_index` C++ ODR weak/strong precedence, persistent per-ISA Mini-LSM `sym_db` (dual-ISA, A/B compaction, power-cut recovery, 30-line paged `symdb dump`, and 32-lib cold-load benchmarks), and real ARM + RISC-V single-copy loading with Mode A ↔ Mode B veneers and 256 MB VRAM (`0x6F001000`). It also tests the C++ library, libraries that need each other, the sizes of the tables, and libraries named in the arguments. All tests in tables: `cpp-agy.md`, section 12.
 
 ## 5.2 Build the RP2350 Firmware & SD-Card Modules
 
@@ -178,6 +178,10 @@ cmake --preset agy-arm   && cmake --build --preset agy-arm
 
 # RISC-V Hazard3 SMP (16 MB Flash, 8 MB PSRAM, 256 MB VRAM)
 cmake --preset agy-riscv && cmake --build --preset agy-riscv
+
+# Interactive shell only (skip boot demos & tests — same presets in both repos)
+cmake --preset agy-shell-arm   && cmake --build --preset agy-shell-arm
+cmake --preset agy-shell-riscv && cmake --build --preset agy-shell-riscv
 ```
 
 Outputs, in the main folder of the repository:
@@ -250,22 +254,18 @@ In addition to the minimal `-fno-exceptions -fno-rtti` `libdsp` example, **both*
 
 # 7. What Was Tested on Real Boards, and the Limits to Know
 
-## 7.1 Board Results (1 January 2027)
+## 7.1 Board Results (2 January 2027, with `sym_db`)
 
-The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD card, runs every example app and the regression apps, and counts the checks. A restart adds one check if `app_alpha` is still in the Flash: it must start with nothing linked again. The test links so many modules that the oldest may have made room.
+The firmware built with `-DAGY_BOARD_TEST=ON` writes its modules to the microSD card, syncs the per-ISA `sym_db`, runs every example app and the regression apps, and counts the checks.
 
-| Board | ISA | First start | After a restart | Main stack never used |
-|---|---|---|---|---:|
-| RP2350-PiZero (8 MB PSRAM) | ARM | 52 passed, 0 failed | 52 passed, 0 failed | 5,604 B |
-| RP2350-PiZero (8 MB PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,008 B |
-| Pico 2 (no PSRAM) | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
-| Pico 2 (no PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,040 B |
-| WeAct RP2350B (no PSRAM) | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
-| WeAct RP2350B (no PSRAM) | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 4,960 B |
+| Board | ISA | Result (`agy-tlb-smmu-symdb-8.x`) | Main stack never used |
+|---|---|---|---:|
+| RP2350-PiZero (8 MB PSRAM) | ARM | **54 passed, 0 failed** | **3,628 B** |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | **53 passed, 0 failed** | **3,312 B** |
+| Pico 2 (no PSRAM) | ARM | **54 passed, 0 failed** | **3,540 B** |
+| Pico 2 (no PSRAM) | RISC-V | **53 passed, 0 failed** | **3,232 B** |
 
-The main stack is 12,288 bytes. The last column is the lowest value seen.
-
-All three boards passed again with the RISC-V port `b3df38b` (`hrclock` fixed on core 1).
+The main stack is 12,288 bytes. All four configurations passed with 0 bytes SRAM leaked. *(WeAct RP2350B was also verified on `agy-tlb-smmu-shared-8.x`: ARM 52/52, RISC-V 51/51 prior to adding the 2 `sym_db` board checks.)*
 
 On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory).
 

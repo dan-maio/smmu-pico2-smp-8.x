@@ -1,6 +1,6 @@
 # Agy-ShLib — Minimal Single-Copy Shared Libraries & Extended Virtual Memory on Pico 2
 
-Implementation of the architecture specified in [`../agy-shared-lib.md`](../agy-shared-lib.md) ([PDF](../agy-shared-lib.pdf)) on branch `agy-tlb-smmu-shared-8.x`.
+Implementation of the architecture specified in [`../agy-shared-lib.md`](../agy-shared-lib.md) ([PDF](../agy-shared-lib.pdf)) and [`../agy-sym-db.md`](../agy-sym-db.md) ([PDF](../agy-sym-db.pdf)) on branch `agy-tlb-smmu-symdb-8.x`.
 
 ## Core Properties
 
@@ -10,7 +10,8 @@ Implementation of the architecture specified in [`../agy-shared-lib.md`](../agy-
   - Unified FNV-1a hashed symbol index with proper C++ ODR precedence (`STB_GLOBAL > STB_WEAK`).
   - **Adaptive SRAM Import Veneers:** unresolved external symbols imported by a single-copy library from an app bind through 16-byte executable SRAM veneers: **Mode A** (~12 ns direct jump) for a single active app, automatically upgrading to **Mode B** (per-ASID `0x61B00000 + k*4`) for concurrent apps with zero Flash rewrites, and guarded `__agy_unresolved_trap` for partial-subset apps.
 - **Extended Virtual Data (`libtlb_smmu`):** 32 MB VRAM on base Pico 2 (expanding automatically to **256 MB VRAM** when 8 MB QMI PSRAM is present).
-- **Five-Layer Caching:** QMI 16 KB XIP Cache, Soft-TLB, Unified Symbol Index + Flash Export Tables, 8-sector FAT32 LRU Cache (`sd_fat_cache`), and persistent dual-copy Flash Store (`flash_store`).
+- **Persistent Per-ISA SD Symbol Database (`agy::symdb::sym_db`):** Mini-LSM sorted hash index + append-only CRC32 delta log (`SYMA_A/B.IDX` + `SYMA.LOG` for ARM, `SYMR_A/B.IDX` + `SYMR.LOG` for RISC-V) indexing **all defined non-local symbols** of up to 256 `.lib`/`.elf` modules per ISA. Used as a last-resort fallback in `agy::reloc` (cutting cold-load SD opens up to **9.25×**), with automatic mount sync, lazy CRC self-healing, and interactive `symdb` shell commands (`status`, 30-line paged `dump`, `find`, `sync [--crc]`, `compact`, `rebuild`).
+- **Five-Layer Caching:** QMI 16 KB XIP Cache, Soft-TLB, Unified Symbol Index + Flash Export Tables + Persistent SD Symbol DB, 8-sector FAT32 LRU Cache (`sd_fat_cache`), and persistent dual-copy Flash Store (`flash_store`).
 - **Unified Dynamic SRAM + PSRAM Extension (`mem_mgr`):** Single 4 KB-page-granular SRAM arena with elastic TLB frame lending (`tlb_frames_lend`/`return`) and seamless runtime Tier 1 PSRAM/SDRAM extension.
 
 ## Quick Build & Test
@@ -37,6 +38,17 @@ cmake --preset agy-weact-arm && cmake --build --preset agy-weact-arm
 
 # RP2350B with 8 MB QMI PSRAM enabled (Tier 1 PSRAM + 256 MB VRAM + Tier-1 Swap)
 cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm
+
+# Interactive UART0 shell directly at boot (skip auto-run demos and board tests)
+cmake --preset agy-shell-arm   && cmake --build --preset agy-shell-arm
+cmake --preset agy-shell-riscv && cmake --build --preset agy-shell-riscv
+```
+
+Or launch the interactive shell directly in QEMU without running the full test suite:
+
+```sh
+make -C agy-shlib/tests qemu-shell        # SRAM-only Cortex-M33 interactive shell
+make -C agy-shlib/tests qemu-shell-psram  # 8 MB PSRAM Cortex-M33 interactive shell
 ```
 
 Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-arm.elf`, `app_gamma-arm.elf`, plus the C++20 multi-library template/exception/µOS++ SMP modules `libbroker-arm.lib`, `libcompute-arm.lib`, `app_mt_cpp-arm.elf`, `app_mt_cpp2-arm.elf`) onto the microSD FAT32 Partition 1 and flash `build/agy-arm/agy-shlib-arm.elf`.
@@ -49,4 +61,4 @@ Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-
 cmake --preset agy-arm -DAGY_BOARD_TEST=ON && cmake --build --preset agy-arm
 ```
 
-The modules are inside this firmware: it writes them to the card, runs them and prints the result on UART0. Pico 2 and WeAct, 1 January 2027, 0 failed: ARM 52 passed, after a restart 52 or 53; RISC-V 51 both times. All tests in tables: [`../cpp-agy.md`](../cpp-agy.md), section 12. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.
+The modules are inside this firmware: it writes them to the card, syncs `sym_db`, runs them and prints the result on UART0. Pico 2, 2 January 2027, 0 failed: ARM **54 passed**, RISC-V **53 passed** (WeAct RP2350B verified on `agy-tlb-smmu-shared-8.x`: 52/51 prior to the 2 `sym_db` checks). All tests in tables: [`../cpp-agy.md`](../cpp-agy.md), section 12. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.

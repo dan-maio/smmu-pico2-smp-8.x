@@ -10,6 +10,7 @@
  */
 
 #include "flash_store.hpp"
+#include "sym_db.hpp"
 #include "../loader/agy_reloc.hpp"
 
 #include <cstdint>
@@ -21,6 +22,7 @@ struct shell_env {
     uint16_t                  machine{reloc::kMachineArm};
     reloc::loader_engine*     loader{nullptr};
     flash_store*              flash{nullptr};
+    symdb::sym_db*            sym_db{nullptr};
 
     /// List all files in microSD FAT32 root directory.
     bool (*sd_list)(void* ctx,
@@ -42,6 +44,10 @@ struct shell_env {
 
     /// Optional custom printf sink (nullptr -> std::printf).
     void (*write_str)(void* ctx, const char* s) noexcept = nullptr;
+
+    /// Optional blocking keypress reader for paged commands (e.g. `symdb dump`).
+    /// Returns character code (0..255) or <0 on EOF; nullptr disables interactive pause.
+    int  (*read_char)(void* ctx) noexcept = nullptr;
 
     void* ctx{nullptr};
 };

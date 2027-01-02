@@ -53,12 +53,32 @@
         "BOARD_PROFILE": "weact-rp2350",
         "PICO2_NO_PSRAM": "OFF"
       }
+    },
+    {
+      "name": "agy-shell-arm",
+      "displayName": "Agy-ShLib Pico 2 ARM Interactive Shell Only (skip auto-run tests)",
+      "inherits": "agy-arm",
+      "binaryDir": "${sourceDir}/../build/agy-shell-arm",
+      "cacheVariables": {
+        "AGY_SHELL_ONLY": "ON"
+      }
+    },
+    {
+      "name": "agy-shell-riscv",
+      "displayName": "Agy-ShLib Pico 2 RISC-V Interactive Shell Only (skip auto-run tests)",
+      "inherits": "agy-riscv",
+      "binaryDir": "${sourceDir}/../build/agy-shell-riscv",
+      "cacheVariables": {
+        "AGY_SHELL_ONLY": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "agy-arm", "configurePreset": "agy-arm" },
     { "name": "agy-riscv", "configurePreset": "agy-riscv" },
     { "name": "agy-weact-arm", "configurePreset": "agy-weact-arm" },
-    { "name": "agy-psram-arm", "configurePreset": "agy-psram-arm" }
+    { "name": "agy-psram-arm", "configurePreset": "agy-psram-arm" },
+    { "name": "agy-shell-arm", "configurePreset": "agy-shell-arm" },
+    { "name": "agy-shell-riscv", "configurePreset": "agy-shell-riscv" }
   ]
 }

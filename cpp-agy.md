@@ -641,6 +641,7 @@ On the PC, the real Arm and RISC-V files are linked and checked, but their code 
 | Two cores that wake each other 2000 times (board) | No wake-up is lost, with the variable in the SRAM and in the PSRAM |
 | A reservation in virtual memory (board, Arm) | An atomic change of one thread is not taken for that of another |
 | The SRAM and the main stack at the end | Nothing is lost, and 1 KB or more of the stack was never used |
+| Persistent per-ISA SD symbol DB (`sym_db`, PC, QEMU and board) | Indexes all defined non-local symbols of `.lib` and `.elf` modules into separate `SYMA_*` (ARM) and `SYMR_*` (RISC-V) Mini-LSM files; verifies last-resort loader fallback (37→4 SD opens on `app_work`), A/B compaction, power-cut recovery, external PC sync, and the 30-line paged `symdb dump` terminal viewer |
 
 ## 12.4 How They Are Built
 
@@ -671,6 +672,8 @@ A complete command for your own module is in `readme-agy-shared.md`, section 8.
 |---|---|---|
 | PC | `make -C agy-shlib/tests test` | Builds the modules for both processors and runs all PC checks |
 | QEMU | `make -C agy-shlib/tests qemu-test` | Puts the Arm modules on a card image and runs them, without and with PSRAM |
+| QEMU, shell only | `make -C agy-shlib/tests qemu-shell` (or `qemu-shell-psram`) | Boots straight into the interactive `agy-arm:/#` shell without running the test suite |
+| Board, shell only | `cmake --preset agy-shell-arm && cmake --build --preset agy-shell-arm` (or `agy-shell-riscv`) | Firmware built with `-DAGY_SHELL_ONLY=ON`: mounts SD, syncs `sym_db`, and drops straight into the UART0 shell without running boot demos or tests |
 | Board, all tests | `.claude/skills/agy-shlib/agy-brd.sh pizero arm` (or `pico2`, `weact`; `riscv`) | Builds the firmware with `-DAGY_BOARD_TEST=ON`, flashes it and reads the result. The firmware writes the modules to the card, runs them and removes the tests again; the examples stay |
 | Board, by hand | Copy the files to the card, then in the shell: `run app_work`, or `demo app_var app_var2` for two at once | The loader finds the libraries by itself; `run app_work libwork` is faster (section 5.8) |
 

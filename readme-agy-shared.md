@@ -1,16 +1,17 @@
 ---
 title: "Agy-ShLib: Complete Build & Execution Guide (From Clone to Run)"
-subtitle: "Step-by-step instructions for branch agy-tlb-smmu-shared-8.x (patch-free smp-8.1) on Raspberry Pi Pico 2 & WeAct RP2350B — with PSRAM extension comparison"
-date: "1 January 2027"
+subtitle: "Step-by-step instructions for branch agy-tlb-smmu-symdb-8.x (patch-free smp-8.1 + persistent SD symbol DB) on Raspberry Pi Pico 2 & WeAct RP2350B — with PSRAM extension comparison"
+date: "2 January 2027"
 ---
 
 # 1. What Is `Agy-ShLib`?
 
-**`Agy-ShLib`** (implemented in `agy-shlib/` on branch **`agy-tlb-smmu-shared-8.x`**) is a minimal, bare-metal SMP runtime for the **RP2350** (ARM Cortex-M33 and RISC-V Hazard3) that gives a tiny microcontroller three capabilities normally reserved for desktop Linux systems:
+**`Agy-ShLib`** (implemented in `agy-shlib/` on branch **`agy-tlb-smmu-symdb-8.x`**, built on `agy-tlb-smmu-shared-8.x`) is a minimal, bare-metal SMP runtime for the **RP2350** (ARM Cortex-M33 and RISC-V Hazard3) that gives a tiny microcontroller four capabilities normally reserved for desktop Linux systems:
 
 1. **Single-copy shared libraries from pure relocatable ELF files (`ET_REL`):** Every shared library (`.lib`) and application (`.elf`) is compiled with `-fno-pic -r` (no `-fPIC`, no `-shared`, no GOT/PLT). Each `.lib` is linked **once** into **one** persistent QSPI Flash XIP slot and shared by every app — sequentially or concurrently — while each app gets its own Copy-on-Write (CoW) private copy of writable library globals at fixed virtual address `0x61B01000+`.
 2. **All-to-all external symbols and reciprocal C++ virtual classes:** Apps call into libraries, libraries call back into apps, and both directions support full C++ virtual classes (`lib` base overridden by `app`, **and** `app` base overridden by `lib`). Unresolved app callbacks inside a single-copy library bind through **Adaptive SRAM Import Veneers** (16-byte trampolines in SRAM that run in ~12 ns for one active app and switch automatically to per-ASID dispatch for concurrent apps, with zero Flash rewrites).
 3. **Extended virtual data (`libtlb_smmu`) + 5-layer caching + unified dynamic SRAM/PSRAM:** A single unified memory manager (`mem_mgr`) manages all free internal SRAM dynamically as elastic 4 KB TLB frames (32 MB virtual data backed by SD swap on base Pico 2) and automatically activates an **8 MB QMI PSRAM** tier (expanding to **256 MB VRAM** + fast Tier-1 PSRAM swap) whenever a PSRAM board is detected at boot.
+4. **Persistent per-ISA microSD symbol database (`agy::symdb::sym_db`):** A power-fail-safe Mini-LSM database (`SYMA_A/B.IDX` + `SYMA.LOG` for ARM; `SYMR_A/B.IDX` + `SYMR.LOG` for RISC-V) indexing **all defined non-local symbols** of up to 256 `.lib`/`.elf` modules per ISA. Used as a last-resort fallback in `agy::reloc` (cutting cold-load SD opens by up to **9.25×**), with automatic mount sync, lazy CRC self-healing, and interactive `symdb` shell commands (including a 30-line paged terminal viewer). See `agy-sym-db.md` / `agy-sym-db.pdf`.
 
 ## Patch-Free `smp-8.1` Foundation
 
@@ -28,9 +29,10 @@ Branch `agy-tlb-smmu-shared-8.x` is based on the updated **`smp-8.1`** branch (`
 | **`agy-riscv`** | Raspberry Pi Pico 2 (RISC-V Hazard3) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 12 MHz |
 | **`agy-weact-arm`** | WeAct RP2350B (ARM Cortex-M33) | 16 MB / **15.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 12 MHz |
 | **`agy-psram-arm`** | RP2350B + 8 MB QMI PSRAM (ARM) | 16 MB / **15.5 MB** | 520 KB SRAM + **8 MB PSRAM** / **256 MB VRAM** | SPI0 12 MHz |
+| **`agy-shell-arm`** / **`agy-shell-riscv`** | Pico 2 ARM / RISC-V (interactive shell only, skips boot demos/tests) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | SPI0 12 MHz |
 
 > **Using a Waveshare RP2350-PiZero (8 MB PSRAM, SPI1 42 MHz, LED GP5)?**
-> Use the dedicated sibling repository **`cortex-m33-pico2-smp-8.x`** (same branch `agy-tlb-smmu-shared-8.x`), where 8 MB QMI PSRAM and Waveshare board pins are the default for both ARM and RISC-V.
+> Use the dedicated sibling repository **`cortex-m33-pico2-smp-8.x`** (same branch `agy-tlb-smmu-symdb-8.x`), where 8 MB QMI PSRAM and Waveshare board pins are the default for both ARM and RISC-V.
 
 ## Wiring (Raspberry Pi Pico 2 / WeAct RP2350B)
 
@@ -55,12 +57,12 @@ npm install --global xpm
 
 # 3. Step 1 — Clone, Checkout & Install Toolchains
 
-## 3.1 Clone and Select Branch `agy-tlb-smmu-shared-8.x`
+## 3.1 Clone and Select Branch `agy-tlb-smmu-symdb-8.x`
 
 ```sh
 git clone https://github.com/dan-maio/smmu-pico2-smp-8.x.git mmu-pico2-smp-8.x
 cd mmu-pico2-smp-8.x
-git checkout agy-tlb-smmu-shared-8.x
+git checkout agy-tlb-smmu-symdb-8.x
 ```
 
 *(If cloning from a local mirror, replace the URL with `/home/dan/Downloads/GIT/mmu-pico2-smp-8.x.git`.)*
@@ -110,7 +112,7 @@ make -C agy-shlib/tests test
 1. **Native Linux C++ reciprocal virtual & multithreaded C++20 demos** (verifies the exact same C++20 source code compiles and executes cleanly with host `g++`):
    - `native_alpha` / `native_beta`: single `libdsp.so` + `AlphaFilter` (`avg=7.50`) / `BetaFilter` (`avg=-1.00`).
    - `native_mt_cpp` / `native_mt_cpp2`: multi-library `libcompute.so → libbroker.so` with `BoundedQueue<T, 16>`, `StatsReducer<float/int32_t>`, cross-library `broker::RangeError` exceptions + RTTI `dynamic_cast`, and concurrent worker threads (`mean=37.00` and `mean=135.00`).
-2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 1,462 assertions, 0 failures:**
+2. **Simulated-Flash / Simulated-SD integration suite (`test_agy_loader`) — 1,528 assertions, 0 failures:**
    - **Test 1–5:** `mem_mgr` dynamic SRAM + 8 MB PSRAM extension, `sd_fat_cache` LRU cache, `flash_store` CRC-32 dual-copy persistence, and `sym_index` ODR weak/strong rules.
    - **Test 6 (Real ARM & RISC-V `ET_REL` — `libdsp` + 3 apps):** Loads `libdsp` **once** (`shlib_links=1`), links `app_alpha`, `app_beta`, and `app_gamma`, verifies Mode A/B veneers, `__agy_unresolved_trap`, Flash vtables, warm cache hit (`0` relinks), and ~98.5% SD cache hit rate.
    - **Test 7 (Real ARM & RISC-V `ET_REL` — Complex C++20 Multi-Lib + Templates + Exceptions + RTTI + µOS++ RTOS):** Loads `app_mt_cpp` and `app_mt_cpp2` concurrently, verifies **transitive lib-to-lib dependency resolution** (`libbroker` before `libcompute`, **0 veneers** between libs so RTTI `_ZTI*` resolves directly in Flash XIP!), verifies ARM `.ARM.exidx` AND zero-terminated RISC-V DWARF `.eh_frame` registration/unregistration, Mode A ↔ Mode B upgrade for `broker::app_validate_job`, and zero leaks.
@@ -121,14 +123,15 @@ make -C agy-shlib/tests test
    - **Test 13 (libraries that need each other):** a ring of three, on ARM and RISC-V: every address that one has of another (variables, type information, `inline` variables), two apps at once, a changed file, a restart, a copy missing from the flash or the card, a power loss at any moment of the link, little memory, and a small flash store.
    - **Test 14 (the sizes of the tables):** 32 libraries with 320 functions and 32 variables for one app, a ring of 16, names of 63 characters, 16 apps, 150 libraries and 150 apps one after the other, little memory, and the number of files that one start opens.
    - **Test 15 and 16 (libraries named in the arguments):** only those files are read, and three libraries that need each other give the same right result for all 16 ways to name them.
+   - **Persistent Mini-LSM `sym_db` Suite:** dual-ISA isolation (`SYMA_*` vs. `SYMR_*`), all defined non-local exports for `.lib` and `.elf`, posting-list priority (`LIB+GLOBAL > LIB+WEAK > APP+GLOBAL > APP+WEAK`), single-pass and 16-bucket compaction A/B flips, power-cut recovery, external PC sync, 30-line paged `symdb dump`, and cold-load benchmarks (`app_work`: **37 → 4** SD opens; `app_many`: **191 → 126** SD opens).
 
 Look for the final summary line:
 
 ```text
-  Agy-ShLib Test Suite: 1462 passed, 0 failed
+  Agy-ShLib Test Suite: 1528 passed, 0 failed
 ```
 
-## 4.2 Live ARM Cortex-M33 Hardware-Emulation Tests in QEMU (`qemu-test`)
+## 4.2 Live ARM Cortex-M33 Hardware-Emulation Tests in QEMU (`qemu-test` & `qemu-shell`)
 
 If `qemu-system-arm` is installed (`sudo apt install qemu-system-arm`), you can also execute the **actual relocated ARM Cortex-M33 `.lib` and `.elf` binaries live** on emulated Cortex-M33 silicon (`mps2-an505`) with a **real ARMv8-M MPU (`libtlb_smmu`)**, a **real 8 MB MBR + FAT32 + Swap SD disk image** (`fat32.cpp`), real Thumb-2 Mode A/B SRAM veneers, real ARM EHABI C++ exceptions unwinding across SRAM veneers, and real preemptive multi-threading — in **both SRAM-only (32 MB VRAM) and 8 MB PSRAM (256 MB VRAM + Tiered Swap) modes**:
 
@@ -139,8 +142,15 @@ make -C agy-shlib/tests qemu-test
 Expected output:
 
 ```text
-  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 53 passed, 0 failed
-  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 55 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 60 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 62 passed, 0 failed
+```
+
+To jump straight into the **interactive QEMU shell** without running the test suite:
+
+```sh
+make -C agy-shlib/tests qemu-shell        # SRAM-only (32 MB VRAM)
+make -C agy-shlib/tests qemu-shell-psram  # 8 MB PSRAM (256 MB VRAM)
 ```
 
 ## 4.3 Optional On-Board Self-Test Firmware (`-DAGY_BOARD_TEST=ON`)
@@ -157,14 +167,16 @@ It writes the example modules and the test modules to the main folder of the car
 
 **What each test brings, which libraries and apps it has, and how they are built and used:** the tables in `cpp-agy.md`, section 12.
 
-**Measured on 1 January 2027:**
+**Measured on 2 January 2027 (with persistent per-ISA `sym_db`):**
 
-| Board | ISA | First start | After a restart | Main stack never used (of 12,288 B) |
-|---|---|---|---|---:|
-| Pico 2 | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
-| Pico 2 | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 5,040 B |
-| WeAct RP2350B | ARM | 52 passed, 0 failed | 52 or 53 passed, 0 failed | 5,516 B |
-| WeAct RP2350B | RISC-V | 51 passed, 0 failed | 51 passed, 0 failed | 4,960 B |
+| Board | ISA | Result | Main stack never used (of 12,288 B) |
+|---|---|---|---:|
+| Pico 2 (SRAM-only) | ARM | **54 passed, 0 failed** | **3,540 B** |
+| Pico 2 (SRAM-only) | RISC-V | **53 passed, 0 failed** | **3,232 B** |
+| RP2350-PiZero (8 MB PSRAM) | ARM | **54 passed, 0 failed** | **3,628 B** |
+| RP2350-PiZero (8 MB PSRAM) | RISC-V | **53 passed, 0 failed** | **3,312 B** |
+
+*(WeAct RP2350B was also verified on `agy-tlb-smmu-shared-8.x`: 52/51 prior to adding the 2 `sym_db` board checks.)*
 
 On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory). After a restart there is one more if `app_alpha` is still in the Flash.
 
@@ -215,6 +227,16 @@ cmake --build --preset agy-weact-arm
 cd agy-shlib
 cmake --preset agy-psram-arm
 cmake --build --preset agy-psram-arm
+```
+
+## 5.5 Interactive Shell Only (Skip Auto-Run Boot Demos & Tests)
+
+To flash a firmware that mounts the microSD card, syncs `sym_db`, and immediately drops into the UART0 interactive shell (`agy-arm:/#` or `agy-riscv:/#`) without running auto-demos or board tests (sets `-DAGY_SHELL_ONLY=ON`):
+
+```sh
+cd agy-shlib
+cmake --preset agy-shell-arm   && cmake --build --preset agy-shell-arm
+cmake --preset agy-shell-riscv && cmake --build --preset agy-shell-riscv
 ```
 
 ## Build Artifacts & Measured Footprints
@@ -367,6 +389,7 @@ After the boot self-check completes, the firmware drops straight into an interac
 | `ps` | Show active running apps, ASID slots, Flash XIP addresses, and SRAM globals |
 | `libs` | Inspect all single-copy Flash XIP shared libraries (`refcount`, CoW VA) and every Adaptive SRAM Import Veneer slot (`ModeA(12ns)` vs. `ModeB(ASID)`) |
 | `mem` | Print full SRAM arena, PSRAM, tiered swap, Flash XIP store, and loader telemetry |
+| `symdb [status\|dump\|find <sym>\|sync [--crc]\|compact\|rebuild]` | Inspect and maintain the persistent per-ISA microSD symbol database (`SYMA_*` on ARM, `SYMR_*` on RISC-V). `symdb dump` (aliases `list`, `show`) displays all indexed modules and every exported symbol with its `[L/A][G/W][F/O]` provider list, **pausing every 30 lines** (`Enter`/`Space` to continue, `q` to quit) |
 | `flash-clear` | Format the persistent Flash XIP store and reset the loader cache (safely refused while apps are active) |
 | `clear` / `help` | Clear screen or show command summary |
 
@@ -466,6 +489,7 @@ The exact same `Agy-ShLib` source architecture runs on both base Pico 2 boards (
 
 ## Related Documents in This Repository
 
+- **`agy-sym-db.md` / `agy-sym-db.pdf`** — Complete design, binary format, per-ISA isolation (`SYMA_*`/`SYMR_*`), compaction strategy, and benchmarks for the persistent microSD exported symbol database (`agy::symdb::sym_db`).
 - **`agy-shared-lib.md` / `agy-shared-lib.pdf`** — Full architectural specification, diagrams (`docs/figures/agy_shared_lib/01..05*.svg`), and deep analysis of `libtlb_smmu`, `agy::reloc`, Adaptive SRAM Veneers, and 5-layer caching.
 - **`cpp-agy.md` / `cpp-agy.pdf`** — How to write a new C++ test, step by step, why the limits for modules exist, and the tables of all tests (section 12).
 - **`agy-shlib/README.md`** — Short developer quick-reference inside the implementation directory.

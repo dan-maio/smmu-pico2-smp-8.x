@@ -23,6 +23,7 @@
 #include "../../core/mem_mgr.hpp"
 #include "../../core/tlb_tables.hpp"
 #include "../../core/sd_fat_cache.hpp"
+#include "../../core/sym_db.hpp"
 #include "../../loader/agy_reloc.hpp"
 
 #include "fat32.h"
@@ -49,6 +50,9 @@ extern char __heap_end__[];
 
 #ifndef AGY_QEMU_PSRAM
 #define AGY_QEMU_PSRAM 0
+#endif
+#ifndef AGY_QEMU_SHELL
+#define AGY_QEMU_SHELL 0
 #endif
 
 namespace {
@@ -100,8 +104,17 @@ void mem_unlock() noexcept {
 
 void uart_init() noexcept {
     reg32(kUart0Bauddiv) = 16u;
-    reg32(kUart0Ctrl)    = 1u; // TX enable
+    reg32(kUart0Ctrl)    = 3u; // TX + RX enable
 }
+
+#if defined(AGY_QEMU_SHELL_ONLY)
+char uart_getc_blocking() noexcept {
+    while ((reg32(kUart0State) & 2u) == 0u) {
+        __asm__ volatile("wfi");
+    }
+    return static_cast<char>(reg32(kUart0Data) & 0xFFu);
+}
+#endif
 
 void uart_putc(char c) noexcept {
     if (c == '\n') {
@@ -997,6 +1010,37 @@ void sd_close(void*, void* tok) noexcept {
     agy::global_mem().free(h);
 }
 
+agy::symdb::sym_db s_symdb;
+
+bool q_symdb_list(void*, void (*cb)(const char*, uint32_t, uint32_t, void*), void* u) noexcept {
+    struct lc { void (*cb)(const char*, uint32_t, uint32_t, void*); void* u; } c{cb, u};
+    return fat32_list_root(&s_fs, [](const fat32_dirent_info_t* e, void* p) {
+        auto* l = static_cast<lc*>(p);
+        if (!(e->attr & 0x10u)) l->cb(e->name, e->size, e->first_clus, l->u);
+    }, &c) >= 0;
+}
+void* q_symdb_open(void*, const char* nm, unsigned mode) noexcept {
+    auto* fh = static_cast<fat32_fh_t*>(agy::global_mem().alloc(sizeof(fat32_fh_t), 8u, agy::mem_tier::any));
+    if (!fh) return nullptr;
+    std::memset(fh, 0, sizeof(fat32_fh_t));
+    if (fat32_fh_open(&s_fs, nm, mode, fh) != 0) { agy::global_mem().free(fh); return nullptr; }
+    return fh;
+}
+int32_t q_symdb_read(void*, void* fh, uint32_t off, void* dst, uint32_t len) noexcept {
+    return fh ? fat32_fh_read(static_cast<fat32_fh_t*>(fh), off, dst, len) : -1;
+}
+int32_t q_symdb_write(void*, void* fh, uint32_t off, const void* src, uint32_t len) noexcept {
+    return fh ? fat32_fh_write(static_cast<fat32_fh_t*>(fh), off, src, len) : -1;
+}
+bool q_symdb_sync(void*, void* fh) noexcept { return fh && fat32_fh_sync(static_cast<fat32_fh_t*>(fh)) == 0; }
+void q_symdb_close(void*, void* fh) noexcept {
+    if (!fh) return;
+    (void)fat32_fh_close(static_cast<fat32_fh_t*>(fh));
+    agy::global_mem().free(fh);
+}
+bool q_symdb_rm(void*, const char* nm) noexcept { return fat32_remove_file(&s_fs, nm) == 0; }
+uint32_t q_symdb_fsize(void*, void* fh) noexcept { return fh ? static_cast<fat32_fh_t*>(fh)->size : 0u; }
+
 void* q_space_create(void*, const char* nm) noexcept {
     auto* sp = static_cast<tlb_space_t*>(agy::global_mem().alloc(sizeof(tlb_space_t), 8u, agy::mem_tier::sram_only));
     if (!sp) return nullptr;
@@ -1229,6 +1273,19 @@ void* qemu_test_thread(void*) {
     // Mount real MBR + FAT32 SD disk image via fat32.cpp!
     QCHECK(fat32_mount(&s_fs) == 0, "fat32_mount on real 8 MB MBR+FAT32 SD disk image");
 
+    // Initialize & sync persistent Mini-LSM Symbol DB on real FAT32 SD image!
+    agy::symdb::sym_db_io dbio{
+        q_symdb_list, q_symdb_open, q_symdb_read, q_symdb_write, q_symdb_sync,
+        q_symdb_close, q_symdb_rm, q_symdb_fsize, sd_open, sd_close, nullptr};
+    QCHECK(s_symdb.init(dbio, agy::reloc::kMachineArm) && s_symdb.sync_sd(false),
+           "sym_db init & sync on real FAT32 SD");
+    {
+        const auto dbs = s_symdb.stats();
+        QCHECK(dbs.active_base == 'A' && dbs.machine == agy::reloc::kMachineArm &&
+               dbs.lib_count >= 40u && dbs.app_count >= 15u && dbs.base_symbols > 400u,
+               "sym_db indexed all ARM .lib & .elf non-local symbols into SYMA_A.IDX");
+    }
+
     // Initialize emulated NOR Flash XIP Store @ 0x10080000
     agy::flash_ops fops{q_xip_ptr, q_xip_run, q_erase, q_prog, q_flush, nullptr};
     QCHECK(s_flash.init(fops, kFlashStoreBytes, 0x51454D55u), "flash_store init");
@@ -1240,6 +1297,7 @@ void* qemu_test_thread(void*) {
     lcfg.asid_veneer_va       = AGY_QEMU_PSRAM ? 0x6F000000u : 0x61B00000u;
     lcfg.unresolved_trap_addr = reinterpret_cast<uintptr_t>(&q_unres_trap) | 1u;
     lcfg.flash                = &s_flash;
+    lcfg.sym_db               = &s_symdb;
     lcfg.catalog              = agy::reloc::file_catalog{sd_list_suffix, sd_open, sd_close, nullptr};
     lcfg.runtime              = agy::reloc::runtime_resolver{qemu_rt_find, nullptr};
     lcfg.tlb                  = agy::reloc::tlb_loader_hooks{
@@ -1254,11 +1312,37 @@ void* qemu_test_thread(void*) {
     sh.machine        = agy::reloc::kMachineArm;
     sh.loader         = &s_loader;
     sh.flash          = &s_flash;
+    sh.sym_db         = &s_symdb;
     sh.sd_list        = sd_list_all;
     sh.sd_remove      = sd_remove;
     sh.run_app        = q_run_app;
     sh.run_concurrent = q_run_concurrent;
     sh.print_mem      = q_print_mem;
+
+#if AGY_QEMU_SHELL
+    sh.read_char = [](void*) noexcept -> int { return static_cast<unsigned char>(uart_getc_blocking()); };
+    std::printf("\nInteractive Agy-ShLib QEMU shell (%s). Type 'help' or 'quit'.\n",
+                AGY_QEMU_PSRAM ? "8 MB PSRAM" : "SRAM-only");
+    char line[200];
+    for (;;) {
+        std::printf("agy-qemu:/# ");
+        std::fflush(stdout);
+        uint32_t len = 0u;
+        line[0] = '\0';
+        for (;;) {
+            const char c = uart_getc_blocking();
+            if (c == '\r' || c == '\n') { std::printf("\n"); break; }
+            if (c == 0x03) { std::printf("^C\n"); len = 0u; line[0] = '\0'; break; }
+            if (c == 0x04) { std::printf("\n"); qemu_exit(0); }
+            if ((c == 0x08 || c == 0x7F) && len > 0u) { line[--len] = '\0'; std::printf("\b \b"); continue; }
+            if (c >= 0x20 && c < 0x7F && len + 1u < sizeof(line)) {
+                line[len++] = c; line[len] = '\0'; std::printf("%c", c);
+            }
+        }
+        if (std::strcmp(line, "quit") == 0 || std::strcmp(line, "exit") == 0) qemu_exit(0);
+        if (len > 0u) (void)agy::shell_exec_line(sh, line);
+    }
+#endif
 
     // 1. Live shell ls
     QCHECK(agy::shell_exec_line(sh, "ls") == 0, "shell: ls real FAT32 SD card");
@@ -1336,7 +1420,16 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::global_mem().stats().sram_used_bytes == mem0.sram_used_bytes &&
            agy::global_mem().stats().ext_used_bytes == mem0.ext_used_bytes, "C++ apps give all memory back");
 
-    // 6. Live shell libs, mem, real FAT32 rm (<name>, *.elf, *), and flash-clear!
+    // 6. Live shell symdb, libs, mem, real FAT32 rm (<name>, *.elf, *), and flash-clear!
+    QCHECK(agy::shell_exec_line(sh, "symdb status") == 0, "shell: symdb status");
+    QCHECK(agy::shell_exec_line(sh, "symdb find app_entry") == 0, "shell: symdb find app_entry (all .elf apps)");
+    QCHECK(agy::shell_exec_line(sh, "symdb compact") == 0, "shell: symdb compact (A->B flip on real FAT32)");
+    QCHECK(s_symdb.stats().active_base == 'B' && s_symdb.stats().lookups > 0u && s_symdb.stats().hits > 0u,
+           "sym_db served live loader fallback lookups and compacted A -> B");
+    // Exercise paged dump with an automated 'q' after first 30-line page!
+    sh.read_char = [](void*) noexcept -> int { return 'q'; };
+    QCHECK(agy::shell_exec_line(sh, "symdb dump") == 0, "shell: symdb dump (30-line pager + quit)");
+    sh.read_char = nullptr;
     QCHECK(agy::shell_exec_line(sh, "libs") == 0, "shell: libs");
     QCHECK(agy::shell_exec_line(sh, "mem")  == 0, "shell: mem");
     QCHECK(agy::shell_exec_line(sh, "rm app_gamma-arm.elf") == 0, "shell: real FAT32 rm app_gamma-arm.elf");

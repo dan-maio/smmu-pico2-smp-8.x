@@ -42,7 +42,8 @@ checking that the diff holds no password or key. Never leave GitHub behind.
 | `shell.sh` | `--board pico2` | `--board weact-rp2350` |
 
 Probe: Raspberry Pi Debug Probe (CMSIS-DAP, 2e8a:000c). microSD on SPI0
-GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
+GPIO16-19 (12 MHz by default; the agy firmware tries 25 MHz at the start and
+uses 12 if the test fails); UART0 GPIO0/1. Details:
 `BUILD_AND_TEST_COMMANDS.md`, `README-PICO2.md`.
 
 ## Layout
@@ -69,12 +70,16 @@ GPIO16-19 (12 MHz by default); UART0 GPIO0/1. Details:
   `734dcbe3`, RISC-V port `b3df38b3`, with `hrclock` fixed on
   core 1), those of the suite. On 2027-01-01
   the six images of both projects were byte for byte the same without patches as
-  with them, and the board runs passed: Pico 2 Arm 219 / 0, RISC-V 219 / 0; the
-  WeAct was not run with that build.
-- **This branch, `agy-tlb-smmu-shared-8.x`,** has the smaller runtime `agy-shlib/`
+  with them, and the board runs passed: Pico 2 Arm 219 / 0, RISC-V 219 / 0.
+  On 2027-01-02 the WeAct passed too: Arm 219 / 0, RISC-V 219 / 0.
+- **This branch, `agy-tlb-smmu-symdb-8.x`,** made from `agy-tlb-smmu-shared-8.x`, has the smaller runtime `agy-shlib/`
   (load the `agy-shlib` skill for it) next to the OS of `smp-8.1`. It holds the
   change that ends the patches, so its builds apply none; delete an older
   `build/xpacks` once. Do not switch the branch or merge it without asking.
+- **The SD card's lock cannot be taken twice by one core.** After a fault in a transfer
+  the next transfer starts the card again with the lock held, so `tlb_sd_init()` reads
+  only with `sd_read_raw()`, never with `tlb_sd_read_sectors()` (fixed 2027-01-02). The
+  check "files work after it" in `selftest_sys.hpp` asks for such a restart.
 - **A patch that µOS++ takes in** moves to `patches/<package>/merged/`, in the
   same commit as the pin that holds it: applied twice, or not at all, the build
   is wrong. Do not delete it. To check: the pinned commit's `include/`, `src/` and

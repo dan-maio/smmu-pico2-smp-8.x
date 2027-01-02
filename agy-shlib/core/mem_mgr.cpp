@@ -46,8 +46,9 @@ bool mem_mgr::init(void* sram_base, uint32_t sram_bytes, uint32_t tlb_floor_kb,
         //   0x000000 .. +512 KB  : 256 x 2 KB L2 page tables (256 MB VRAM window, 0 B SRAM!)
         //   +512 KB  .. +1536 KB : 1,024 KB Tier 1 dynamic PSRAM pool (linker sym_index,
         //                          16-sector FAT32 LRU cache, streaming buffers, app spill heaps)
-        //   +1536 KB .. end-32KB : ~6.47 MB Tier-1 Fast Swap (TLB_PSRAM_SWAP_OFF = 0x180000,
-        //                          accessed via uncached DMA alias 0x15180000, ~130 us/page!)
+        //   +1536 KB .. +2048 KB :   512 KB (0.5 MB) Direct Inter-App Shared RAM (0x11180000)
+        //   +2048 KB .. end-32KB : 6,112 KB (~5.97 MB) Tier-1 Fast Swap (TLB_PSRAM_SWAP_OFF = 0x200000,
+        //                          accessed via uncached DMA alias 0x15200000, ~130 us/page!)
         //   end-32KB .. end      : 32 KB swap bitmap (1 GB max combined PSRAM + SD swap)
         ext_.available      = true;
         ext_.l2_pool_addr   = eb;
@@ -62,7 +63,11 @@ bool mem_mgr::init(void* sram_base, uint32_t sram_bytes, uint32_t tlb_floor_kb,
         ext_.dyn_heap_addr  = eb + l2_sz;
         ext_.dyn_heap_bytes = dyn_sz;
 
-        const uint32_t swap_off = (l2_sz + dyn_sz + kPageSize - 1u) & ~(kPageSize - 1u);
+        const uint32_t shm_sz = (ext_bytes >= 4u * 1024u * 1024u) ? (512u * 1024u) : 0u;
+        ext_.ipc_shm_addr   = (shm_sz > 0u) ? (eb + l2_sz + dyn_sz) : 0u;
+        ext_.ipc_shm_bytes  = shm_sz;
+
+        const uint32_t swap_off = (l2_sz + dyn_sz + shm_sz + kPageSize - 1u) & ~(kPageSize - 1u);
         if (ext_bytes > swap_off + bm_sz) {
             ext_.swap_addr  = eb + swap_off;
             ext_.swap_bytes = (ext_bytes - bm_sz - swap_off) & ~(kPageSize - 1u);
@@ -212,10 +217,11 @@ mem_stats_t mem_mgr::stats() const noexcept {
         if (sram_blks_[i].used) st.sram_used_bytes += sram_blks_[i].size;
     }
     if (ext_.available) {
-        st.ext_total_bytes  = ext_.dyn_heap_bytes;
-        st.ext_l2_bytes     = ext_.l2_table_count * 2048u;
-        st.ext_bitmap_bytes = ext_.swap_bitmap_bytes;
-        st.ext_swap_bytes   = ext_.swap_bytes;
+        st.ext_total_bytes   = ext_.dyn_heap_bytes;
+        st.ext_l2_bytes      = ext_.l2_table_count * 2048u;
+        st.ext_ipc_shm_bytes = ext_.ipc_shm_bytes;
+        st.ext_bitmap_bytes  = ext_.swap_bitmap_bytes;
+        st.ext_swap_bytes    = ext_.swap_bytes;
         for (uint32_t i = 0; i < ext_nblks_; ++i) {
             if (ext_blks_[i].used) st.ext_used_bytes += ext_blks_[i].size;
         }

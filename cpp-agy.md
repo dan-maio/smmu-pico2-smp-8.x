@@ -13,15 +13,15 @@ An agy test is normally **two small C++ programs that need each other**:
 
 The app returns **0 if all is well**, or another number that says which check failed.
 
-This guide builds one complete example, `libwork` and `app_work`. **It is already in both projects,** with all the changes of sections 7 and 8, so you can read it, run it, and do the same with new names for your own test. Results on 1 January 2027:
+This guide builds one complete example, `libwork` and `app_work`. **It is already in both projects,** with all the changes of sections 7 and 8, so you can read it, run it, and do the same with new names for your own test. Results on 2 January 2027, with all tests of section 12:
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 1462 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 53 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 55 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, Arm | whole board test: 52 passed, 0 failed; after a restart 52 or 53 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, RISC-V | whole board test: 51 passed, 0 failed, also after a restart |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 1695 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 92 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 94 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 65 passed, 0 failed; after a restart 66 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 64 passed, 0 failed; after a restart 65 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -513,7 +513,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With `app_work`, `app_var`/`app_var2`/`app_var_big`, `app_rtti`, and the C++ library: **53 and 55 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With all tests of section 12: **92 and 94 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -542,7 +542,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With `app_work`, the Lib→App variable/RTTI checks, and the checks of the C++ library: **Arm 52 passed, RISC-V 51**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
+With all tests of section 12: **Arm 65 passed, RISC-V 64**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -618,6 +618,8 @@ Each app returns 0 if all is well.
 | `app_cxx1` | `libwords`, `libcxx` | 60 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `std::shared_ptr` between threads, `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, semaphores, `std::latch`, `std::barrier`, `std::jthread`, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
 | `app_cxx2` | `libwords`, `libcxx` | The same checks with other data: it would see the data of `app_cxx1` if the two were mixed | yes | yes | yes |
 | `app_stdcpp` | `libwords`, `libcxx` | The 72 checks of the stdc++ package, unchanged, and 22 more: `std::async`, exceptions between threads, waits with a time limit, `thread_local` in apps and libraries, and the end of a thread | yes | yes | yes |
+| `app_prod` | none | An example: sends 32 or `--count N` numbered messages through a ring in the shared memory; `--forever` until `kill` | linked | yes | yes |
+| `app_cons` | none | An example: reads the ring, and checks the number and the sum of each message; 0 only if all are right | linked | yes | yes |
 
 On the PC, the real Arm and RISC-V files are linked and checked, but their code does not run; `app_alpha`, `app_beta` and the two `app_mt_cpp` are also built for the PC itself and run there. `app_work` runs there by hand, as section 6 shows. QEMU runs the Arm code on one core. Only a board runs both kinds on two cores.
 
@@ -642,6 +644,12 @@ On the PC, the real Arm and RISC-V files are linked and checked, but their code 
 | Two cores that wake each other 2000 times (board) | No wake-up is lost, with the variable in the SRAM and in the PSRAM |
 | A reservation in virtual memory (board, Arm) | An atomic change of one thread is not taken for that of another |
 | The SRAM and the main stack at the end | Nothing is lost, and 1 KB or more of the stack was never used |
+| `app_prod` + `app_cons`, ten times one after the other, and the consumer first (QEMU: three times) | Each run gets a new ring under the same name; nothing of the run before is taken for new |
+| `shm rm` while `app_prod --forever` uses the segment (QEMU and board) | The memory is not given to anybody until the app has ended |
+| `kill`, and an app that ends without closing its segment | Its segments are closed, and no memory is lost |
+| `Ctrl-C` in `wait` (QEMU) | The prompt comes back, the apps go on |
+| Import slots change while the other core uses them (board) | Core 1 calls a function of `app_alpha` through its slot without a pause, while core 0 starts and ends `app_beta` 20 times: no wrong answer |
+| A full card (PC) | The database says that it is not complete, and `app_work` still starts |
 | Persistent per-ISA SD symbol DB (`sym_db`, PC, QEMU and board) | Indexes all defined non-local symbols of `.lib` and `.elf` modules into separate `SYMA_*` (ARM) and `SYMR_*` (RISC-V) Mini-LSM files; verifies last-resort loader fallback (37→4 SD opens on `app_work`), A/B compaction, power-cut recovery, external PC sync, and the 30-line paged `symdb dump` terminal viewer |
 
 ## 12.4 How They Are Built

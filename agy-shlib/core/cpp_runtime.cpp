@@ -1,4 +1,5 @@
 #include "cpp_runtime.hpp"
+#include "agy_shm.hpp"
 #include "app_heap.hpp"
 #include "rt_memory.hpp"
 #include "atomic_rt.hpp"
@@ -708,11 +709,25 @@ extern "C" uint64_t agy_time_us() {
 }
 extern "C" uint32_t agy_core_id()            { return *reinterpret_cast<const volatile uint32_t*>(0xD0000000u); }
 
+namespace {
+std::atomic<uintptr_t> s_stop_spaces[agy::reloc::kMaxActiveApps]{};
+} // namespace
+
+extern "C" int agy_should_stop() {
+    const uintptr_t cur = reinterpret_cast<uintptr_t>(tlb_current_space());
+    if (!cur) return 0;
+    for (auto& slot : s_stop_spaces) {
+        if (slot.load(std::memory_order_acquire) == cur) return 1;
+    }
+    return 0;
+}
+
 #else
 // Host-build placeholders for test_agy_loader (resolves ARM & RISC-V ET_REL imports).
 extern "C" void*    agy_host_vmalloc(size_t n) { return std::calloc(1, n ? n : 1); }
 extern "C" void     agy_host_vfree(void* p)    { std::free(p); }
 extern "C" void     agy_host_stub()            {}
+extern "C" int      agy_should_stop()          { return 0; }
 #endif
 
 struct export_ent {
@@ -760,13 +775,23 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("sqrtf",                agy_rt_sqrtf),
     AGY_EXP("logf",                 agy_rt_logf),
 #if defined(AGY_HW_BUILD)
-    // tlb-smmu extended VRAM
+    // tlb-smmu extended VRAM + Virtual 1 MB SHM
     AGY_EXP("tlb_vmalloc",          tlb_vmalloc),
     AGY_EXP("tlb_vmalloc_global",   tlb_vmalloc_global),
     AGY_EXP("tlb_vfree",            tlb_vfree),
     AGY_EXP("tlb_mmap",             tlb_mmap),
     AGY_EXP("tlb_munmap",           tlb_munmap),
     AGY_EXP("tlb_madvise",          tlb_madvise),
+    AGY_EXP("tlb_shm_open",         tlb_shm_open),
+    AGY_EXP("tlb_shm_close",        tlb_shm_close),
+    AGY_EXP("tlb_shm_unlink",       tlb_shm_unlink),
+    // Direct Inter-App Shared RAM (2 KB SRAM on non-PSRAM / 0.5 MB PSRAM on PSRAM)
+    AGY_EXP("agy_shm_base",         agy_shm_base),
+    AGY_EXP("agy_shm_size",         agy_shm_size),
+    AGY_EXP("agy_shm_open",         agy_shm_open),
+    AGY_EXP("agy_shm_close",        agy_shm_close),
+    AGY_EXP("agy_shm_unlink",       agy_shm_unlink),
+    AGY_EXP("agy_should_stop",      agy_should_stop),
     // µOS++ IIIe SMP RTOS C ABI
     AGY_EXP("agy_mutex_create",     agy_mutex_create),
     AGY_EXP("agy_mutex_destroy",    agy_mutex_destroy),
@@ -834,6 +859,15 @@ static const export_ent kRuntimeExports[] = {
     AGY_EXP("tlb_vmalloc",          agy_host_vmalloc),
     AGY_EXP("tlb_vmalloc_global",   agy_host_vmalloc),
     AGY_EXP("tlb_vfree",            agy_host_vfree),
+    AGY_EXP("tlb_shm_open",         agy_host_stub),
+    AGY_EXP("tlb_shm_close",        agy_host_stub),
+    AGY_EXP("tlb_shm_unlink",       agy_host_stub),
+    AGY_EXP("agy_shm_base",         agy_shm_base),
+    AGY_EXP("agy_shm_size",         agy_shm_size),
+    AGY_EXP("agy_shm_open",         agy_shm_open),
+    AGY_EXP("agy_shm_close",        agy_shm_close),
+    AGY_EXP("agy_shm_unlink",       agy_shm_unlink),
+    AGY_EXP("agy_should_stop",      agy_should_stop),
     AGY_EXP("agy_mutex_create",     agy_host_stub),
     AGY_EXP("agy_mutex_destroy",    agy_host_stub),
     AGY_EXP("agy_mutex_lock",       agy_host_stub),
@@ -1037,6 +1071,36 @@ uint32_t runtime_abi_id(uint32_t veneer_base) noexcept {
 
 uint32_t unresolved_trap_addr() noexcept {
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&agy_rt_unresolved_trap));
+}
+
+void set_app_stop(const void* tlb_space) noexcept {
+#if defined(AGY_HW_BUILD)
+    const uintptr_t sp = reinterpret_cast<uintptr_t>(tlb_space);
+    if (!sp) return;
+    for (auto& slot : s_stop_spaces) {
+        if (slot.load(std::memory_order_acquire) == sp) return;
+    }
+    for (auto& slot : s_stop_spaces) {
+        uintptr_t z = 0u;
+        if (slot.compare_exchange_strong(z, sp, std::memory_order_acq_rel)) return;
+    }
+#else
+    (void)tlb_space;
+#endif
+}
+
+void clear_app_stop(const void* tlb_space) noexcept {
+#if defined(AGY_HW_BUILD)
+    const uintptr_t sp = reinterpret_cast<uintptr_t>(tlb_space);
+    if (!sp) return;
+    for (auto& slot : s_stop_spaces) {
+        if (slot.load(std::memory_order_acquire) == sp) {
+            slot.store(0u, std::memory_order_release);
+        }
+    }
+#else
+    (void)tlb_space;
+#endif
 }
 
 int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexcept {

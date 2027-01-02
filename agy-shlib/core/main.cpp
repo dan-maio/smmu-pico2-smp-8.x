@@ -6,6 +6,7 @@
  */
 
 #include "agy_shell.hpp"
+#include "agy_shm.hpp"
 #include "cpp_runtime.hpp"
 #include "flash_store.hpp"
 #include "mem_mgr.hpp"
@@ -56,6 +57,8 @@ constexpr uint16_t kHostMachine = agy::reloc::kMachineArm;
 
 os::rtos::mutex s_mem_mtx{"mem"};
 os::rtos::mutex s_fs_mtx{"fs"};
+os::rtos::mutex s_shm_mtx{"shm"};
+os::rtos::mutex s_loader_mtx{"ldr"};
 fat32_vol_t     s_fs{};
 agy::flash_store          s_flash;
 agy::symdb::sym_db        s_symdb;
@@ -311,6 +314,7 @@ void* tlb_space_create_cb(void*, const char* app_name) noexcept {
 void tlb_space_destroy_cb(void*, void* vsp) noexcept {
     if (!vsp) return;
     auto* sp = static_cast<tlb_space_t*>(vsp);
+    agy::shm::release_owner(sp); // What the app did not close itself.
     tlb_space_destroy(sp);
     agy::global_mem().free(sp);
 }
@@ -375,12 +379,370 @@ int sd_remove_cb(void*, const char* name) noexcept {
     return rc;
 }
 
+// ---- Background Job Manager (`spawn`, `wait`, `kill`, `ps`) ----------------
+enum : uint8_t { kJobFree = 0u, kJobRunning = 1u, kJobDone = 2u };
+
+struct bg_job {
+    uint32_t                  pid{0};
+    uint8_t                   asid_slot{0};
+    uint8_t                   state{kJobFree};
+    uint8_t                   stopping{0};
+    uint8_t                   nlibs{0};
+    int                       rc{0};
+    uint32_t                  t0_ms{0};
+    uint32_t                  dt_ms{0};
+    uint32_t                  code_xip{0};
+    uint32_t                  globals_va{0};
+    char                      name[64]{};
+    agy::reloc::app_instance* app{nullptr};
+    void*                     stack_buf{nullptr};
+    char*                     arg_buf{nullptr};
+    char*                     argv_ptrs[16]{};
+    int                       argc{0};
+    alignas(os::rtos::thread) uint8_t thr_storage[sizeof(os::rtos::thread)]{};
+    os::rtos::thread*         thr{nullptr};
+};
+
+bg_job   s_jobs[agy::reloc::kMaxActiveApps]{};
+uint32_t s_next_pid = 0u;
+
+void reap_job_slot(bg_job& j) noexcept {
+    if (j.thr) {
+        (void)j.thr->join();
+        j.thr->~thread();
+        j.thr = nullptr;
+    }
+    if (j.stack_buf) { agy::global_mem().free(j.stack_buf); j.stack_buf = nullptr; }
+    if (j.arg_buf)   { agy::global_mem().free(j.arg_buf);   j.arg_buf   = nullptr; }
+    j.state     = kJobFree;
+    j.pid       = 0u;
+    j.stopping  = 0u;
+    j.app       = nullptr;
+    j.argc      = 0;
+}
+
+void reap_finished_jobs(bool silent = false) noexcept {
+    for (auto& j : s_jobs) {
+        s_loader_mtx.lock();
+        const bool is_done = (j.state == kJobDone);
+        const uint32_t pid = j.pid;
+        const int      rc  = j.rc;
+        const uint32_t dt  = j.dt_ms;
+        char nm[64]{};
+        if (is_done) std::snprintf(nm, sizeof(nm), "%s", j.name);
+        s_loader_mtx.unlock();
+        if (is_done) {
+            reap_job_slot(j);
+            if (!silent) {
+                std::printf("[bg] pid=%lu '%s' exited rc=%d (%lu ms)\n",
+                            static_cast<unsigned long>(pid), nm, rc,
+                            static_cast<unsigned long>(dt));
+            }
+        }
+    }
+}
+
+void* bg_job_worker(void* raw) noexcept {
+    auto* j  = static_cast<bg_job*>(raw);
+    auto* sp = static_cast<tlb_space_t*>(j->app->tlb_space);
+    auto* th = &os::rtos::this_thread::thread();
+    tlb_uos_bind_thread(th, sp);
+    tlb_activate(sp);
+
+    char* fallback_av[2] = {j->name, nullptr};
+    int    ac = (j->argc > 0) ? j->argc : 1;
+    char** av = (j->argc > 0) ? j->argv_ptrs : fallback_av;
+    const int rc = agy::run_loaded_app(*j->app, ac, av);
+
+    tlb_activate(tlb_global_space());
+    tlb_uos_unbind_thread(th);
+
+    s_loader_mtx.lock();
+    agy::clear_app_stop(j->app->tlb_space);
+    s_loader.unload_app(j->app);
+    j->app   = nullptr;
+    j->rc    = rc;
+    j->dt_ms = static_cast<uint32_t>(os::rtos::sysclock.now()) - j->t0_ms;
+    j->state = kJobDone;
+    s_loader_mtx.unlock();
+    return nullptr;
+}
+
+bool copy_job_argv(bg_job& j, int argc, char** argv) noexcept {
+    j.argc = 0;
+    if (argc <= 0 || !argv) return true;
+    if (argc > 15) argc = 15;
+    size_t total = 0u;
+    for (int i = 0; i < argc; ++i) total += (argv[i] ? std::strlen(argv[i]) : 0u) + 1u;
+    j.arg_buf = static_cast<char*>(agy::global_mem().alloc(total ? total : 1u, 4u, agy::mem_tier::any));
+    if (!j.arg_buf) return false;
+    char* dst = j.arg_buf;
+    for (int i = 0; i < argc; ++i) {
+        const char* src = argv[i] ? argv[i] : "";
+        const size_t n  = std::strlen(src) + 1u;
+        std::memcpy(dst, src, n);
+        j.argv_ptrs[i] = dst;
+        dst += n;
+    }
+    j.argv_ptrs[argc] = nullptr;
+    j.argc = argc;
+    return true;
+}
+
+constexpr int kWaitStopped = -0x7FFFFFFF; // Ctrl-C. No app returns this.
+
+int wait_jobs_cb(void*, int want_pid) noexcept {
+    int  final_rc = 0;
+    bool found    = false;
+    for (;;) {
+        bool still_running = false;
+        for (auto& j : s_jobs) {
+            s_loader_mtx.lock();
+            const bool match = (j.state != kJobFree) &&
+                               (want_pid == 0 || static_cast<int>(j.pid) == want_pid);
+            const uint8_t st = j.state;
+            const uint32_t pid = j.pid;
+            const int rc = j.rc;
+            const uint32_t dt = j.dt_ms;
+            char nm[64]{};
+            if (match && st == kJobDone) std::snprintf(nm, sizeof(nm), "%s", j.name);
+            s_loader_mtx.unlock();
+            if (!match) continue;
+            found = true;
+            if (st == kJobRunning) {
+                still_running = true;
+            } else if (st == kJobDone) {
+                reap_job_slot(j);
+                std::printf("[wait] pid=%lu '%s' exited rc=%d (%lu ms)\n",
+                            static_cast<unsigned long>(pid), nm, rc,
+                            static_cast<unsigned long>(dt));
+                if (rc != 0 && final_rc == 0) final_rc = rc;
+            }
+        }
+        if (!still_running) break;
+        if (agy::shell_ctrl_c()) {
+            std::printf("^C\nwait: stopped; the jobs go on (see 'ps', 'kill')\n");
+            return kWaitStopped;
+        }
+        os::rtos::sysclock.sleep_for(5u);
+    }
+    if (want_pid > 0 && !found) {
+        std::printf("wait: pid %d not found\n", want_pid);
+        return -1;
+    }
+    return final_rc;
+}
+
+int spawn_apps_cb(void*, const agy::shell_spawn_spec* specs, uint32_t count, bool wait_all) noexcept {
+    if (!specs || count == 0u || count > agy::reloc::kMaxActiveApps) return -1;
+    reap_finished_jobs(false);
+
+    int      slots[agy::reloc::kMaxActiveApps];
+    uint32_t pids[agy::reloc::kMaxActiveApps]{};
+    uint32_t loaded = 0u;
+
+    s_loader_mtx.lock();
+    // 1. Reserve free job slots and load ALL apps atomically before starting threads
+    //    (guarantees single-copy libs upgrade Mode A -> Mode B before any thread runs!).
+    for (uint32_t i = 0u; i < count; ++i) {
+        slots[i] = -1;
+        for (uint32_t s = 0u; s < agy::reloc::kMaxActiveApps; ++s) {
+            bool already = false;
+            for (uint32_t k = 0u; k < i; ++k) if (slots[k] == static_cast<int>(s)) already = true;
+            if (!already && s_jobs[s].state == kJobFree) { slots[i] = static_cast<int>(s); break; }
+        }
+        if (slots[i] < 0) {
+            std::printf("spawn: no free job slots (max %lu)\n",
+                        static_cast<unsigned long>(agy::reloc::kMaxActiveApps));
+            for (uint32_t k = 0u; k < loaded; ++k) {
+                auto& prev = s_jobs[slots[k]];
+                if (prev.app) { s_loader.unload_app(prev.app); prev.app = nullptr; }
+                if (prev.arg_buf) { agy::global_mem().free(prev.arg_buf); prev.arg_buf = nullptr; }
+                if (prev.stack_buf) { agy::global_mem().free(prev.stack_buf); prev.stack_buf = nullptr; }
+                prev.state = kJobFree;
+            }
+            s_loader_mtx.unlock();
+            return -1;
+        }
+        auto& j = s_jobs[slots[i]];
+        agy::reloc::app_instance* app = nullptr;
+        const auto st = s_loader.load_app(specs[i].app_name, app, 8192u, 8192u,
+                                          specs[i].lib_count, specs[i].lib_names);
+        if (st != agy::reloc::status::ok || !app) {
+            std::printf("[spawn] load '%s' failed: %s %s\n",
+                        specs[i].app_name, agy::reloc::status_name(st), s_loader.last_symbol());
+            for (uint32_t k = 0u; k < loaded; ++k) {
+                auto& prev = s_jobs[slots[k]];
+                if (prev.app) { s_loader.unload_app(prev.app); prev.app = nullptr; }
+                if (prev.arg_buf) { agy::global_mem().free(prev.arg_buf); prev.arg_buf = nullptr; }
+                if (prev.stack_buf) { agy::global_mem().free(prev.stack_buf); prev.stack_buf = nullptr; }
+                prev.state = kJobFree;
+            }
+            s_loader_mtx.unlock();
+            return -1;
+        }
+        constexpr uint32_t kJobStack = 8192u;
+        void* stk = agy::global_mem().alloc(kJobStack, 8u, agy::mem_tier::sram_only);
+        if (!stk || !copy_job_argv(j, specs[i].app_argc, specs[i].app_argv)) {
+            if (stk) agy::global_mem().free(stk);
+            if (j.arg_buf) { agy::global_mem().free(j.arg_buf); j.arg_buf = nullptr; }
+            s_loader.unload_app(app);
+            std::printf("[spawn] out of SRAM for '%s' stack\n", specs[i].app_name);
+            for (uint32_t k = 0u; k < loaded; ++k) {
+                auto& prev = s_jobs[slots[k]];
+                if (prev.app) { s_loader.unload_app(prev.app); prev.app = nullptr; }
+                if (prev.arg_buf) { agy::global_mem().free(prev.arg_buf); prev.arg_buf = nullptr; }
+                if (prev.stack_buf) { agy::global_mem().free(prev.stack_buf); prev.stack_buf = nullptr; }
+                prev.state = kJobFree;
+            }
+            s_loader_mtx.unlock();
+            return -1;
+        }
+        j.pid        = ++s_next_pid;
+        j.asid_slot  = app->asid_slot;
+        j.state      = kJobRunning;
+        j.stopping   = 0u;
+        j.nlibs      = static_cast<uint8_t>(app->nlibs);
+        j.rc         = 0;
+        j.t0_ms      = static_cast<uint32_t>(os::rtos::sysclock.now());
+        j.dt_ms      = 0u;
+        j.code_xip   = app->hdr->code_run;
+        j.globals_va = app->hdr->data_run;
+        j.app        = app;
+        j.stack_buf  = stk;
+        std::snprintf(j.name, sizeof(j.name), "%s", specs[i].app_name);
+        agy::clear_app_stop(app->tlb_space);
+        pids[i] = j.pid;
+        ++loaded;
+    }
+
+    // 2. Launch all worker threads!
+    for (uint32_t i = 0u; i < loaded; ++i) {
+        auto& j = s_jobs[slots[i]];
+        os::rtos::thread::attributes at{};
+        at.th_stack_address    = j.stack_buf;
+        at.th_stack_size_bytes = 8192u;
+        j.thr = new (j.thr_storage) os::rtos::thread("spawn", bg_job_worker, &j, at);
+    }
+    s_loader_mtx.unlock();
+
+    if (!wait_all) {
+        for (uint32_t i = 0u; i < loaded; ++i) {
+            const auto& j = s_jobs[slots[i]];
+            std::printf("  started [pid=%lu asid=%u] '%s'\n",
+                        static_cast<unsigned long>(pids[i]),
+                        static_cast<unsigned>(j.asid_slot), specs[i].app_name);
+        }
+        std::printf("  spawned %lu app(s) in background (use 'ps', 'wait', or 'kill <pid|name|all>')\n",
+                    static_cast<unsigned long>(loaded));
+        return 0;
+    }
+
+    int final_rc = 0;
+    for (uint32_t i = 0u; i < loaded; ++i) {
+        const int r = wait_jobs_cb(nullptr, static_cast<int>(pids[i]));
+        if (r == kWaitStopped) return r;
+        if (r != 0 && final_rc == 0) final_rc = r;
+    }
+    return final_rc;
+}
+
+int kill_jobs_cb(void*, const char* target) noexcept {
+    if (!target || !target[0]) return -1;
+    const bool all = (std::strcmp(target, "all") == 0);
+    int want_pid = 0;
+    bool is_num = true;
+    for (const char* s = target; *s; ++s) {
+        if (*s < '0' || *s > '9') { is_num = false; break; }
+        want_pid = want_pid * 10 + (*s - '0');
+    }
+    const char* suf = (kHostMachine == agy::reloc::kMachineArm) ? "-arm.elf" : "-riscv.elf";
+    char resolved[64];
+    std::snprintf(resolved, sizeof(resolved), "%s%s", target, suf);
+
+    uint32_t signaled = 0u;
+    s_loader_mtx.lock();
+    for (auto& j : s_jobs) {
+        if (j.state != kJobRunning || !j.app) continue;
+        bool match = all;
+        if (!match && is_num && want_pid > 0 && static_cast<int>(j.pid) == want_pid) match = true;
+        if (!match && (std::strcmp(j.name, target) == 0 || std::strcmp(j.name, resolved) == 0)) match = true;
+        if (match) {
+            agy::set_app_stop(j.app->tlb_space);
+            j.stopping = 1u;
+            ++signaled;
+        }
+    }
+    s_loader_mtx.unlock();
+    if (signaled == 0u) {
+        std::printf("kill: no running job matching '%s'\n", target);
+        return -1;
+    }
+    std::printf("kill: signaled %lu job(s)\n", static_cast<unsigned long>(signaled));
+    return 0;
+}
+
+bool list_jobs_cb(void*) noexcept {
+    reap_finished_jobs(false);
+    s_loader_mtx.lock();
+    uint32_t active = 0u;
+    for (const auto& j : s_jobs) if (j.state != kJobFree) ++active;
+    std::printf("Active Jobs (%lu / %lu slots):\n",
+                static_cast<unsigned long>(active),
+                static_cast<unsigned long>(agy::reloc::kMaxActiveApps));
+    if (active == 0u) {
+        std::printf("  (idle - no background jobs running)\n");
+        s_loader_mtx.unlock();
+        return true;
+    }
+    std::printf("  PID   ASID  STATE     LIBS  CODE_XIP    NAME\n");
+    for (const auto& j : s_jobs) {
+        if (j.state == kJobFree) continue;
+        const char* st = (j.state == kJobDone) ? "DONE" : (j.stopping ? "STOPPING" : "RUN");
+        std::printf("  %-4lu  %-4u  %-8s  %-4u  0x%08lX  %s\n",
+                    static_cast<unsigned long>(j.pid),
+                    static_cast<unsigned>(j.asid_slot),
+                    st,
+                    static_cast<unsigned>(j.nlibs),
+                    static_cast<unsigned long>(j.code_xip),
+                    j.name);
+    }
+    s_loader_mtx.unlock();
+    return true;
+}
+
+bool tlb_shm_info_cb(void*, uint32_t& base, uint32_t& sz, uint32_t& used) noexcept {
+    tlb_shm_region_info(&base, &sz, &used);
+    return sz > 0u;
+}
+
+uint32_t tlb_shm_list_cb(void*, agy::shm::seg_info* out, uint32_t max_out) noexcept {
+    tlb_shm_info_t raw[TLB_MAX_SHM];
+    const unsigned n = tlb_shm_list(raw, (max_out < TLB_MAX_SHM) ? max_out : TLB_MAX_SHM);
+    for (unsigned i = 0u; i < n; ++i) {
+        std::snprintf(out[i].name, sizeof(out[i].name), "%.*s",
+                      static_cast<int>(sizeof(out[i].name) - 1u), raw[i].name);
+        out[i].addr      = raw[i].va;
+        out[i].size      = raw[i].size;
+        out[i].ref_count = raw[i].ref_count;
+    }
+    return n;
+}
+
+int tlb_shm_unlink_cb(void*, const char* name) noexcept {
+    return (tlb_shm_unlink(name) == TLB_OK) ? 0 : -1;
+}
+
 // ---- Run one app from SD card in its own tlb-smmu ASID ---------------------
 int launch_app_argv(const char* app_name, int argc, char** argv,
                     int lib_count = 0, char** lib_names = nullptr) noexcept {
+    reap_finished_jobs(false);
     const uint32_t t0 = static_cast<uint32_t>(os::rtos::sysclock.now());
     agy::reloc::app_instance* app = nullptr;
+    s_loader_mtx.lock();
     const auto st = s_loader.load_app(app_name, app, 8192u, 8192u, lib_count, lib_names);
+    if (st == agy::reloc::status::ok && app) agy::clear_app_stop(app->tlb_space);
+    s_loader_mtx.unlock();
     if (st != agy::reloc::status::ok) {
         std::printf("[agy] load '%s' failed: %s %s\n", app_name, agy::reloc::status_name(st),
                     s_loader.last_symbol());
@@ -402,7 +764,10 @@ int launch_app_argv(const char* app_name, int argc, char** argv,
 
     tlb_activate(tlb_global_space());
     tlb_uos_unbind_thread(th);
+    s_loader_mtx.lock();
+    agy::clear_app_stop(app->tlb_space);
     s_loader.unload_app(app);
+    s_loader_mtx.unlock();
     const uint32_t dt = static_cast<uint32_t>(os::rtos::sysclock.now()) - t0;
     std::printf("[agy] '%s' exited with rc=%d (%lu ms)\n",
                 app_name, rc, static_cast<unsigned long>(dt));
@@ -415,22 +780,28 @@ int launch_app_argv(const char* app_name, int argc, char** argv,
 
 // ---- Concurrent SMP multi-app demo (proves Mode A -> Mode B -> Mode A!) ----
 int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcept {
+    reap_finished_jobs(false);
     agy::reloc::app_instance *a1 = nullptr, *a2 = nullptr;
     const uint32_t t0 = static_cast<uint32_t>(os::rtos::sysclock.now());
 
+    s_loader_mtx.lock();
     auto st1 = s_loader.load_app(app1_name, a1, 8192u, 8192u);
     if (st1 != agy::reloc::status::ok || !a1) {
+        s_loader_mtx.unlock();
         std::printf("[demo] failed to load '%s': %s\n", app1_name, agy::reloc::status_name(st1));
         return -1;
     }
     auto st2 = s_loader.load_app(app2_name, a2, 8192u, 8192u);
     if (st2 != agy::reloc::status::ok || !a2) {
-        std::printf("[demo] failed to load '%s': %s\n", app2_name, agy::reloc::status_name(st2));
         s_loader.unload_app(a1);
+        s_loader_mtx.unlock();
+        std::printf("[demo] failed to load '%s': %s\n", app2_name, agy::reloc::status_name(st2));
         return -1;
     }
-
+    agy::clear_app_stop(a1->tlb_space);
+    agy::clear_app_stop(a2->tlb_space);
     const auto ls_conc = s_loader.stats();
+    s_loader_mtx.unlock();
     std::printf("[demo] BOTH '%s' (ASID %u) & '%s' (ASID %u) loaded concurrently!\n"
                 "       veneers: total=%lu ModeA=%lu ModeB=%lu (per-ASID active!)\n",
                 app1_name, static_cast<unsigned>(a1->asid_slot),
@@ -477,9 +848,13 @@ int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcep
     if (stk1) agy::global_mem().free(stk1);
     if (stk2) agy::global_mem().free(stk2);
 
+    s_loader_mtx.lock();
+    agy::clear_app_stop(a1->tlb_space);
+    agy::clear_app_stop(a2->tlb_space);
     s_loader.unload_app(a1);
     s_loader.unload_app(a2);
     const auto ls_post = s_loader.stats();
+    s_loader_mtx.unlock();
     const uint32_t dt  = static_cast<uint32_t>(os::rtos::sysclock.now()) - t0;
     std::printf("[demo] finished in %lu ms: '%s' rc=%d, '%s' rc=%d | veneers ModeA=%lu ModeB=%lu\n",
                 static_cast<unsigned long>(dt), app1_name, c1.rc, app2_name, c2.rc,
@@ -491,11 +866,15 @@ int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcep
 void print_status() noexcept {
     const auto ms = agy::global_mem().stats();
     const auto fs = s_flash.stats();
+    s_loader_mtx.lock();
     const auto ls = s_loader.stats();
+    s_loader_mtx.unlock();
+    const auto sr = agy::shm::region_info();
     std::printf(
         "\n=== Agy-ShLib Status ===\n"
         "  SRAM arena: %lu KB total, %lu KB used, %lu/%lu pages lent (TLB floor %lu)\n"
-        "  Ext PSRAM : %s (heap %lu KB, L2 %lu KB, swap %lu KB)\n"
+        "  Ext PSRAM : %s (heap %lu KB, L2 %lu KB, ipc %lu KB, swap %lu KB)\n"
+        "  Direct SHM: %lu KB (%s @ 0x%08lX, %lu B used, %lu segs)\n"
         "  Flash XIP : %lu KB store, %lu KB used, %lu shlibs (1-copy), %lu apps\n"
         "  Loader    : shlib links=%lu hits=%lu | app links=%lu hits=%lu | veneers=%lu (A=%lu B=%lu)\n",
         static_cast<unsigned long>(ms.sram_total_bytes / 1024u),
@@ -506,7 +885,13 @@ void print_status() noexcept {
         agy::global_mem().has_ext_ram() ? "DETECTED (Tier 1 active)" : "none (SRAM-only)",
         static_cast<unsigned long>(ms.ext_total_bytes / 1024u),
         static_cast<unsigned long>(ms.ext_l2_bytes / 1024u),
+        static_cast<unsigned long>(ms.ext_ipc_shm_bytes / 1024u),
         static_cast<unsigned long>(ms.ext_swap_bytes / 1024u),
+        static_cast<unsigned long>(sr.total_bytes / 1024u),
+        sr.is_psram ? "PSRAM" : "SRAM",
+        static_cast<unsigned long>(sr.base_addr),
+        static_cast<unsigned long>(sr.used_bytes),
+        static_cast<unsigned long>(sr.seg_count),
         static_cast<unsigned long>(fs.store_bytes / 1024u),
         static_cast<unsigned long>(fs.used_bytes / 1024u),
         static_cast<unsigned long>(fs.shlib_count),
@@ -576,6 +961,25 @@ int os_main(int, char**) {
                            psram_base, psram_sz, mhooks);
     if (!agy::wait_list_init()) std::printf("!!! no memory for the list of waiting threads\n");
 
+    // 2b. Initialize Direct Inter-App Shared RAM (2 KB SRAM on non-PSRAM, 0.5 MB PSRAM on PSRAM).
+    {
+        const auto& el = agy::global_mem().ext_layout();
+        auto shm_lock   = []() { s_shm_mtx.lock(); };
+        auto shm_unlock = []() { s_shm_mtx.unlock(); };
+        if (el.available && el.ipc_shm_addr != 0u && el.ipc_shm_bytes > 0u) {
+            (void)agy::shm::init(reinterpret_cast<void*>(el.ipc_shm_addr), el.ipc_shm_bytes,
+                                 true, shm_lock, shm_unlock);
+        } else {
+            (void)agy::shm::init(nullptr, agy::shm::kNonPsramBytes,
+                                 false, shm_lock, shm_unlock);
+        }
+        agy::shm::set_owner_hook([]() -> const void* { return tlb_current_space(); });
+        std::printf("[agy] Direct Shared RAM ready: %lu KB (%s @ 0x%08lX)\n",
+                    static_cast<unsigned long>(agy_shm_size() / 1024u),
+                    (el.available && el.ipc_shm_addr) ? "PSRAM" : "SRAM",
+                    static_cast<unsigned long>(reinterpret_cast<uintptr_t>(agy_shm_base())));
+    }
+
     tlb_uos_smp_launch_core1();
 
     // 3. Mount FAT32 Partition 1 on SPI0 microSD & sync persistent Mini-LSM symbol DB.
@@ -596,6 +1000,9 @@ int os_main(int, char**) {
                         static_cast<unsigned long>(dbs.app_count),
                         static_cast<unsigned long>(dbs.base_symbols),
                         static_cast<unsigned long>(dbs.delta_bytes));
+            if (!s_symdb.complete()) {
+                std::printf("[agy] sym_db is not complete (card full or not readable?): the loader searches all libraries\n");
+            }
         }
     } else {
         std::printf("[agy] warning: no FAT32 card detected\n");
@@ -671,6 +1078,15 @@ int os_main(int, char**) {
     sh.run_concurrent = [](void*, const char* a1, const char* a2) noexcept {
         return launch_concurrent_demo(a1, a2);
     };
+    sh.spawn_apps     = spawn_apps_cb;
+    sh.wait_jobs      = wait_jobs_cb;
+    sh.kill_jobs      = kill_jobs_cb;
+    sh.reap_jobs      = [](void*) noexcept { reap_finished_jobs(false); };
+    sh.list_jobs      = list_jobs_cb;
+    sh.lock_loader    = [](void*, bool on) noexcept { on ? (void)s_loader_mtx.lock() : (void)s_loader_mtx.unlock(); };
+    sh.tlb_shm_info   = tlb_shm_info_cb;
+    sh.tlb_shm_list   = tlb_shm_list_cb;
+    sh.tlb_shm_unlink = tlb_shm_unlink_cb;
     sh.print_mem      = [](void*) noexcept { print_status(); };
 #if defined(AGY_BOARD_TEST) && !defined(AGY_SHELL_ONLY)
     agy::board_test(sh, &s_fs);

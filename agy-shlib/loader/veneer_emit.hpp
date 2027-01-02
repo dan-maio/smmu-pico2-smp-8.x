@@ -6,9 +6,9 @@
  * Each late-bound external symbol imported by a single-copy Flash XIP shared
  * library is assigned a 16-byte aligned executable SRAM veneer slot V_k.
  *
- *   - Mode A (Single-App Fast Path): direct 8-byte jump (~12 ns, 0 traps).
+ *   - Mode A (Single-App Fast Path): jump to one target (0 traps).
  *   - Mode B (Concurrent Multi-App Path): loads the current process's target
- *     address from the per-ASID table at `0x61B00000 + k * 4` and tail-jumps,
+ *     address from the per-ASID table (`asid_veneer_va + k * 4`) and tail-jumps,
  *     preserving all argument registers (r0-r3, s0-s15 / a0-a7), sp, and lr.
  */
 
@@ -23,7 +23,7 @@ inline constexpr uint32_t kVeneerStride = 16u;
 
 enum class veneer_mode : uint8_t {
     uninitialized = 0,
-    direct_fast   = 1, ///< Mode A: single active target (~12 ns, 0 traps)
+    direct_fast   = 1, ///< Mode A: single active target (0 traps)
     asid_indirect = 2, ///< Mode B: concurrent multi-app via per-ASID fixed VA page
 };
 
@@ -49,76 +49,63 @@ inline uint16_t rd16_le(const uint8_t* p) noexcept {
 }
 
 /**
- * Emit Mode A (direct jump, ~12 ns, 0 traps) into a 16-byte aligned SRAM slot.
+ * One slot, 16 bytes. Its code never changes as a whole while an app can run: the other core,
+ * or a thread that was interrupted inside the slot, may be between any two instructions.
+ * Only the FIRST WORD decides between Mode A and Mode B, and it is changed by one aligned
+ * 32-bit write. All that follows is the same in both modes, or is only read by one of them.
  *
- * ARM Cortex-M33 (Thumb-2, 8 bytes + 8 bytes NOP):
- *   +0x00: ldr.w pc, [pc, #0]   (0xF8DF, 0xF000) -> loads word at +0x04 into PC
- *   +0x04: .word target_addr    (Thumb bit 0 preserved!)
- *   +0x08: nop ; nop ; nop ; nop
+ * ARM Cortex-M33 (Thumb-2; clobbers only IP/r12):
+ *   +0x00: A: ldr.w pc,  [pc, #4]   (0xF8DF, 0xF004) -> jumps to the word at +0x08
+ *          B: ldr.w r12, [pc, #8]   (0xF8DF, 0xC008) -> r12 = asid_slot_va (+0x0C)
+ *   +0x04:    ldr.w pc,  [r12, #0]  (0xF8DC, 0xF000) -> only Mode B comes here
+ *   +0x08:    .word target          (bit 0 = Thumb)
+ *   +0x0C:    .word asid_slot_va
  *
- * RISC-V Hazard3 (RV32I, 8 bytes + 8 bytes NOP):
- *   +0x00: lui  t0, %hi(target_addr)
- *   +0x04: jalr x0, %lo(target_addr)(t0)
- *   +0x08: nop ; nop
+ * RISC-V Hazard3 (clobbers only t0/x5). `target` is a word outside the slot, at an address
+ * with the same lower 12 bits as asid_slot_va, so that one `lw` serves both modes:
+ *   +0x00: A: lui  t0, %hi(&target)
+ *          B: lui  t0, %hi(asid_slot_va)
+ *   +0x04:    lw   t0, %lo(asid_slot_va)(t0)
+ *   +0x08:    jalr x0, 0(t0)
+ *   +0x0C:    nop
  */
-inline void emit_veneer_direct(uint16_t machine, uint8_t slot[kVeneerStride],
-                               uint32_t target_addr) noexcept {
-    if (machine == kMachineArm) {
-        wr16_le(slot + 0, 0xF8DFu); // ldr.w pc, [pc, #0] (hw0)
-        wr16_le(slot + 2, 0xF000u); // ldr.w pc, [pc, #0] (hw1)
-        wr32_le(slot + 4, target_addr);
-        wr16_le(slot + 8,  0xBF00u); // nop
-        wr16_le(slot + 10, 0xBF00u);
-        wr16_le(slot + 12, 0xBF00u);
-        wr16_le(slot + 14, 0xBF00u);
-    } else {
-        const uint32_t hi = (target_addr + 0x800u) & 0xFFFFF000u;
-        const uint32_t lo = (target_addr - hi) & 0xFFFu;
-        // lui t0 (x5), hi
-        wr32_le(slot + 0, hi | (5u << 7) | 0x37u);
-        // jalr x0, lo(t0)
-        wr32_le(slot + 4, (lo << 20) | (5u << 15) | 0x67u);
-        // nop (addi x0, x0, 0)
-        wr32_le(slot + 8,  0x00000013u);
-        wr32_le(slot + 12, 0x00000013u);
-    }
+struct veneer_place {
+    uint8_t*  slot;         ///< 16 bytes, aligned
+    uint32_t* target_word;  ///< RISC-V: where the word `target` is (ARM: nullptr, it is in the slot)
+    uint32_t  target_run;   ///< RISC-V: its address for the chip
+    uint32_t  asid_slot_va; ///< Address of this slot's word in the page of each app
+};
+
+/// Everything written before is visible to both cores before anything written later.
+inline void veneer_write_fence() noexcept {
+#if defined(__arm__) || defined(__thumb__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#elif defined(__riscv)
+    __asm__ volatile("fence rw, rw" ::: "memory");
+#endif
 }
 
-/**
- * Emit Mode B (concurrent multi-app ASID indirect dispatch) into a 16-byte slot.
- *
- * ARM Cortex-M33 (Thumb-2, 16 bytes exact; clobbers only IP/r12):
- *   +0x00: ldr.w r12, [pc, #8]  (0xF8DF, 0xC008) -> r12 = asid_slot_va (at +0x0C)
- *   +0x04: ldr.w r12, [r12, #0] (0xF8DC, 0xC000) -> r12 = *(uint32_t*)asid_slot_va
- *   +0x08: bx    r12            (0x4760)
- *   +0x0A: nop                  (0xBF00)
- *   +0x0C: .word asid_slot_va   (0x61B00000 + k * 4)
- *
- * RISC-V Hazard3 (RV32I, 12 bytes + 4 bytes NOP; clobbers only t0/x5):
- *   +0x00: lui  t0, %hi(asid_slot_va)
- *   +0x04: lw   t0, %lo(asid_slot_va)(t0)
- *   +0x08: jalr x0, 0(t0)
- *   +0x0C: nop
- */
-inline void emit_veneer_asid(uint16_t machine, uint8_t slot[kVeneerStride],
-                             uint32_t asid_slot_va) noexcept {
-    if (machine == kMachineArm) {
-        wr16_le(slot + 0,  0xF8DFu); // ldr.w r12, [pc, #8]
-        wr16_le(slot + 2,  0xC008u);
-        wr16_le(slot + 4,  0xF8DCu); // ldr.w r12, [r12, #0]
-        wr16_le(slot + 6,  0xC000u);
-        wr16_le(slot + 8,  0x4760u); // bx r12
-        wr16_le(slot + 10, 0xBF00u); // nop
-        wr32_le(slot + 12, asid_slot_va);
+inline void emit_veneer(uint16_t machine, const veneer_place& at, veneer_mode mode, uint32_t target) noexcept {
+    const bool arm = machine == kMachineArm;
+    auto*      w   = reinterpret_cast<volatile uint32_t*>(at.slot);
+    auto       put = [](volatile uint32_t* p, uint32_t v) noexcept { if (*p != v) *p = v; };
+    auto       hi  = [](uint32_t va) noexcept { return ((va + 0x800u) & 0xFFFFF000u) | (5u << 7) | 0x37u; };
+
+    uint32_t first;
+    if (arm) {
+        put(w + 1, 0xF000F8DCu);
+        if (mode == veneer_mode::direct_fast) put(w + 2, target);
+        put(w + 3, at.asid_slot_va);
+        first = mode == veneer_mode::direct_fast ? 0xF004F8DFu : 0xC008F8DFu;
     } else {
-        const uint32_t hi = (asid_slot_va + 0x800u) & 0xFFFFF000u;
-        const uint32_t lo = (asid_slot_va - hi) & 0xFFFu;
-        wr32_le(slot + 0,  hi | (5u << 7) | 0x37u);                 // lui t0, hi
-        wr32_le(slot + 4,  (lo << 20) | (5u << 15) | (2u << 12) |
-                           (5u << 7) | 0x03u);                      // lw t0, lo(t0)
-        wr32_le(slot + 8,  (5u << 15) | 0x67u);                     // jalr x0, 0(t0)
-        wr32_le(slot + 12, 0x00000013u);                            // nop
+        put(w + 1, ((at.asid_slot_va & 0xFFFu) << 20) | (5u << 15) | (2u << 12) | (5u << 7) | 0x03u);
+        put(w + 2, (5u << 15) | 0x67u);
+        put(w + 3, 0x00000013u);
+        if (mode == veneer_mode::direct_fast) put(at.target_word, target);
+        first = hi(mode == veneer_mode::direct_fast ? at.target_run : at.asid_slot_va);
     }
+    veneer_write_fence();
+    put(w + 0, first);
 }
 
 /// Architecture-correct executable address of a veneer slot (sets Thumb bit 0 on ARM).

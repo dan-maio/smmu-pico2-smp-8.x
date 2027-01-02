@@ -55,7 +55,9 @@ HOST_FLAGS := -O2 -std=gnu++20 -Wall -Wextra -I.. -I$(SCL_DIR)/include -I$(SCL_D
 
 ET_MODS := \
     $(OUT)/libdsp-arm.lib     $(OUT)/app_alpha-arm.elf   $(OUT)/app_beta-arm.elf   $(OUT)/app_gamma-arm.elf \
+    $(OUT)/app_prod-arm.elf   $(OUT)/app_cons-arm.elf \
     $(OUT)/libdsp-riscv.lib   $(OUT)/app_alpha-riscv.elf $(OUT)/app_beta-riscv.elf $(OUT)/app_gamma-riscv.elf \
+    $(OUT)/app_prod-riscv.elf $(OUT)/app_cons-riscv.elf \
     $(OUT)/libbroker-arm.lib  $(OUT)/libcompute-arm.lib  $(OUT)/app_mt_cpp-arm.elf  $(OUT)/app_mt_cpp2-arm.elf \
     $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf
 
@@ -109,7 +111,7 @@ $(OUT)/libdsp-arm.lib: ../examples/libdsp.cpp ../examples/dsp_iface.hpp $(ET_LD)
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf: $(OUT)/%-arm.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp $(APP_LD) | $(OUT)
+$(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf $(OUT)/app_prod-arm.elf $(OUT)/app_cons-arm.elf: $(OUT)/%-arm.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp ../examples/ipc_shm_demo.hpp ../examples/agy_rt.h $(APP_LD) | $(OUT)
 	$(ARM_CXX) $(ARM_APP_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
@@ -119,7 +121,7 @@ $(OUT)/libdsp-riscv.lib: ../examples/libdsp.cpp ../examples/dsp_iface.hpp $(ET_L
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_alpha-riscv.elf $(OUT)/app_beta-riscv.elf $(OUT)/app_gamma-riscv.elf: $(OUT)/%-riscv.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp $(APP_LD) | $(OUT)
+$(OUT)/app_alpha-riscv.elf $(OUT)/app_beta-riscv.elf $(OUT)/app_gamma-riscv.elf $(OUT)/app_prod-riscv.elf $(OUT)/app_cons-riscv.elf: $(OUT)/%-riscv.elf: ../examples/%.cpp ../examples/crt0_agy.c ../examples/dsp_iface.hpp ../examples/ipc_shm_demo.hpp ../examples/agy_rt.h $(APP_LD) | $(OUT)
 	$(RV_CXX) $(RV_APP_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
@@ -220,7 +222,7 @@ $(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf $(OUT)/app_stdcpp-riscv.elf:
 	rm -f $@.full
 
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
-$(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
+$(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
                         ../core/sd_fat_cache.cpp ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                         ../core/cpp_runtime.cpp ../core/atomic_rt.cpp $(wildcard ../core/*.hpp ../loader/*.hpp) | $(OUT)
 	$(HOST_CXX) $(HOST_FLAGS) -pthread $(filter %.cpp,$^) -o $@
@@ -262,10 +264,11 @@ QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
                $(REPO_ROOT)/tlb_smmu/src/backends/backend_tiered.c
 QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
 QEMU_CXX_SRCS := qemu/qemu_main.cpp \
-                 ../core/agy_shell.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp \
+                 ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp \
                  ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
+                 $(OUT)/app_prod-arm.elf $(OUT)/app_cons-arm.elf \
                  $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf \
                  $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf \
                  $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf \

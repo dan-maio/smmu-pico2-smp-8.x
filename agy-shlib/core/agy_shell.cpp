@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 #if defined(AGY_HW_BUILD)
 #include <cmsis-plus/rtos/os.h>
@@ -41,12 +42,15 @@ void sh_printf(shell_env& env, const char* fmt, ...) noexcept {
 }
 
 void resolve_app_name(uint16_t machine, const char* arg, char* out, size_t cap) noexcept {
+    if (!out || cap == 0u) return;
     if (ends_with_ci(arg, ".elf")) {
-        std::snprintf(out, cap, "%s", arg);
+        std::snprintf(out, cap, "%.*s", static_cast<int>(cap - 1u), arg);
         return;
     }
-    const char* suf = (machine == reloc::kMachineArm) ? "-arm.elf" : "-riscv.elf";
-    std::snprintf(out, cap, "%s%s", arg, suf);
+    const char*  suf     = (machine == reloc::kMachineArm) ? "-arm.elf" : "-riscv.elf";
+    const size_t suf_len = std::strlen(suf);
+    const int    max_a   = (cap > suf_len + 1u) ? static_cast<int>(cap - suf_len - 1u) : 0;
+    std::snprintf(out, cap, "%.*s%s", max_a, arg, suf);
 }
 
 int cmd_help(shell_env& env) noexcept {
@@ -57,9 +61,14 @@ int cmd_help(shell_env& env) noexcept {
         "  run <app> [p1 ...] [(lib1, ...)]  Load & run app with main() params p1..pn and\n"
         "                         optional shared libs in () (e.g. 'run app_work p1 (libwork)')\n"
         "  <app> [p1 ...] [(lib1, ...)]      Shorthand for 'run <app> ...' when <app> is on SD\n",
-        "  demo [app1 app2]       Concurrent multi-app demo (default: app_alpha + app_beta)\n",
-        "  ps                     List active running apps & ASID slots\n",
+        "  spawn [-w] <a1> [a2 ...]          Launch apps concurrently in background (-w: wait);\n"
+        "                         use ';' for per-app params: 'spawn a1 p1 (l1) ; a2 p2'\n",
+        "  wait [pid | all]       Wait for background spawned job(s) to finish\n",
+        "  kill <pid|name|all>    Signal background job(s) to stop (agy_should_stop())\n",
+        "  demo [app1 app2]       Concurrent two-app demo (default: app_alpha + app_beta)\n",
+        "  ps                     List active & background jobs (PID, ASID, state, libs)\n",
         "  libs                   List single-copy Flash XIP shared libs & SRAM veneers\n",
+        "  shm [rm <name>|clear]  Inspect or manage Direct Shared RAM & Virtual TLB SHM\n",
         "  symdb [cmd]            SD symbol DB: status | dump | find <sym> | sync [--crc] | compact | rebuild\n",
         "  mem                    Show SRAM, PSRAM, tiered swap, Flash XIP, and loader stats\n",
         "  flash-clear            Erase persistent Flash XIP store & reset loader cache\n",
@@ -220,6 +229,9 @@ int cmd_rm(shell_env& env, int argc, char** argv) noexcept {
 }
 
 int cmd_ps(shell_env& env) noexcept {
+    if (env.list_jobs && env.list_jobs(env.ctx)) {
+        return 0;
+    }
     if (!env.loader) {
         sh_printf(env, "ps: loader unavailable\n");
         return -1;
@@ -246,11 +258,20 @@ int cmd_ps(shell_env& env) noexcept {
     return 0;
 }
 
+/// Holds the loader for one command.
+struct loader_hold {
+    shell_env& env;
+    explicit loader_hold(shell_env& e) noexcept : env(e) { if (env.lock_loader) env.lock_loader(env.ctx, true); }
+    ~loader_hold() noexcept { if (env.lock_loader) env.lock_loader(env.ctx, false); }
+    loader_hold(const loader_hold&) = delete;
+};
+
 int cmd_libs(shell_env& env) noexcept {
     if (!env.loader) {
         sh_printf(env, "libs: loader unavailable\n");
         return -1;
     }
+    const loader_hold hold(env);
     sh_printf(env, "Single-Copy Shared Libraries (Flash XIP FK_SHLIB):\n");
     uint32_t shown = 0u;
     for (uint32_t i = 0u; i < reloc::kMaxShlibs; ++i) {
@@ -292,11 +313,102 @@ int cmd_libs(shell_env& env) noexcept {
     return 0;
 }
 
+int cmd_shm(shell_env& env, int argc, char** argv) noexcept {
+    if (argc >= 3 && std::strcmp(argv[1], "rm") == 0) {
+        const char* nm = argv[2];
+        shm::seg_info si{};
+        const bool open = shm::stat(nm, si) && si.ref_count > 0u;
+        if (agy_shm_unlink(nm) == 0) {
+            sh_printf(env, "shm: unlinked direct segment '%s'%s\n", nm,
+                      open ? " (still open: its memory is free when the last app closes it)" : "");
+            return 0;
+        }
+        if (env.tlb_shm_unlink && env.tlb_shm_unlink(env.ctx, nm) == 0) {
+            sh_printf(env, "shm: unlinked virtual TLB segment '%s'\n", nm);
+            return 0;
+        }
+        sh_printf(env, "shm: '%s' not found\n", nm);
+        return -1;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "clear") == 0) {
+        const uint32_t nd = shm::clear();
+        uint32_t nv = 0u;
+        if (env.tlb_shm_list && env.tlb_shm_unlink) {
+            shm::seg_info vlist[shm::kMaxSegments];
+            const uint32_t cnt = env.tlb_shm_list(env.ctx, vlist, shm::kMaxSegments);
+            for (uint32_t i = 0u; i < cnt; ++i) {
+                if (env.tlb_shm_unlink(env.ctx, vlist[i].name) == 0) ++nv;
+            }
+        }
+        sh_printf(env, "shm: cleared %lu direct + %lu virtual segment(s)\n",
+                  static_cast<unsigned long>(nd), static_cast<unsigned long>(nv));
+        return 0;
+    }
+    if (argc >= 2) {
+        sh_printf(env, "usage: shm [rm <name> | clear]\n");
+        return -1;
+    }
+
+    uintptr_t dbase = 0u;
+    uint32_t  dsize = 0u, dused = 0u;
+    bool      is_psram = false;
+    shm::region_info(dbase, dsize, dused, is_psram);
+    sh_printf(env, "Direct Shared RAM (%s): 0x%08lX - 0x%08lX (%lu KB total, %lu B used)\n",
+              is_psram ? "PSRAM" : "SRAM",
+              static_cast<unsigned long>(dbase),
+              static_cast<unsigned long>(dsize ? (dbase + dsize - 1u) : dbase),
+              static_cast<unsigned long>(dsize / 1024u),
+              static_cast<unsigned long>(dused));
+    shm::seg_info list[shm::kMaxSegments];
+    const uint32_t nd = shm::list(list, shm::kMaxSegments);
+    if (nd == 0u) {
+        sh_printf(env, "  (no named direct SHM segments)\n");
+    } else {
+        sh_printf(env, "  %-16s  %-10s  %9s  %4s\n", "NAME", "ADDR", "SIZE", "REFS");
+        for (uint32_t i = 0u; i < nd; ++i) {
+            sh_printf(env, "  %-16s  0x%08lX  %7lu B  %4lu%s\n",
+                      list[i].name,
+                      static_cast<unsigned long>(list[i].addr),
+                      static_cast<unsigned long>(list[i].size),
+                      static_cast<unsigned long>(list[i].ref_count),
+                      list[i].removed ? "  (removed, still open)" : "");
+        }
+    }
+
+    if (env.tlb_shm_info) {
+        uint32_t vbase = 0u, vsize = 0u, vused = 0u;
+        if (env.tlb_shm_info(env.ctx, vbase, vsize, vused)) {
+            sh_printf(env, "Virtual TLB SHM (VRAM):   0x%08lX - 0x%08lX (%lu KB total, %lu KB used)\n",
+                      static_cast<unsigned long>(vbase),
+                      static_cast<unsigned long>(vsize ? (vbase + vsize - 1u) : vbase),
+                      static_cast<unsigned long>(vsize / 1024u),
+                      static_cast<unsigned long>(vused / 1024u));
+            const uint32_t nv = env.tlb_shm_list
+                                    ? env.tlb_shm_list(env.ctx, list, shm::kMaxSegments)
+                                    : 0u;
+            if (nv == 0u) {
+                sh_printf(env, "  (no active virtual TLB SHM segments)\n");
+            } else {
+                sh_printf(env, "  %-16s  %-10s  %9s  %4s\n", "NAME", "VADDR", "SIZE", "REFS");
+                for (uint32_t i = 0u; i < nv; ++i) {
+                    sh_printf(env, "  %-16s  0x%08lX  %6lu KB  %4lu\n",
+                              list[i].name,
+                              static_cast<unsigned long>(list[i].addr),
+                              static_cast<unsigned long>(list[i].size / 1024u),
+                              static_cast<unsigned long>(list[i].ref_count));
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int cmd_flash_clear(shell_env& env) noexcept {
     if (!env.flash || !env.loader) {
         sh_printf(env, "flash-clear: flash store or loader unavailable\n");
         return -1;
     }
+    const loader_hold hold(env);
     if (env.loader->active_app_count() > 0u) {
         sh_printf(env, "flash-clear: refused - %lu app(s) still active\n",
                   static_cast<unsigned long>(env.loader->active_app_count()));
@@ -443,6 +555,9 @@ int cmd_symdb(shell_env& env, int argc, char** argv) noexcept {
                   static_cast<unsigned long>(st.compactions),
                   static_cast<unsigned long>(st.lookups),
                   static_cast<unsigned long>(st.hits));
+        sh_printf(env, "  State      : %s\n",
+                  env.sym_db->complete() ? "complete"
+                                         : "NOT COMPLETE (card full or not readable?): the loader searches all libraries");
         return 0;
     }
     if (std::strcmp(sub, "dump") == 0 || std::strcmp(sub, "list") == 0 || std::strcmp(sub, "show") == 0) {
@@ -646,8 +761,188 @@ int exec_parsed_app(shell_env& env, const char* spec) noexcept {
     return env.run_app(env.ctx, resolved, pa.app_argc, pa.app_argv, pa.lib_count, pa.lib_names);
 }
 
+int cmd_spawn(shell_env& env, const char* rest) noexcept {
+    if (!env.spawn_apps) {
+        sh_printf(env, "spawn: multi-app launcher unavailable\n");
+        return -1;
+    }
+    while (*rest == ' ' || *rest == '\t') ++rest;
+    bool wait_all = false;
+    if ((std::strncmp(rest, "-w", 2) == 0 && (rest[2] == ' ' || rest[2] == '\t' || rest[2] == '\0'))) {
+        wait_all = true;
+        rest += 2;
+        while (*rest == ' ' || *rest == '\t') ++rest;
+    } else if ((std::strncmp(rest, "--wait", 6) == 0 &&
+                (rest[6] == ' ' || rest[6] == '\t' || rest[6] == '\0'))) {
+        wait_all = true;
+        rest += 6;
+        while (*rest == ' ' || *rest == '\t') ++rest;
+    }
+    if (!*rest) {
+        sh_printf(env, "usage: spawn [-w] <app1> [app2 ...]  |  spawn [-w] <app1> [p1...] [(l1,...)] ; <app2> ...\n");
+        return -1;
+    }
+
+    constexpr uint32_t kMaxBatch = reloc::kMaxActiveApps;
+    struct spawn_box {
+        char             raw_copy[256];
+        parsed_app_line  parsed[kMaxBatch];
+        shell_spawn_spec specs[kMaxBatch];
+    };
+    auto* box = static_cast<spawn_box*>(
+        global_mem().alloc(sizeof(spawn_box), alignof(spawn_box), mem_tier::any));
+    if (!box) {
+        sh_printf(env, "spawn: out of memory\n");
+        return -1;
+    }
+    new (box) spawn_box{};
+    auto free_box = [&]() {
+        box->~spawn_box();
+        global_mem().free(box);
+    };
+
+    uint32_t count = 0u;
+    const bool has_semi = (std::strchr(rest, ';') != nullptr);
+    bool single_with_flags = false;
+    if (!has_semi) {
+        // If any token after the first app name (outside parentheses) starts with '-',
+        // treat the entire line as a single app with CLI parameters (e.g. `spawn app_prod --forever --seg r`).
+        const char* q = rest;
+        while (*q && *q != ' ' && *q != '\t' && *q != '(') ++q;
+        int depth = 0;
+        while (*q) {
+            while (*q == ' ' || *q == '\t') ++q;
+            if (!*q) break;
+            if (*q == '(') { ++depth; ++q; continue; }
+            if (*q == ')') { if (depth > 0) --depth; ++q; continue; }
+            if (depth == 0 && *q == '-') { single_with_flags = true; break; }
+            while (*q && *q != ' ' && *q != '\t' && *q != '(' && *q != ')') ++q;
+        }
+    }
+
+    if (has_semi || single_with_flags) {
+        // General ';'-separated form: each clause is `<app> [p1 ...] [(lib1, ...)]`.
+        std::snprintf(box->raw_copy, sizeof(box->raw_copy), "%s", rest);
+        char* p = box->raw_copy;
+        while (*p) {
+            char* seg = p;
+            while (*p && *p != ';') ++p;
+            if (*p == ';') *p++ = '\0';
+            while (*seg == ' ' || *seg == '\t' || *seg == '\r' || *seg == '\n') ++seg;
+            if (!*seg) continue;
+            if (count >= kMaxBatch) {
+                sh_printf(env, "spawn: too many apps (max %lu)\n", static_cast<unsigned long>(kMaxBatch));
+                free_box();
+                return -1;
+            }
+            if (!parse_app_line(seg, box->parsed[count])) {
+                sh_printf(env, "spawn: syntax error in '%s'\n", seg);
+                free_box();
+                return -1;
+            }
+            auto& pa = box->parsed[count];
+            auto& sp = box->specs[count];
+            resolve_app_name(env.machine, pa.app_argv[0], sp.app_name, sizeof(sp.app_name));
+            sp.app_argc  = pa.app_argc;
+            sp.app_argv  = pa.app_argv;
+            sp.lib_count = pa.lib_count;
+            sp.lib_names = pa.lib_names;
+            ++count;
+        }
+    } else {
+        // Classic unix-lite shorthand: `spawn a1 [(l1, ...)] a2 [(l2, ...)] ...`
+        std::snprintf(box->raw_copy, sizeof(box->raw_copy), "%s", rest);
+        char* p = box->raw_copy;
+        while (*p) {
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+            if (!*p) break;
+            if (*p == '(' || *p == ')') {
+                sh_printf(env, "spawn: unexpected '%c' (expected app name)\n", *p);
+                free_box();
+                return -1;
+            }
+            if (count >= kMaxBatch) {
+                sh_printf(env, "spawn: too many apps (max %lu)\n", static_cast<unsigned long>(kMaxBatch));
+                free_box();
+                return -1;
+            }
+            char* app_tok = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '(' && *p != ')' && *p != '\r' && *p != '\n') ++p;
+            if (*p == ')') {
+                sh_printf(env, "spawn: unexpected ')'\n");
+                free_box();
+                return -1;
+            }
+            const char stop = *p;
+            *p = '\0';
+            if (stop != '\0') ++p;
+
+            auto& pa = box->parsed[count];
+            pa.app_argv[0] = app_tok;
+            pa.app_argv[1] = nullptr;
+            pa.app_argc    = 1;
+            pa.lib_count   = 0;
+            pa.lib_names[0] = nullptr;
+
+            // Optional `(lib1, lib2, ...)` attached to this app (either `app(libs)` or `app (libs)`).
+            bool open_paren = (stop == '(');
+            if (!open_paren) {
+                char* look = p;
+                while (*look == ' ' || *look == '\t') ++look;
+                if (*look == '(') {
+                    p = look + 1;
+                    open_paren = true;
+                }
+            }
+            if (open_paren) {
+                bool closed = false;
+                while (*p) {
+                    while (*p == ' ' || *p == '\t' || *p == ',' || *p == '\r' || *p == '\n') ++p;
+                    if (*p == ')') { closed = true; ++p; break; }
+                    if (*p == '(') { closed = false; break; }
+                    if (!*p) break;
+                    char* ltok = p;
+                    while (*p && *p != ' ' && *p != '\t' && *p != ',' && *p != ')' && *p != '(' &&
+                           *p != '\r' && *p != '\n') ++p;
+                    if (*p == '(') { closed = false; break; }
+                    const char lstop = *p;
+                    *p = '\0';
+                    if (ltok[0] && pa.lib_count < 31) pa.lib_names[pa.lib_count++] = ltok;
+                    if (lstop == ')') { closed = true; ++p; break; }
+                    if (lstop != '\0') ++p;
+                }
+                if (!closed) {
+                    sh_printf(env, "spawn: malformed '(lib1, ...)' after '%s'\n", app_tok);
+                    free_box();
+                    return -1;
+                }
+                pa.lib_names[pa.lib_count] = nullptr;
+            }
+
+            auto& sp = box->specs[count];
+            resolve_app_name(env.machine, app_tok, sp.app_name, sizeof(sp.app_name));
+            sp.app_argc  = pa.app_argc;
+            sp.app_argv  = pa.app_argv;
+            sp.lib_count = pa.lib_count;
+            sp.lib_names = pa.lib_names;
+            ++count;
+        }
+    }
+
+    if (count == 0u) {
+        sh_printf(env, "spawn: no apps specified\n");
+        free_box();
+        return -1;
+    }
+
+    const int rc = env.spawn_apps(env.ctx, box->specs, count, wait_all);
+    free_box();
+    return rc;
+}
+
 int shell_exec_line(shell_env& env, const char* line) noexcept {
     if (!line) return 0;
+    if (env.reap_jobs) env.reap_jobs(env.ctx);
 
     // Skip leading whitespace; keep raw pointer so `run` / `<app>` can parse `(...)` cleanly.
     const char* raw = line;
@@ -685,6 +980,9 @@ int shell_exec_line(shell_env& env, const char* line) noexcept {
     if (std::strcmp(cmd, "libs") == 0) {
         return cmd_libs(env);
     }
+    if (std::strcmp(cmd, "shm") == 0) {
+        return cmd_shm(env, argc, argv);
+    }
     if (std::strcmp(cmd, "symdb") == 0) {
         return cmd_symdb(env, argc, argv);
     }
@@ -711,6 +1009,41 @@ int shell_exec_line(shell_env& env, const char* line) noexcept {
             return -1;
         }
         return exec_parsed_app(env, rest);
+    }
+    if (std::strcmp(cmd, "spawn") == 0) {
+        return cmd_spawn(env, raw + 5);
+    }
+    if (std::strcmp(cmd, "wait") == 0) {
+        if (!env.wait_jobs) {
+            sh_printf(env, "wait: job manager unavailable\n");
+            return -1;
+        }
+        int pid = 0;
+        if (argc >= 2 && std::strcmp(argv[1], "all") != 0) {
+            for (const char* s = argv[1]; *s; ++s) {
+                if (*s < '0' || *s > '9') {
+                    sh_printf(env, "usage: wait [pid | all]\n");
+                    return -1;
+                }
+                pid = pid * 10 + (*s - '0');
+            }
+            if (pid <= 0) {
+                sh_printf(env, "usage: wait [pid | all]\n");
+                return -1;
+            }
+        }
+        return env.wait_jobs(env.ctx, pid);
+    }
+    if (std::strcmp(cmd, "kill") == 0) {
+        if (!env.kill_jobs) {
+            sh_printf(env, "kill: job manager unavailable\n");
+            return -1;
+        }
+        if (argc < 2) {
+            sh_printf(env, "usage: kill <pid | name | all>\n");
+            return -1;
+        }
+        return env.kill_jobs(env.ctx, argv[1]);
     }
     if (std::strcmp(cmd, "demo") == 0) {
         if (!env.run_concurrent) {
@@ -754,7 +1087,13 @@ constexpr uint32_t kUart0Dr   = 0x40070000u;
 constexpr uint32_t kUart0Fr   = 0x40070018u;
 constexpr uint32_t kUartFrRxfe = (1u << 4);
 
+// Keys that came while a command looked for Ctrl-C: the prompt gets them afterwards.
+char          s_typed[64];
+uint32_t      s_typed_rd = 0u, s_typed_wr = 0u;
+bool          s_at_prompt = false; // The prompt has been shown: the line is no longer noise.
+
 char uart0_getc_blocking() noexcept {
+    if (s_typed_rd != s_typed_wr) return s_typed[s_typed_rd++ % sizeof(s_typed)];
     auto* const fr = reinterpret_cast<const volatile uint32_t*>(kUart0Fr);
     auto* const dr = reinterpret_cast<const volatile uint32_t*>(kUart0Dr);
     while ((*fr & kUartFrRxfe) != 0u) {
@@ -769,6 +1108,23 @@ void redraw_prompt(shell_env& env, const char* prompt, const char* line) noexcep
 
 } // namespace
 
+bool shell_ctrl_c() noexcept {
+    if (!s_at_prompt) return false;
+    auto* const fr  = reinterpret_cast<const volatile uint32_t*>(kUart0Fr);
+    auto* const dr  = reinterpret_cast<const volatile uint32_t*>(kUart0Dr);
+    bool        hit = false;
+    while ((*fr & kUartFrRxfe) == 0u) {
+        const char c = static_cast<char>(*dr & 0xFFu);
+        if (c == 0x03) {
+            hit        = true;
+            s_typed_rd = s_typed_wr; // As at the prompt: what was typed before is dropped.
+        } else if (s_typed_wr - s_typed_rd < sizeof(s_typed)) {
+            s_typed[s_typed_wr++ % sizeof(s_typed)] = c;
+        }
+    }
+    return hit;
+}
+
 void shell_run_uart0(shell_env& env) noexcept {
     // Wire interactive blocking keypress reader for paged commands (`symdb dump`).
     if (!env.read_char) {
@@ -782,6 +1138,8 @@ void shell_run_uart0(shell_env& env) noexcept {
     while ((*fr & kUartFrRxfe) == 0u) {
         (void)*dr;
     }
+
+    s_at_prompt = true;
 
     const char* prompt = (env.machine == reloc::kMachineArm) ? "agy-arm:/# " : "agy-riscv:/# ";
     sh_printf(env, "\nInteractive Agy-ShLib shell ready on UART0 (115200 8N1). Type 'help'.\n");

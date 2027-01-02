@@ -589,13 +589,31 @@ bool loader_engine::init(const loader_config& cfg) noexcept {
     app_links_        = 0u;
     app_cache_hits_   = 0u;
 
+    if (cfg.machine == kMachineRiscv) {
+        // The lower 12 bits as in the page of each app: see veneer_emit.hpp.
+        if ((cfg.asid_veneer_va & 0xFFFu) != 0u || (cfg.veneer_run_base & 0xFFFu) != 0u) return false;
+        owns_veneer_words_ = cfg.veneer_words_buf == nullptr;
+        veneer_words_      = cfg.veneer_words_buf;
+        if (!veneer_words_) {
+            veneer_words_ = static_cast<uint32_t*>(
+                global_mem().alloc(kMaxVeneerSlots * sizeof(uint32_t), 4096u, mem_tier::sram_only));
+        }
+        if (!veneer_words_) return false;
+        std::memset(veneer_words_, 0, kMaxVeneerSlots * sizeof(uint32_t));
+        veneer_words_run_ = cfg.veneer_run_base ? cfg.veneer_run_base + kMaxVeneerSlots * kVeneerStride
+                                                : static_cast<uint32_t>(reinterpret_cast<uintptr_t>(veneer_words_));
+    }
     if (cfg.veneer_sram_buf) {
         veneer_mem_      = cfg.veneer_sram_buf;
         owns_veneer_mem_ = false;
     } else {
         veneer_mem_ = static_cast<uint8_t*>(
             global_mem().alloc(kMaxVeneerSlots * kVeneerStride, 16u, mem_tier::sram_only));
-        if (!veneer_mem_) return false;
+        if (!veneer_mem_) {
+            if (owns_veneer_words_ && veneer_words_) global_mem().free(veneer_words_);
+            veneer_words_ = nullptr;
+            return false;
+        }
         owns_veneer_mem_ = true;
     }
     std::memset(veneer_mem_, 0, kMaxVeneerSlots * kVeneerStride);
@@ -629,7 +647,10 @@ void loader_engine::shutdown() noexcept {
     if (owns_veneer_mem_ && veneer_mem_) {
         global_mem().free(veneer_mem_);
     }
+    if (owns_veneer_words_ && veneer_words_) global_mem().free(veneer_words_);
+    owns_veneer_words_ = false;
     veneer_mem_      = nullptr;
+    veneer_words_    = nullptr;
     owns_veneer_mem_ = false;
 }
 
@@ -773,20 +794,14 @@ void loader_engine::recompute_veneer(uint32_t k) noexcept {
         }
     }
 
+    // Mode B: the apps define DIFFERENT targets, each one reads its own. Mode A: one target for all.
     uint8_t* slot_ptr = veneer_mem_ + k * kVeneerStride;
-    if (conflict) {
-        // Mode B: multiple concurrent apps define DIFFERENT targets -> per-ASID dispatch!
-        const uint32_t asid_va = cfg_.asid_veneer_va + k * 4u;
-        emit_veneer_asid(cfg_.machine, slot_ptr, asid_va);
-        vs.mode          = veneer_mode::asid_indirect;
-        vs.direct_target = 0u;
-    } else {
-        // Mode A: single active target (or identical targets) -> ~12 ns direct fast path!
-        const uint32_t tgt = have_first ? first_target : cfg_.unresolved_trap_addr;
-        emit_veneer_direct(cfg_.machine, slot_ptr, tgt);
-        vs.mode          = veneer_mode::direct_fast;
-        vs.direct_target = tgt;
-    }
+    vs.mode           = conflict ? veneer_mode::asid_indirect : veneer_mode::direct_fast;
+    vs.direct_target  = conflict ? 0u : have_first ? first_target : cfg_.unresolved_trap_addr;
+    emit_veneer(cfg_.machine,
+                veneer_place{slot_ptr, veneer_words_ ? veneer_words_ + k : nullptr,
+                             veneer_words_run_ + k * 4u, cfg_.asid_veneer_va + k * 4u},
+                vs.mode, vs.direct_target);
     veneer_sync_icache(slot_ptr, kVeneerStride);
 }
 
@@ -1889,7 +1904,7 @@ status loader_engine::resolve_from_symdb(std::string_view nm, const char* exclud
         const auto st = for_dep ? ensure_member(name_buf, sh, depth + 1u, false)
                                 : ensure_shlib_impl(name_buf, sh);
         if (st == status::io_error) {
-            (void)cfg_.sym_db->on_file_removed(name_buf);
+            cfg_.sym_db->on_file_unreadable(name_buf);
             continue;
         }
         if (st != status::ok) return st;
@@ -2259,7 +2274,7 @@ status loader_engine::find_deps(shlib_handle& self, loader::byte_source& src, ui
         }
 
         // Search CLI-named libraries first (if any).
-        const bool use_db = (cfg_.sym_db && cfg_.sym_db->ready() && !cfg_.sym_db->truncated());
+        const bool use_db = (cfg_.sym_db && cfg_.sym_db->ready() && cfg_.sym_db->complete());
         const uint32_t named_limit = use_db ? card_named_ : card_count_;
         for (uint32_t c = 0u; c < named_limit && !found; ++c) {
             // The app named its libraries, and none of them has it, but the app has: it is the
@@ -2510,8 +2525,8 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         }
         if (found) continue;
 
-        // Probe CLI-named SD candidate .lib files first (or all card files if no/truncated sym_db).
-        const bool use_db = (cfg_.sym_db && cfg_.sym_db->ready() && !cfg_.sym_db->truncated());
+        // Probe CLI-named SD candidate .lib files first (or all card files if sym_db is missing or not complete).
+        const bool use_db = (cfg_.sym_db && cfg_.sym_db->ready() && cfg_.sym_db->complete());
         const uint32_t named_limit = use_db ? card_named_ : card_count_;
         for (uint32_t c = 0u; c < named_limit && !found; ++c) {
             bool has = false;

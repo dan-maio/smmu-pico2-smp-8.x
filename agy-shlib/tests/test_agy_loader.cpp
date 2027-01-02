@@ -16,6 +16,7 @@
  */
 
 #include "../core/agy_shell.hpp"
+#include "../core/agy_shm.hpp"
 #include "../core/app_heap.hpp"
 #include "../core/atomic_rt.hpp"
 #include "../core/cpp_runtime.hpp"
@@ -57,6 +58,9 @@ int g_fail = 0;
 // ============================================================================
 // Simulated strict NOR Flash (enforces 1->0 bit clearing without erase!)
 // ============================================================================
+/// RISC-V: the word with the target of each slot (loader_config::veneer_words_buf).
+alignas(4096) uint32_t g_veneer_words[agy::reloc::kMaxVeneerSlots];
+
 struct sim_nor_flash {
     static constexpr uint32_t kRunBase = 0x10080000u;
     std::vector<uint8_t> mem;
@@ -308,8 +312,11 @@ void test_mem_mgr_psram_extension() {
 
     const auto& el = mm.ext_layout();
     CHECK(el.l2_table_count == 256u, "PSRAM holds 256 L2 tables (256 MB VRAM window!)");
+    CHECK(el.ipc_shm_bytes == 512u * 1024u, "PSRAM reserves 0.5 MB (512 KB) Direct IPC SHM");
+    CHECK(el.ipc_shm_addr == el.dyn_heap_addr + el.dyn_heap_bytes, "PSRAM IPC SHM follows Tier-1 dynamic heap");
+    CHECK(el.swap_addr == el.ipc_shm_addr + el.ipc_shm_bytes, "PSRAM fast swap starts at +0x200000");
     CHECK(el.swap_bitmap_bytes == 32u * 1024u, "32 KB swap bitmap offloaded to PSRAM");
-    CHECK(el.swap_bytes >= 6u * 1024u * 1024u, "PSRAM provides >= 6 MB Tier-1 fast swap");
+    CHECK(el.swap_bytes == 6112u * 1024u, "PSRAM provides 6,112 KB (~5.97 MB) Tier-1 fast swap");
 
     // Fill 64 KB SRAM pool, then verify mem_tier::any spills transparently to PSRAM!
     void* s1 = mm.alloc(60 * 1024, 16, agy::mem_tier::any);
@@ -485,6 +492,7 @@ void test_real_et_rel(const char* label, uint16_t machine, const std::string& di
     cfg.asid_veneer_va       = 0x61B00000u;
     cfg.unresolved_trap_addr = trap_exec;
     cfg.veneer_sram_buf      = veneer_sram;
+    cfg.veneer_words_buf     = g_veneer_words;
     cfg.veneer_run_base      = kVeneerRunBase;
     cfg.app_globals_run_base = 0x20010000u;
     cfg.flash                = &fstore;
@@ -520,16 +528,19 @@ void test_real_et_rel(const char* label, uint16_t machine, const std::string& di
     CHECK(eng.get_veneer_info(0u, vi0), "inspect veneer 0");
     if (machine == agy::reloc::kMachineArm) {
         CHECK(agy::reloc::rd16_le(vi0.code + 0) == 0xF8DFu &&
-              agy::reloc::rd16_le(vi0.code + 2) == 0xF000u,
-              "ARM Mode A opcode is exact `ldr.w pc, [pc, #0]`");
-        CHECK(agy::reloc::rd32_le(vi0.code + 4) == vi0.direct_target,
+              agy::reloc::rd16_le(vi0.code + 2) == 0xF004u,
+              "ARM Mode A opcode is exact `ldr.w pc, [pc, #4]`");
+        CHECK(agy::reloc::rd32_le(vi0.code + 8) == vi0.direct_target,
               "ARM Mode A literal matches app_alpha's Flash symbol address");
     } else {
         CHECK((agy::reloc::rd32_le(vi0.code + 0) & 0xFFFu) == ((5u << 7) | 0x37u),
               "RV32 Mode A opcode[0] is exact `lui t0, hi`");
-        CHECK((agy::reloc::rd32_le(vi0.code + 4) & 0xFFFFFu) == ((5u << 15) | 0x67u),
-              "RV32 Mode A opcode[1] is exact `jalr x0, lo(t0)`");
+        CHECK((agy::reloc::rd32_le(vi0.code + 4) & 0xFFFFFu) == ((5u << 15) | (2u << 12) | (5u << 7) | 0x03u) &&
+              agy::reloc::rd32_le(vi0.code + 8) == ((5u << 15) | 0x67u),
+              "RV32 Mode A opcode[1..2] is exact `lw t0, lo(t0); jalr x0, 0(t0)`");
     }
+    std::vector<agy::reloc::veneer_info> in_a(st_after_alpha.veneers_allocated);
+    for (uint32_t k = 0u; k < in_a.size(); ++k) eng.get_veneer_info(k, in_a[k]);
 
     // Verify relocated C++ vtable _ZTVN3dsp8PipelineE in libdsp's Flash .rodata
     // ACTUALLY contains the SRAM veneer address for Pipeline::app_bias()!
@@ -573,14 +584,23 @@ void test_real_et_rel(const char* label, uint16_t machine, const std::string& di
     if (machine == agy::reloc::kMachineArm) {
         CHECK(agy::reloc::rd16_le(vi0.code + 0) == 0xF8DFu &&
               agy::reloc::rd16_le(vi0.code + 2) == 0xC008u &&
-              agy::reloc::rd16_le(vi0.code + 4) == 0xF8DCu &&
-              agy::reloc::rd16_le(vi0.code + 8) == 0x4760u &&
+              agy::reloc::rd32_le(vi0.code + 4) == 0xF000F8DCu &&
               agy::reloc::rd32_le(vi0.code + 12) == 0x61B00000u,
-              "ARM Mode B opcode is exact `ldr r12,[pc,#8]; ldr r12,[r12]; bx r12; .word 0x61B00000`");
+              "ARM Mode B opcode is exact `ldr r12,[pc,#8]; ldr pc,[r12]; .word 0x61B00000`");
     } else {
         CHECK((agy::reloc::rd32_le(vi0.code + 8)) == ((5u << 15) | 0x67u),
               "RV32 Mode B opcode[2] is exact `jalr x0, 0(t0)`");
     }
+    // app_alpha may be inside a slot on the other core at this moment: only the first word may
+    // change, and the old target must stay where the old code reads it.
+    bool one_word = true;
+    for (uint32_t k = 0u; k < in_a.size(); ++k) {
+        agy::reloc::veneer_info b{};
+        eng.get_veneer_info(k, b);
+        one_word = one_word && std::memcmp(in_a[k].code + 4, b.code + 4, 12u) == 0 &&
+                   agy::reloc::rd32_le(in_a[k].code) != agy::reloc::rd32_le(b.code);
+    }
+    CHECK(one_word, "Mode A -> Mode B changes one word of each slot, and nothing else");
 
     // Verify per-ASID tables hold distinct targets for app_alpha vs app_beta!
     auto* sp_alpha = static_cast<sim_tlb_space*>(alpha->tlb_space);
@@ -741,6 +761,7 @@ void test_complex_cpp_multilib(const char* label, uint16_t machine,
     cfg.asid_veneer_va       = 0x61B00000u;
     cfg.unresolved_trap_addr = trap_exec;
     cfg.veneer_sram_buf      = veneer_sram;
+    cfg.veneer_words_buf     = g_veneer_words;
     cfg.veneer_run_base      = kVeneerRunBase;
     cfg.app_globals_run_base = 0x20010000u;
     cfg.flash                = &fstore;
@@ -882,6 +903,7 @@ void test_interactive_shell(const std::string& dir) {
     cfg.asid_veneer_va       = 0x61B00000u;
     cfg.unresolved_trap_addr = 0x10001235u;
     cfg.veneer_sram_buf      = veneer_sram;
+    cfg.veneer_words_buf     = g_veneer_words;
     cfg.veneer_run_base      = 0x20008000u;
     cfg.app_globals_run_base = 0x20010000u;
     cfg.flash                = &fstore;
@@ -1099,6 +1121,7 @@ struct rig {
         c.asid_veneer_va       = 0x6F000000u;
         c.unresolved_trap_addr = (mach == kMachineArm) ? 0x10001235u : 0x10001234u;
         c.veneer_sram_buf      = veneers;
+        c.veneer_words_buf     = g_veneer_words;
         c.veneer_run_base      = 0x20008000u;
         c.app_globals_run_base = globals;
         c.flash                = &store;
@@ -1536,6 +1559,7 @@ struct large_rig : rig {
         c.asid_veneer_va       = 0x6F000000u;
         c.unresolved_trap_addr = (machine == kMachineArm) ? 0x10001235u : 0x10001234u;
         c.veneer_sram_buf      = veneers;
+        c.veneer_words_buf     = g_veneer_words;
         c.veneer_run_base      = 0x20008000u;
         c.flash                = &store;
         c.catalog              = sd.ops();
@@ -2110,6 +2134,7 @@ void libcxx(const std::string& dir, uint16_t machine, const std::string& suf) {
     c.asid_veneer_va       = 0x6F000000u;
     c.unresolved_trap_addr = 0x10001234u | fw.thumb;
     c.veneer_sram_buf      = g->veneers;
+    c.veneer_words_buf     = g_veneer_words;
     c.veneer_run_base      = 0x20008000u;
     c.app_globals_run_base = 0x20010000u;
     c.flash                = &g->store;
@@ -2182,6 +2207,7 @@ void large_app(const std::string& dir, uint16_t machine, const std::string& suf,
     c.asid_veneer_va       = 0x6F000000u;
     c.unresolved_trap_addr = 0x10001234u | fw.thumb;
     c.veneer_sram_buf      = g->veneers;
+    c.veneer_words_buf     = g_veneer_words;
     c.veneer_run_base      = 0x20008000u;
     c.app_globals_run_base = 0x20010000u;
     c.flash                = &g->store;
@@ -2213,6 +2239,7 @@ struct sim_rw_fh {
 struct sim_rw_sd : sim_sd_catalog {
     std::map<std::string, uint32_t> clusters;
     uint32_t                        next_clus{10u};
+    uint32_t                        room{0xFFFFFFFFu}; ///< Bytes that can still be written: a full card.
 
     sim_sd_file* find_file(const std::string& nm) {
         auto eq_ci = [](const std::string& a, const std::string& b) {
@@ -2287,7 +2314,12 @@ struct sim_rw_sd : sim_sd_catalog {
                 auto* fh = static_cast<sim_rw_fh*>(vfh);
                 auto* f  = sd->find_file(fh->name);
                 if (!f || !fh->write || off > f->bytes.size()) return -1;
-                if (off + len > f->bytes.size()) f->bytes.resize(off + len);
+                if (off + len > f->bytes.size()) {
+                    const uint32_t more = off + len - static_cast<uint32_t>(f->bytes.size());
+                    if (more > sd->room) return -1;
+                    if (sd->room != 0xFFFFFFFFu) sd->room -= more;
+                    f->bytes.resize(off + len);
+                }
                 if (len > 0u) std::memcpy(f->bytes.data() + off, src, len);
                 return static_cast<int32_t>(len);
             },
@@ -2343,9 +2375,10 @@ void run(const std::string& dir) {
     sym_db db;
     CHECK(db.init(sd.db_io(), kMachineArm), "sym_db ARM init");
     const uint32_t sram_after_init = agy::global_mem().stats().sram_used_bytes;
-    CHECK(db.sync_sd(false), "sym_db ARM initial sync_sd");
-    CHECK(agy::global_mem().stats().sram_used_bytes == sram_after_init,
-          "sym_db sync_sd leaks 0 SRAM bytes");
+    CHECK(!db.complete(), "sym_db is not complete before the first sync_sd");
+    CHECK(db.sync_sd(false) && db.complete(), "sym_db ARM initial sync_sd");
+    CHECK(agy::global_mem().stats().sram_used_bytes <= sram_after_init + 4096u,
+          "sym_db with up to 32 modules keeps less than 4 KB (256 modules: 24 KB)");
 
     const auto st0 = db.stats();
     CHECK(st0.active_base == 'A' && st0.base_gen == 1u && st0.machine == kMachineArm,
@@ -2483,6 +2516,35 @@ void run(const std::string& dir) {
     CHECK(agy::shell_exec_line(sh, "symdb rebuild") == 0 && db.stats().base_gen == 1u,
           "shell: symdb rebuild");
 
+    // 7b. The card is full: what cannot be written makes the database not complete, never wrong.
+    sd.room = 0u;
+    CHECK(sd.add_disk_file_tracked("libvar-arm.lib", dir + "/libvar-arm.lib"), "libvar on a full card");
+    CHECK(!db.on_file_saved("libvar-arm.lib") && !db.complete(), "full card: a new library is not in the database, and it says so");
+    CHECK(db.sync_sd(false) && !db.complete(), "full card: still not complete after a sync");
+    CHECK(sd.remove_file("libwords-arm.lib"), "libwords deleted on the PC");
+    CHECK(db.sync_sd(false) && !db.find_first(kMachineArm, "_ZN5words3hitEv", nullptr, true, first_hit),
+          "full card: a deleted library is no longer offered");
+    cap.out.clear();
+    CHECK(agy::shell_exec_line(sh, "symdb status") == 0 && cap.out.find("NOT COMPLETE") != std::string::npos,
+          "shell: symdb status says that it is not complete");
+    sd.room = 0xFFFFFFFFu;
+    CHECK(db.sync_sd(false) && db.complete() && db.find_first(kMachineArm, "lib_add_var", nullptr, true, first_hit),
+          "room again: the next sync completes the database");
+    sd.files.push_back(sim_sd_file{"broken-arm.lib", {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u}});
+    CHECK(db.sync_sd(false) && db.complete(),
+          "a .lib that is no library has no symbols: the database stays complete");
+
+    // 7c. More than one block of modules, with a compaction in the middle: none is lost.
+    for (uint32_t i = 0u; i < 70u; ++i) {
+        const std::string nm = "copy" + std::to_string(i) + "-arm.lib";
+        CHECK(sd.add_disk_file_tracked(nm, dir + "/libwork-arm.lib"), "a copy of libwork");
+    }
+    CHECK(db.sync_sd(false) && db.complete() && db.stats().lib_count == 75u, "70 more libraries are in the database");
+    db.shutdown();
+    CHECK(db.init(sd.db_io(), kMachineArm) && db.sync_sd(false) && db.complete() && db.stats().lib_count == 75u,
+          "and after a restart");
+    CHECK(db.find_first(kMachineArm, "_ZN3dsp12dsp_last_avgEv", nullptr, true, first_hit), "libdsp is still found");
+
     db.shutdown();
     CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "sym_db shutdown frees 100% of SRAM");
 
@@ -2498,7 +2560,7 @@ void run(const std::string& dir) {
         struct fw_ctx { const std::set<std::string>* names; uint32_t thumb; } fwc{&fw_names, machine == kMachineArm ? 1u : 0u};
 
         auto run_once = [&](const std::string& target_app, uint32_t expect_libs,
-                            bool use_db, uint32_t& out_opens) -> bool {
+                            bool use_db, uint32_t& out_opens, bool full = false) -> bool {
             sim_rw_sd bsd;
             for (uint32_t k = 0u; k < 32u; ++k) {
                 char nm[80];
@@ -2512,6 +2574,7 @@ void run(const std::string& dir) {
             if (!bsd.add_disk_file_tracked("app_work-" + suf + ".elf", dir + "/app_work-" + suf + ".elf")) return false;
 
             sym_db bdb;
+            if (full) bsd.room = 0u;
             if (use_db) {
                 if (!bdb.init(bsd.db_io(), machine) || !bdb.sync_sd(false)) return false;
             }
@@ -2531,6 +2594,7 @@ void run(const std::string& dir) {
             c.asid_veneer_va       = 0x61B00000u;
             c.unresolved_trap_addr = 0x10001234u | fwc.thumb;
             c.veneer_sram_buf      = veneers;
+            c.veneer_words_buf     = g_veneer_words;
             c.veneer_run_base      = 0x20008000u;
             c.app_globals_run_base = 0x20010000u;
             c.flash                = &store;
@@ -2574,6 +2638,9 @@ void run(const std::string& dir) {
               ("app_work (" + suf + ") on 33-lib card WITH sym_db").c_str());
         std::printf("  [bench %s] app_work (1 lib on 33-lib card)  SD opens: without sym_db=%u, WITH sym_db=%u\n",
                     suf.c_str(), w_no_db, w_with_db);
+        uint32_t w_full = 0u;
+        CHECK(run_once("app_work-" + suf + ".elf", 1u, true, w_full, true) && w_full >= w_no_db,
+              ("app_work (" + suf + ") on a full card: found by a search of all libraries").c_str());
         CHECK(w_with_db * 4u < w_no_db, ("sym_db gives >4x fewer SD opens for app_work (" + suf + ")").c_str());
     };
     bench_many(kMachineArm, "arm");
@@ -2582,6 +2649,248 @@ void run(const std::string& dir) {
 }
 
 } // namespace symdb_test
+
+namespace spawn_shm_test {
+
+void run(const std::string& dir) {
+    std::printf("[Test 18] Direct Shared RAM (2 KB SRAM & 0.5 MB PSRAM) + spawn/wait/kill/shm + app_prod/app_cons\n");
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+
+    // 1. Direct Shared RAM: 2 KB Non-PSRAM SRAM mode
+    static std::mutex shm_mtx;
+    auto lk = []() noexcept { shm_mtx.lock(); };
+    auto ul = []() noexcept { shm_mtx.unlock(); };
+    CHECK(agy::shm::init(nullptr, agy::shm::kNonPsramBytes, false, lk, ul),
+          "agy::shm init 2 KB non-PSRAM SRAM");
+    CHECK(agy_shm_base() != nullptr && agy_shm_size() == 2048u,
+          "agy_shm_size() == 2048 B on non-PSRAM");
+    CHECK((reinterpret_cast<uintptr_t>(agy_shm_base()) & 31u) == 0u,
+          "agy_shm_base() is 32-byte aligned");
+
+    void* s1 = agy_shm_open("ring", 1088u, AGY_SHM_CREAT | AGY_SHM_EXCL);
+    CHECK(s1 != nullptr && (reinterpret_cast<uintptr_t>(s1) & 31u) == 0u,
+          "agy_shm_open creates 1,088 B SPSC ring inside 2 KB SRAM");
+    CHECK(agy_shm_open("ring", 1088u, AGY_SHM_CREAT | AGY_SHM_EXCL) == nullptr,
+          "AGY_SHM_EXCL rejects duplicate segment");
+    void* s1_b = agy_shm_open("ring", 1088u, AGY_SHM_CREAT);
+    CHECK(s1_b == s1, "second open attaches to identical direct RAM address");
+    std::memset(s1, 0x5A, 128u);
+    CHECK(static_cast<uint8_t*>(s1_b)[64] == 0x5Au, "shared bytes visible across handles");
+    // Open with AGY_SHM_TRUNC zeroes content
+    CHECK(agy_shm_open("ring", 1088u, AGY_SHM_CREAT | AGY_SHM_TRUNC) == s1 &&
+          static_cast<uint8_t*>(s1)[64] == 0u,
+          "AGY_SHM_TRUNC zeroes existing segment");
+
+    // Exhaustion check: 2048 - 1088 = 960 B left, so 1024 B must fail while 512 B succeeds!
+    CHECK(agy_shm_open("too_big", 1024u, AGY_SHM_CREAT) == nullptr,
+          "rejects allocation exceeding 2 KB SRAM budget");
+    void* s2 = agy_shm_open("meta", 512u, AGY_SHM_CREAT);
+    CHECK(s2 != nullptr && s2 != s1, "second segment fits in remaining 960 B");
+    agy::shm::seg_info si{};
+    CHECK(agy::shm::stat("ring", si) && si.ref_count == 3u && si.size == 1088u,
+          "stat reports exact size and ref_count");
+    CHECK(agy_shm_close("ring") == 0 && agy_shm_close("ring") == 0 && agy_shm_close("ring") == 0,
+          "close decrements ref_count to 0");
+    CHECK(agy_shm_open("ring", 0xFFFFFFF8u, AGY_SHM_CREAT) == nullptr, "a size near 4 GB is refused");
+    CHECK(agy_shm_close("meta") == 0 && agy_shm_unlink("ring") == 0 && agy_shm_unlink("meta") == 0,
+          "unlink reclaims named segments");
+
+    // Two apps and the system. Only the last one that closes frees a segment without a name.
+    static const void* who = nullptr;
+    static const int   app_1 = 1, app_2 = 2;
+    agy::shm::set_owner_hook([]() -> const void* { return who; });
+    who      = &app_1;
+    auto* a1 = static_cast<uint8_t*>(agy_shm_open("seg", 1024u, AGY_SHM_CREAT));
+    who      = &app_2;
+    CHECK(a1 && agy_shm_open("seg", 1024u, 0u) == a1, "two apps open the same segment");
+    who = nullptr;
+    CHECK(agy_shm_unlink("seg") == 0 && agy_shm_unlink("seg") != 0 && !agy::shm::stat("seg", si),
+          "unlink takes the name away at once");
+    a1[7] = 0x77u;
+    CHECK(agy_shm_open("seg", 1536u, AGY_SHM_CREAT) == nullptr && agy::shm::region_info().used_bytes == 1024u,
+          "the memory is not given to anybody while it is open");
+    auto* a2 = static_cast<uint8_t*>(agy_shm_open("seg", 512u, AGY_SHM_CREAT));
+    CHECK(a2 && (a2 >= a1 + 1024u || a2 + 512u <= a1) && a1[7] == 0x77u, "a new segment with that name has its own memory");
+    who = &app_1;
+    CHECK(agy_shm_close("seg") == 0 && agy::shm::stat("seg", si) && si.ref_count == 1u && si.size == 512u,
+          "an app closes what it opened, not the new one");
+    agy::shm::release_owner(&app_2);
+    CHECK(agy::shm::region_info().used_bytes == 512u, "an app that ends without closing: its segments are closed");
+    who = nullptr;
+    CHECK(agy_shm_close("seg") == 0 && agy_shm_unlink("seg") == 0, "the new one goes too");
+    agy::shm::set_owner_hook(nullptr);
+    CHECK(agy::shm::region_info().seg_count == 0u && agy::shm::region_info().used_bytes == 0u,
+          "2 KB region 100% free after unlink");
+
+    // 2. Direct Shared RAM: 0.5 MB (512 KB) PSRAM mode
+    std::vector<uint8_t> psram_ipc(agy::shm::kPsramBytes + 64u, 0u);
+    uintptr_t p_aligned = (reinterpret_cast<uintptr_t>(psram_ipc.data()) + 31u) & ~uintptr_t(31u);
+    CHECK(agy::shm::init(reinterpret_cast<void*>(p_aligned), agy::shm::kPsramBytes, true, lk, ul),
+          "agy::shm init 0.5 MB (512 KB) PSRAM");
+    CHECK(agy_shm_size() == 512u * 1024u && agy::shm::region_info().is_psram,
+          "agy_shm_size() == 524,288 B in PSRAM mode");
+    void* pA = agy_shm_open("bufA", 128u * 1024u, AGY_SHM_CREAT);
+    void* pB = agy_shm_open("bufB", 256u * 1024u, AGY_SHM_CREAT);
+    void* pC = agy_shm_open("bufC", 64u * 1024u, AGY_SHM_CREAT);
+    CHECK(pA && pB && pC, "allocates 128 KB + 256 KB + 64 KB (448 KB) inside 512 KB PSRAM");
+    CHECK(agy_shm_open("bufD", 128u * 1024u, AGY_SHM_CREAT) == nullptr,
+          "rejects 128 KB when only 64 KB remains in 512 KB PSRAM");
+    CHECK(agy_shm_unlink("bufB") == 0 && agy_shm_close("bufB") == 0, "unlink and close middle 256 KB segment");
+    void* pB2 = agy_shm_open("bufB2", 200u * 1024u, AGY_SHM_CREAT);
+    CHECK(pB2 == pB, "first-fit reuses unlinked 256 KB hole");
+    CHECK(agy::shm::clear() == 3u && agy::shm::region_info().seg_count == 3u, "clear() takes the names; what is open stays");
+    agy::shm::release_owner(nullptr);
+    CHECK(agy::shm::region_info().seg_count == 0u && agy::shm::region_info().used_bytes == 0u,
+          "agy::shm::clear() resets 512 KB PSRAM region");
+
+    // 3. Shell `spawn`, `wait`, `kill`, `ps`, `shm` parsing & dispatch tests
+    struct mock_job_env {
+        bool                                         last_wait_all{false};
+        std::vector<std::string>                     apps;
+        std::vector<std::vector<std::string>>        argvs;
+        std::vector<std::vector<std::string>>        libs;
+        int                                          last_wait_pid{-99};
+        std::string                                  last_kill_target;
+        bool                                         ps_called{false};
+        std::string                                  out;
+    } mj{};
+
+    agy::shell_env sh{};
+    sh.machine   = agy::reloc::kMachineArm;
+    sh.ctx       = &mj;
+    sh.write_str = [](void* c, const char* s) noexcept { static_cast<mock_job_env*>(c)->out += s; };
+    sh.spawn_apps = [](void* c, const agy::shell_spawn_spec* specs, uint32_t count, bool wait_all) noexcept -> int {
+        auto* m = static_cast<mock_job_env*>(c);
+        m->last_wait_all = wait_all;
+        m->apps.clear(); m->argvs.clear(); m->libs.clear();
+        for (uint32_t i = 0u; i < count; ++i) {
+            m->apps.emplace_back(specs[i].app_name);
+            std::vector<std::string> av, lv;
+            for (int a = 0; a < specs[i].app_argc; ++a) av.emplace_back(specs[i].app_argv[a]);
+            for (int l = 0; l < specs[i].lib_count; ++l) lv.emplace_back(specs[i].lib_names[l]);
+            m->argvs.push_back(std::move(av));
+            m->libs.push_back(std::move(lv));
+        }
+        return 0;
+    };
+    sh.wait_jobs = [](void* c, int pid) noexcept -> int {
+        static_cast<mock_job_env*>(c)->last_wait_pid = pid;
+        return 0;
+    };
+    sh.kill_jobs = [](void* c, const char* t) noexcept -> int {
+        static_cast<mock_job_env*>(c)->last_kill_target = t ? t : "";
+        return 0;
+    };
+    sh.list_jobs = [](void* c) noexcept -> bool {
+        static_cast<mock_job_env*>(c)->ps_called = true;
+        return true;
+    };
+
+    // 3a. Shorthand background spawn with parenthesized libs
+    CHECK(agy::shell_exec_line(sh, "spawn app_alpha (libdsp) app_beta (libdsp)") == 0,
+          "spawn shorthand parses two apps with libs");
+    CHECK(!mj.last_wait_all && mj.apps.size() == 2u &&
+          mj.apps[0] == "app_alpha-arm.elf" && mj.apps[1] == "app_beta-arm.elf" &&
+          mj.libs[0].size() == 1u && mj.libs[0][0] == "libdsp" &&
+          mj.libs[1].size() == 1u && mj.libs[1][0] == "libdsp",
+          "spawn shorthand passes resolved ELF names & libs with wait_all=false");
+
+    // 3b. Semicolon form with -w, per-app main() params, and libs
+    CHECK(agy::shell_exec_line(sh, "spawn -w app_prod --count 64 --seg s1 ; app_cons --count 64 --seg s1 --unlink") == 0,
+          "spawn -w semicolon form parses per-app params");
+    CHECK(mj.last_wait_all && mj.apps.size() == 2u &&
+          mj.apps[0] == "app_prod-arm.elf" && mj.apps[1] == "app_cons-arm.elf" &&
+          (mj.argvs[0] == std::vector<std::string>{"app_prod", "--count", "64", "--seg", "s1"}) &&
+          (mj.argvs[1] == std::vector<std::string>{"app_cons", "--count", "64", "--seg", "s1", "--unlink"}) &&
+          mj.libs[0].empty() && mj.libs[1].empty(),
+          "spawn -w semicolon form preserves exact argv per app");
+
+    // 3c. Semicolon form combining params + parenthesized libs
+    CHECK(agy::shell_exec_line(sh, "spawn --wait app_work -v p1 (libwork) ; app_alpha (libdsp)") == 0,
+          "spawn --wait semicolon form with params + (libs)");
+    CHECK(mj.last_wait_all && mj.apps.size() == 2u &&
+          (mj.argvs[0] == std::vector<std::string>{"app_work", "-v", "p1"}) &&
+          (mj.libs[0] == std::vector<std::string>{"libwork"}) &&
+          (mj.argvs[1] == std::vector<std::string>{"app_alpha"}) &&
+          (mj.libs[1] == std::vector<std::string>{"libdsp"}),
+          "spawn --wait separates params and (libs) in each segment");
+
+    // 3c-2. Single background app with flags (no ';' required!)
+    CHECK(agy::shell_exec_line(sh, "spawn app_prod --forever --seg live_r") == 0 &&
+          !mj.last_wait_all && mj.apps.size() == 1u &&
+          mj.apps[0] == "app_prod-arm.elf" &&
+          (mj.argvs[0] == std::vector<std::string>{"app_prod", "--forever", "--seg", "live_r"}),
+          "spawn single background app with --flags parses as 1 app with argv");
+
+    // 3d. Syntax errors rejected cleanly
+    CHECK(agy::shell_exec_line(sh, "spawn") != 0, "spawn without args returns error");
+    CHECK(agy::shell_exec_line(sh, "spawn app_alpha (libdsp") != 0, "spawn unclosed '(' returns error");
+
+    // 3e. wait, kill, ps, shm commands
+    CHECK(agy::shell_exec_line(sh, "wait") == 0 && mj.last_wait_pid == 0, "wait (all) passes pid=0");
+    CHECK(agy::shell_exec_line(sh, "wait 7") == 0 && mj.last_wait_pid == 7, "wait 7 passes pid=7");
+    CHECK(agy::shell_exec_line(sh, "kill app_prod") == 0 && mj.last_kill_target == "app_prod", "kill app_prod");
+    CHECK(agy::shell_exec_line(sh, "kill all") == 0 && mj.last_kill_target == "all", "kill all");
+    CHECK(agy::shell_exec_line(sh, "ps") == 0 && mj.ps_called, "ps invokes list_jobs");
+    (void)agy_shm_open("demo_seg", 256u, AGY_SHM_CREAT);
+    mj.out.clear();
+    CHECK(agy::shell_exec_line(sh, "shm") == 0 && mj.out.find("demo_seg") != std::string::npos,
+          "shm lists active Direct Shared RAM segment");
+    mj.out.clear();
+    CHECK(agy::shell_exec_line(sh, "shm rm demo_seg") == 0 && mj.out.find("still open") != std::string::npos,
+          "shm rm says that the segment is still open");
+    CHECK(agy_shm_close("demo_seg") == 0 && agy::shm::region_info().seg_count == 0u,
+          "shm rm unlinks named segment");
+    CHECK(agy_shm_open("tmp1", 128u, AGY_SHM_CREAT) && agy_shm_close("tmp1") == 0, "a segment that nobody has open");
+    CHECK(agy::shell_exec_line(sh, "shm clear") == 0 && agy::shm::region_info().seg_count == 0u,
+          "shm clear frees all segments");
+
+    // 4. Real ARM & RISC-V ET_REL loading of app_prod and app_cons!
+    for (int isa = 0; isa < 2; ++isa) {
+        const uint16_t mach = (isa == 0) ? agy::reloc::kMachineArm : agy::reloc::kMachineRiscv;
+        const std::string suf = (isa == 0) ? "arm" : "riscv";
+        sim_sd_catalog sd;
+        CHECK(sd.add_disk_file("app_prod-" + suf + ".elf", dir + "/app_prod-" + suf + ".elf"),
+              ("load app_prod-" + suf + ".elf from disk").c_str());
+        CHECK(sd.add_disk_file("app_cons-" + suf + ".elf", dir + "/app_cons-" + suf + ".elf"),
+              ("load app_cons-" + suf + ".elf from disk").c_str());
+
+        sim_nor_flash nor(512u * 1024u);
+        agy::flash_store store;
+        store.init(nor.ops(), 512u * 1024u, 1u);
+        sim_tlb_env tlb;
+        alignas(16) uint8_t veneers[agy::reloc::kMaxVeneerSlots * agy::reloc::kVeneerStride]{};
+        agy::reloc::loader_config lcfg{};
+        lcfg.machine              = mach;
+        lcfg.share_va_base        = 0x6F001000u;
+        lcfg.share_va_end         = 0x6FF00000u;
+        lcfg.asid_veneer_va       = 0x6F000000u;
+        lcfg.unresolved_trap_addr = (mach == agy::reloc::kMachineArm) ? 0x10001235u : 0x10001234u;
+        lcfg.veneer_sram_buf      = veneers;
+        lcfg.veneer_words_buf     = g_veneer_words;
+        lcfg.veneer_run_base      = 0x20008000u;
+        lcfg.app_globals_run_base = 0x20010000u;
+        lcfg.flash                = &store;
+        lcfg.catalog              = sd.ops();
+        lcfg.runtime              = agy::reloc::runtime_resolver{agy::runtime_symbol_find, nullptr};
+        lcfg.tlb                  = tlb.hooks();
+        agy::reloc::loader_engine eng;
+        CHECK(eng.init(lcfg), ("loader init for app_prod/app_cons (" + suf + ")").c_str());
+
+        agy::reloc::app_instance *ap = nullptr, *ac = nullptr;
+        CHECK(eng.load_app(("app_prod-" + suf + ".elf").c_str(), ap) == agy::reloc::status::ok && ap,
+              ("app_prod-" + suf + ".elf links cleanly with agy_shm_* & agy_should_stop").c_str());
+        CHECK(eng.load_app(("app_cons-" + suf + ".elf").c_str(), ac) == agy::reloc::status::ok && ac,
+              ("app_cons-" + suf + ".elf links concurrently alongside app_prod").c_str());
+        if (ap) eng.unload_app(ap);
+        if (ac) eng.unload_app(ac);
+        eng.shutdown();
+    }
+    CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "zero SRAM leaked after Test 18");
+}
+
+} // namespace spawn_shm_test
 
 int main(int argc, char** argv) {
     // Initialize global mem_mgr with a 512 KB host SRAM arena for the test suite.
@@ -2616,6 +2925,7 @@ int main(int argc, char** argv) {
     cxx::large_app(mod_dir, agy::reloc::kMachineArm, "arm", 232u);
     cxx::large_app(mod_dir, agy::reloc::kMachineRiscv, "riscv", 208u);
     symdb_test::run(mod_dir);
+    spawn_shm_test::run(mod_dir);
 
     std::printf("\n====================================================\n");
     std::printf("  Agy-ShLib Test Suite: %d passed, %d failed\n", g_pass, g_fail);

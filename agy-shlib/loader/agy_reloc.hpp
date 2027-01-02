@@ -248,6 +248,7 @@ struct loader_config {
     uint32_t         asid_veneer_va{0x61B00000u};///< 4 KB per-ASID indirect table page
     uint32_t         unresolved_trap_addr{0u};   ///< Target for unbound subset callbacks
     uint8_t*         veneer_sram_buf{nullptr};   ///< Optional caller buffer (else mem_mgr SRAM)
+    uint32_t*        veneer_words_buf{nullptr};  ///< RISC-V: kMaxVeneerSlots words, aligned to 4096 (nullptr: allocated)
     uint32_t         veneer_run_base{0u};        ///< Optional runtime VA override (0 = ptr addr)
     uint32_t         app_globals_run_base{0u};   ///< Optional fixed app globals VA (0 = dynamic ptr)
     flash_store*     flash{nullptr};
@@ -442,6 +443,9 @@ private:
     loader_config cfg_{};
     uint8_t*      veneer_mem_{nullptr};
     bool          owns_veneer_mem_{false};
+    bool          owns_veneer_words_{false};
+    uint32_t*     veneer_words_{nullptr}; ///< RISC-V: the target of each slot in Mode A (kMaxVeneerSlots words)
+    uint32_t      veneer_words_run_{0};
     uint32_t      veneer_run_base_{0};
     veneer_slot_t veneers_[kMaxVeneerSlots]{};
     uint32_t      veneer_count_{0};

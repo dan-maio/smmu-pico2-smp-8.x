@@ -14,6 +14,7 @@
  */
 
 #include "../../core/agy_shell.hpp"
+#include "../../core/agy_shm.hpp"
 #include "../../core/app_heap.hpp"
 #include "../../core/rt_memory.hpp"
 #include "../../core/atomic_rt.hpp"
@@ -147,7 +148,7 @@ void uart_puthex(uint32_t v) noexcept {
 // ============================================================================
 // Minimal Preemptive Cortex-M33 Thread Scheduler (SysTick + PendSV + FPU)
 // ============================================================================
-constexpr uint32_t kMaxThreads = 12u;
+constexpr uint32_t kMaxThreads = 16u;
 
 enum thr_state : uint8_t {
     THR_FREE    = 0,
@@ -690,6 +691,41 @@ uint64_t agy_time_us(void) {
 }
 uint32_t agy_core_id(void)             { return 0u; }
 
+// ---- Cooperative per-app stop flag (`kill` -> `agy_should_stop()`) ---------
+static volatile uintptr_t s_q_stop_spaces[agy::reloc::kMaxActiveApps]{};
+
+static void q_set_app_stop(const void* sp) noexcept {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(sp);
+    if (key == 0u) return;
+    const uint32_t pm = irq_save();
+    for (auto& slot : s_q_stop_spaces) {
+        if (slot == key) { irq_restore(pm); return; }
+    }
+    for (auto& slot : s_q_stop_spaces) {
+        if (slot == 0u) { slot = key; break; }
+    }
+    irq_restore(pm);
+}
+
+static void q_clear_app_stop(const void* sp) noexcept {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(sp);
+    if (key == 0u) return;
+    const uint32_t pm = irq_save();
+    for (auto& slot : s_q_stop_spaces) {
+        if (slot == key) slot = 0u;
+    }
+    irq_restore(pm);
+}
+
+int agy_should_stop(void) {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(tlb_port_current_space());
+    if (key == 0u) return 0;
+    for (const auto& slot : s_q_stop_spaces) {
+        if (slot == key) return 1;
+    }
+    return 0;
+}
+
 // ---- Exported C/C++ runtime wrappers ---------------------------------------
 const void* q_app()                    { return s_cur_thr >= 0 ? s_thr[s_cur_thr].space : nullptr; }
 void*  q_malloc(size_t n)              { return agy::app_heap_alloc(q_app(), n); }
@@ -822,6 +858,12 @@ static const exp_ent kQemuExports[] = {
     QE("memcmp", q_memcmp), QE("strlen", q_strlen), QE("strcmp", q_strcmp),
     QE("tlb_vmalloc", tlb_vmalloc), QE("tlb_vmalloc_global", tlb_vmalloc_global),
     QE("tlb_vfree", tlb_vfree),
+    QE("tlb_shm_open", tlb_shm_open), QE("tlb_shm_close", tlb_shm_close),
+    QE("tlb_shm_unlink", tlb_shm_unlink),
+    QE("agy_shm_base", agy_shm_base), QE("agy_shm_size", agy_shm_size),
+    QE("agy_shm_open", agy_shm_open), QE("agy_shm_close", agy_shm_close),
+    QE("agy_shm_unlink", agy_shm_unlink),
+    QE("agy_should_stop", agy_should_stop),
     QE("agy_mutex_create", agy_mutex_create), QE("agy_mutex_destroy", agy_mutex_destroy),
     QE("agy_mutex_lock", agy_mutex_lock), QE("agy_mutex_try_lock", agy_mutex_try_lock),
     QE("agy_mutex_unlock", agy_mutex_unlock),
@@ -1049,6 +1091,7 @@ void* q_space_create(void*, const char* nm) noexcept {
 }
 void q_space_destroy(void*, void* v) noexcept {
     if (!v) return;
+    agy::shm::release_owner(v); // What the app did not close itself.
     tlb_space_destroy(static_cast<tlb_space_t*>(v));
     agy::global_mem().free(v);
 }
@@ -1081,6 +1124,7 @@ int q_run_app(void*, const char* nm, int argc, char** argv, int lib_count, char*
         std::printf("[qemu] load '%s' failed: %s %s\n", nm, agy::reloc::status_name(st), s_loader.last_symbol());
         return -1;
     }
+    q_clear_app_stop(app->tlb_space);
     auto* sp = static_cast<tlb_space_t*>(app->tlb_space);
     s_thr[s_cur_thr].space = sp;
     tlb_activate(sp);
@@ -1090,8 +1134,344 @@ int q_run_app(void*, const char* nm, int argc, char** argv, int lib_count, char*
 
     s_thr[s_cur_thr].space = nullptr;
     tlb_activate(tlb_global_space());
+    q_clear_app_stop(app->tlb_space);
     s_loader.unload_app(app);
     return rc;
+}
+
+// ---- QEMU Background Job Manager (`spawn`, `wait`, `kill`, `ps`) -----------
+q_mutex s_q_loader_mtx{};
+q_mutex s_q_shm_mtx{};
+
+enum : uint8_t { kQJobFree = 0u, kQJobRunning = 1u, kQJobDone = 2u };
+
+struct q_bg_job {
+    uint32_t                  pid{0};
+    uint8_t                   asid_slot{0};
+    uint8_t                   state{kQJobFree};
+    uint8_t                   stopping{0};
+    uint8_t                   nlibs{0};
+    int                       rc{0};
+    uint32_t                  t0_ms{0};
+    uint32_t                  dt_ms{0};
+    uint32_t                  code_xip{0};
+    char                      name[64]{};
+    agy::reloc::app_instance* app{nullptr};
+    char*                     arg_buf{nullptr};
+    char*                     argv_ptrs[16]{};
+    int                       argc{0};
+    void*                     thr{nullptr};
+};
+
+q_bg_job s_q_jobs[agy::reloc::kMaxActiveApps]{};
+uint32_t s_q_next_pid = 0u;
+
+void q_reap_slot(q_bg_job& j) noexcept {
+    if (j.thr) {
+        (void)agy_thread_join(j.thr, nullptr);
+        j.thr = nullptr;
+    }
+    if (j.arg_buf) {
+        agy::global_mem().free(j.arg_buf);
+        j.arg_buf = nullptr;
+    }
+    j.state    = kQJobFree;
+    j.pid      = 0u;
+    j.stopping = 0u;
+    j.app      = nullptr;
+    j.argc     = 0;
+}
+
+void q_reap_finished(bool silent = false) noexcept {
+    for (auto& j : s_q_jobs) {
+        agy_mutex_lock(&s_q_loader_mtx);
+        const bool     is_done = (j.state == kQJobDone);
+        const uint32_t pid     = j.pid;
+        const int      rc      = j.rc;
+        const uint32_t dt      = j.dt_ms;
+        char           nm[64]{};
+        if (is_done) std::snprintf(nm, sizeof(nm), "%s", j.name);
+        agy_mutex_unlock(&s_q_loader_mtx);
+        if (is_done) {
+            q_reap_slot(j);
+            if (!silent) {
+                std::printf("[bg] pid=%lu '%s' exited rc=%d (%lu ms)\n",
+                            static_cast<unsigned long>(pid), nm, rc,
+                            static_cast<unsigned long>(dt));
+            }
+        }
+    }
+}
+
+void* q_bg_job_worker(void* raw) noexcept {
+    auto* j  = static_cast<q_bg_job*>(raw);
+    auto* sp = static_cast<tlb_space_t*>(j->app->tlb_space);
+    s_thr[s_cur_thr].space = sp;
+    tlb_activate(sp);
+
+    char* fb[2] = {j->name, nullptr};
+    const int rc = exec_loaded_app(*j->app, (j->argc > 0) ? j->argc : 1,
+                                   (j->argc > 0) ? j->argv_ptrs : fb);
+
+    s_thr[s_cur_thr].space = nullptr;
+    tlb_activate(tlb_global_space());
+
+    agy_mutex_lock(&s_q_loader_mtx);
+    q_clear_app_stop(j->app->tlb_space);
+    s_loader.unload_app(j->app);
+    j->app   = nullptr;
+    j->rc    = rc;
+    j->dt_ms = agy_ticks_ms() - j->t0_ms;
+    j->state = kQJobDone;
+    agy_mutex_unlock(&s_q_loader_mtx);
+    return nullptr;
+}
+
+constexpr int kQWaitStopped = -0x7FFFFFFF;
+
+/// Ctrl-C while a command waits (only in the QEMU shell; the firmware has agy::shell_ctrl_c()).
+bool q_ctrl_c() noexcept {
+#if AGY_QEMU_SHELL
+    if ((reg32(kUart0State) & 2u) != 0u && (reg32(kUart0Data) & 0xFFu) == 3u) {
+        std::printf("^C\nwait: stopped; the jobs go on (see 'ps', 'kill')\n");
+        return true;
+    }
+#endif
+    return false;
+}
+
+int q_wait_jobs(void*, int target_pid) noexcept {
+    if (target_pid > 0) {
+        int found = -1;
+        agy_mutex_lock(&s_q_loader_mtx);
+        for (uint32_t i = 0u; i < agy::reloc::kMaxActiveApps; ++i) {
+            if (s_q_jobs[i].state != kQJobFree && static_cast<int>(s_q_jobs[i].pid) == target_pid) {
+                found = static_cast<int>(i);
+                break;
+            }
+        }
+        agy_mutex_unlock(&s_q_loader_mtx);
+        if (found < 0) return -1;
+        auto& j = s_q_jobs[found];
+        while (j.state == kQJobRunning) {
+            if (q_ctrl_c()) return kQWaitStopped;
+            agy_sleep_ms(2u);
+        }
+        const int      rc  = j.rc;
+        const uint32_t pid = j.pid;
+        const uint32_t dt  = j.dt_ms;
+        char           nm[64];
+        std::snprintf(nm, sizeof(nm), "%s", j.name);
+        q_reap_slot(j);
+        std::printf("[wait] pid=%lu '%s' exited rc=%d (%lu ms)\n",
+                    static_cast<unsigned long>(pid), nm, rc, static_cast<unsigned long>(dt));
+        return rc;
+    }
+
+    int final_rc = 0;
+    for (;;) {
+        int idx = -1;
+        agy_mutex_lock(&s_q_loader_mtx);
+        for (uint32_t i = 0u; i < agy::reloc::kMaxActiveApps; ++i) {
+            if (s_q_jobs[i].state == kQJobDone) { idx = static_cast<int>(i); break; }
+        }
+        if (idx < 0) {
+            for (uint32_t i = 0u; i < agy::reloc::kMaxActiveApps; ++i) {
+                if (s_q_jobs[i].state == kQJobRunning) { idx = static_cast<int>(i); break; }
+            }
+        }
+        agy_mutex_unlock(&s_q_loader_mtx);
+        if (idx < 0) break;
+        auto& j = s_q_jobs[idx];
+        while (j.state == kQJobRunning) {
+            if (q_ctrl_c()) return kQWaitStopped;
+            agy_sleep_ms(2u);
+        }
+        const int      rc  = j.rc;
+        const uint32_t pid = j.pid;
+        const uint32_t dt  = j.dt_ms;
+        char           nm[64];
+        std::snprintf(nm, sizeof(nm), "%s", j.name);
+        q_reap_slot(j);
+        std::printf("[wait] pid=%lu '%s' exited rc=%d (%lu ms)\n",
+                    static_cast<unsigned long>(pid), nm, rc, static_cast<unsigned long>(dt));
+        if (rc != 0 && final_rc == 0) final_rc = rc;
+    }
+    return final_rc;
+}
+
+int q_spawn_apps(void*, const agy::shell_spawn_spec* specs, uint32_t count, bool wait_all) noexcept {
+    if (!specs || count == 0u) return -1;
+    q_reap_finished(false);
+
+    uint32_t slots[agy::reloc::kMaxActiveApps]{};
+    uint32_t pids[agy::reloc::kMaxActiveApps]{};
+    uint32_t loaded = 0u;
+
+    agy_mutex_lock(&s_q_loader_mtx);
+    for (uint32_t i = 0u; i < count; ++i) {
+        int slot = -1;
+        for (uint32_t s = 0u; s < agy::reloc::kMaxActiveApps; ++s) {
+            if (s_q_jobs[s].state == kQJobFree) {
+                bool taken = false;
+                for (uint32_t k = 0u; k < loaded; ++k) if (slots[k] == s) taken = true;
+                if (!taken) { slot = static_cast<int>(s); break; }
+            }
+        }
+        if (slot < 0) {
+            for (uint32_t k = 0u; k < loaded; ++k) {
+                auto& prev = s_q_jobs[slots[k]];
+                if (prev.app) { s_loader.unload_app(prev.app); prev.app = nullptr; }
+                if (prev.arg_buf) { agy::global_mem().free(prev.arg_buf); prev.arg_buf = nullptr; }
+                prev.state = kQJobFree;
+            }
+            agy_mutex_unlock(&s_q_loader_mtx);
+            return -1;
+        }
+        slots[i] = static_cast<uint32_t>(slot);
+
+        agy::reloc::app_instance* app = nullptr;
+        const auto st = s_loader.load_app(specs[i].app_name, app, 8192u, 8192u,
+                                          specs[i].lib_count, specs[i].lib_names);
+        if (st != agy::reloc::status::ok || !app) {
+            std::printf("[spawn] load '%s' failed: %s %s\n", specs[i].app_name,
+                        agy::reloc::status_name(st), s_loader.last_symbol());
+            for (uint32_t k = 0u; k < loaded; ++k) {
+                auto& prev = s_q_jobs[slots[k]];
+                if (prev.app) { s_loader.unload_app(prev.app); prev.app = nullptr; }
+                if (prev.arg_buf) { agy::global_mem().free(prev.arg_buf); prev.arg_buf = nullptr; }
+                prev.state = kQJobFree;
+            }
+            agy_mutex_unlock(&s_q_loader_mtx);
+            return -1;
+        }
+
+        auto& j = s_q_jobs[slot];
+        uint32_t total_arg = 0u;
+        const int ac = (specs[i].app_argc > 0 && specs[i].app_argc <= 15) ? specs[i].app_argc : 0;
+        for (int a = 0; a < ac; ++a) total_arg += static_cast<uint32_t>(std::strlen(specs[i].app_argv[a]) + 1u);
+        j.arg_buf = nullptr;
+        j.argc    = 0;
+        if (total_arg > 0u) {
+            j.arg_buf = static_cast<char*>(agy::global_mem().alloc(total_arg, 4u, agy::mem_tier::any));
+            if (j.arg_buf) {
+                char* p = j.arg_buf;
+                for (int a = 0; a < ac; ++a) {
+                    const size_t n = std::strlen(specs[i].app_argv[a]) + 1u;
+                    std::memcpy(p, specs[i].app_argv[a], n);
+                    j.argv_ptrs[a] = p;
+                    p += n;
+                }
+                j.argv_ptrs[ac] = nullptr;
+                j.argc          = ac;
+            }
+        }
+        j.pid       = ++s_q_next_pid;
+        j.asid_slot = app->asid_slot;
+        j.state     = kQJobRunning;
+        j.stopping  = 0u;
+        j.nlibs     = static_cast<uint8_t>(app->nlibs);
+        j.rc        = 0;
+        j.t0_ms     = agy_ticks_ms();
+        j.dt_ms     = 0u;
+        j.code_xip  = app->hdr->code_run;
+        j.app       = app;
+        j.thr       = nullptr;
+        std::snprintf(j.name, sizeof(j.name), "%s", specs[i].app_name);
+        q_clear_app_stop(app->tlb_space);
+        pids[i] = j.pid;
+        ++loaded;
+    }
+
+    for (uint32_t i = 0u; i < loaded; ++i) {
+        auto& j = s_q_jobs[slots[i]];
+        j.thr = agy_thread_create("spawn", q_bg_job_worker, &j, 8192u);
+        if (!j.thr) {
+            s_loader.unload_app(j.app);
+            j.app = nullptr;
+            if (j.arg_buf) { agy::global_mem().free(j.arg_buf); j.arg_buf = nullptr; }
+            j.state = kQJobFree;
+        }
+    }
+    agy_mutex_unlock(&s_q_loader_mtx);
+
+    if (!wait_all) return 0;
+
+    int final_rc = 0;
+    for (uint32_t i = 0u; i < loaded; ++i) {
+        const int r = q_wait_jobs(nullptr, static_cast<int>(pids[i]));
+        if (r == kQWaitStopped) return r;
+        if (r != 0 && final_rc == 0) final_rc = r;
+    }
+    return final_rc;
+}
+
+int q_kill_jobs(void*, const char* target) noexcept {
+    if (!target || !target[0]) return -1;
+    const bool all = (std::strcmp(target, "all") == 0);
+    int  want_pid  = 0;
+    bool is_num    = true;
+    for (const char* s = target; *s; ++s) {
+        if (*s < '0' || *s > '9') { is_num = false; break; }
+        want_pid = want_pid * 10 + (*s - '0');
+    }
+    char resolved[64];
+    std::snprintf(resolved, sizeof(resolved), "%s-arm.elf", target);
+
+    uint32_t signaled = 0u;
+    agy_mutex_lock(&s_q_loader_mtx);
+    for (auto& j : s_q_jobs) {
+        if (j.state != kQJobRunning || !j.app) continue;
+        bool match = all;
+        if (!match && is_num && want_pid > 0 && static_cast<int>(j.pid) == want_pid) match = true;
+        if (!match && (std::strcmp(j.name, target) == 0 || std::strcmp(j.name, resolved) == 0)) match = true;
+        if (match) {
+            q_set_app_stop(j.app->tlb_space);
+            j.stopping = 1u;
+            ++signaled;
+        }
+    }
+    agy_mutex_unlock(&s_q_loader_mtx);
+    return signaled > 0u ? 0 : -1;
+}
+
+bool q_list_jobs(void*) noexcept {
+    q_reap_finished(false);
+    agy_mutex_lock(&s_q_loader_mtx);
+    uint32_t active = 0u;
+    for (const auto& j : s_q_jobs) if (j.state != kQJobFree) ++active;
+    std::printf("Active Jobs (%lu / %lu slots):\n",
+                static_cast<unsigned long>(active),
+                static_cast<unsigned long>(agy::reloc::kMaxActiveApps));
+    for (const auto& j : s_q_jobs) {
+        if (j.state == kQJobFree) continue;
+        const char* st = (j.state == kQJobDone) ? "DONE" : (j.stopping ? "STOPPING" : "RUN");
+        std::printf("  %-4lu  %-4u  %-8s  %-4u  0x%08lX  %s\n",
+                    static_cast<unsigned long>(j.pid), static_cast<unsigned>(j.asid_slot),
+                    st, static_cast<unsigned>(j.nlibs), static_cast<unsigned long>(j.code_xip), j.name);
+    }
+    agy_mutex_unlock(&s_q_loader_mtx);
+    return true;
+}
+
+bool q_tlb_shm_info(void*, uint32_t& base, uint32_t& sz, uint32_t& used) noexcept {
+    tlb_shm_region_info(&base, &sz, &used);
+    return sz > 0u;
+}
+uint32_t q_tlb_shm_list(void*, agy::shm::seg_info* out, uint32_t max_out) noexcept {
+    tlb_shm_info_t raw[TLB_MAX_SHM];
+    const unsigned n = tlb_shm_list(raw, (max_out < TLB_MAX_SHM) ? max_out : TLB_MAX_SHM);
+    for (unsigned i = 0u; i < n; ++i) {
+        std::snprintf(out[i].name, sizeof(out[i].name), "%.*s",
+                      static_cast<int>(sizeof(out[i].name) - 1u), raw[i].name);
+        out[i].addr      = raw[i].va;
+        out[i].size      = raw[i].size;
+        out[i].ref_count = raw[i].ref_count;
+    }
+    return n;
+}
+int q_tlb_shm_unlink(void*, const char* name) noexcept {
+    return (tlb_shm_unlink(name) == TLB_OK) ? 0 : -1;
 }
 
 int q_run_concurrent(void*, const char* a1, const char* a2) noexcept {
@@ -1227,6 +1607,24 @@ void* qemu_test_thread(void*) {
            "mem_mgr init");
     if (!agy::wait_list_init()) qemu_exit(1);
 
+    // Initialize Direct Shared RAM (2 KB SRAM on non-PSRAM, 0.5 MB PSRAM on PSRAM)
+    {
+        const auto& el = agy::global_mem().ext_layout();
+        auto shm_lk = []() noexcept { (void)agy_mutex_lock(&s_q_shm_mtx); };
+        auto shm_ul = []() noexcept { (void)agy_mutex_unlock(&s_q_shm_mtx); };
+        if (el.available && el.ipc_shm_addr != 0u && el.ipc_shm_bytes > 0u) {
+            QCHECK(agy::shm::init(reinterpret_cast<void*>(el.ipc_shm_addr), el.ipc_shm_bytes,
+                                  true, shm_lk, shm_ul),
+                   "Direct Shared RAM init (0.5 MB PSRAM)");
+        } else {
+            QCHECK(agy::shm::init(nullptr, agy::shm::kNonPsramBytes, false, shm_lk, shm_ul),
+                   "Direct Shared RAM init (2 KB SRAM)");
+        }
+        agy::shm::set_owner_hook([]() -> const void* { return tlb_port_current_space(); });
+        QCHECK(agy_shm_size() == (AGY_QEMU_PSRAM ? (512u * 1024u) : 2048u) && agy_shm_base() != nullptr,
+               "agy_shm_size() matches build config (2 KB SRAM / 512 KB PSRAM)");
+    }
+
     // Configure real libtlb_smmu + ARMv8-M MPU!
     tlb_config_t tc{};
     tc.window_base = 0x60000000u;
@@ -1317,6 +1715,15 @@ void* qemu_test_thread(void*) {
     sh.sd_remove      = sd_remove;
     sh.run_app        = q_run_app;
     sh.run_concurrent = q_run_concurrent;
+    sh.spawn_apps     = q_spawn_apps;
+    sh.wait_jobs      = q_wait_jobs;
+    sh.kill_jobs      = q_kill_jobs;
+    sh.reap_jobs      = [](void*) noexcept { q_reap_finished(false); };
+    sh.list_jobs      = q_list_jobs;
+    sh.lock_loader    = [](void*, bool on) noexcept { on ? (void)agy_mutex_lock(&s_q_loader_mtx) : (void)agy_mutex_unlock(&s_q_loader_mtx); };
+    sh.tlb_shm_info   = q_tlb_shm_info;
+    sh.tlb_shm_list   = q_tlb_shm_list;
+    sh.tlb_shm_unlink = q_tlb_shm_unlink;
     sh.print_mem      = q_print_mem;
 
 #if AGY_QEMU_SHELL
@@ -1421,6 +1828,77 @@ void* qemu_test_thread(void*) {
     QCHECK(s_loader.stats().shlib_links == cxx0.shlib_links + 2u, "libcxx and libwords linked once");
     QCHECK(agy::global_mem().stats().sram_used_bytes == mem0.sram_used_bytes &&
            agy::global_mem().stats().ext_used_bytes == mem0.ext_used_bytes, "C++ apps give all memory back");
+
+    // 5c. Live `spawn`, `wait`, `kill`, `ps`, `shm` + Direct Shared RAM & Virtual `tlb_shm` IPC!
+    {
+        const auto mem_ipc0 = agy::global_mem().stats();
+        // Background spawn + wait: real producer & consumer communicating over Direct Shared RAM!
+        QCHECK(agy::shell_exec_line(sh, "spawn app_prod --count 32 ; app_cons --count 32 --unlink") == 0,
+               "LIVE QEMU: background spawn app_prod + app_cons");
+        QCHECK(agy::shell_exec_line(sh, "ps") == 0, "LIVE QEMU: ps shows running/done jobs");
+        QCHECK(agy::shell_exec_line(sh, "wait") == 0,
+               "LIVE QEMU: wait collects app_prod + app_cons with 0 checksum errors");
+        QCHECK(agy::shm::region_info().seg_count == 0u,
+               "app_cons --unlink reclaimed Direct SHM segment");
+
+        // Synchronous `spawn -w` with custom segment name
+        QCHECK(agy::shell_exec_line(sh, "spawn -w app_prod --count 48 --seg ring2 ; app_cons --count 48 --seg ring2 --unlink") == 0,
+               "LIVE QEMU: spawn -w app_prod + app_cons IPC (48 msgs)");
+
+        // The first example of agy-spawn.md, three times: the ring of the last run must not disturb the next one.
+        bool again = true;
+        for (int i = 0; i < 3; ++i) again = agy::shell_exec_line(sh, "spawn -w app_prod app_cons") == 0 && again;
+        QCHECK(again, "spawn -w app_prod app_cons, three times without --unlink");
+        QCHECK(agy::shell_exec_line(sh, "spawn -w app_cons app_prod") == 0, "the consumer first, on the ring of the last run");
+        QCHECK(agy::shell_exec_line(sh, "shm rm ipc_ring") == 0 && agy::shm::region_info().seg_count == 0u,
+               "the ring has no user left: shm rm frees it");
+
+        // A name that is removed while an app has the segment open.
+        QCHECK(agy::shell_exec_line(sh, "spawn app_prod --forever --seg held") == 0, "spawn app_prod --forever --seg held");
+        agy_sleep_ms(25u);
+        agy::shm::seg_info held{};
+        QCHECK(agy::shm::stat("held", held) && held.ref_count == 1u, "the app has 'held' open");
+        QCHECK(agy::shell_exec_line(sh, "shm rm held") == 0 && agy::shm::region_info().used_bytes >= held.size,
+               "shm rm: the memory stays while the app uses it");
+        auto* const other = static_cast<uint8_t*>(agy_shm_open("other", 512u, AGY_SHM_CREAT));
+        QCHECK(other && (reinterpret_cast<uintptr_t>(other) >= held.addr + held.size ||
+                         reinterpret_cast<uintptr_t>(other) + 512u <= held.addr), "a new segment gets other memory");
+        QCHECK(agy_shm_close("other") == 0 && agy_shm_unlink("other") == 0, "close and remove 'other'");
+        QCHECK(agy::shell_exec_line(sh, "kill app_prod") == 0 && agy::shell_exec_line(sh, "wait") == 0 &&
+               agy::shm::region_info().seg_count == 0u, "the app ends: now 'held' is free");
+
+        // Cooperative `kill` + `agy_should_stop()` on `--forever` producer
+        QCHECK(agy::shell_exec_line(sh, "spawn app_prod --forever --seg live_r") == 0,
+               "LIVE QEMU: spawn background --forever app_prod");
+        agy_sleep_ms(25u);
+        QCHECK(agy::shell_exec_line(sh, "ps") == 0, "LIVE QEMU: ps lists running --forever job");
+        QCHECK(agy::shell_exec_line(sh, "shm") == 0, "LIVE QEMU: shm lists live_r segment");
+        QCHECK(agy::shell_exec_line(sh, "kill app_prod") == 0,
+               "LIVE QEMU: kill app_prod signals agy_should_stop()");
+        QCHECK(agy::shell_exec_line(sh, "wait") == 0,
+               "LIVE QEMU: killed app_prod exited cleanly");
+        QCHECK(agy::shell_exec_line(sh, "shm rm live_r") == 0 && agy::shm::region_info().seg_count == 0u,
+               "LIVE QEMU: shm rm live_r frees segment");
+
+        // Shorthand `spawn -w` with parenthesized shared libraries
+        QCHECK(agy::shell_exec_line(sh, "spawn -w app_alpha (libdsp) app_beta (libdsp)") == 0,
+               "LIVE QEMU: spawn -w shorthand with (libdsp) runs both concurrently");
+
+        // Virtual `tlb_shm` (1 MB demand-paged SHM) check + `shm rm`
+        auto* vp = static_cast<uint32_t*>(tlb_shm_open("q_vseg", 4096u, TLB_SHM_CREAT));
+        QCHECK(vp != nullptr, "LIVE QEMU: tlb_shm_open allocates 4 KB virtual SHM segment");
+        if (vp) {
+            vp[0] = 0xCAFEBABEu;
+            QCHECK(vp[0] == 0xCAFEBABEu, "LIVE QEMU: virtual tlb_shm read/write verified");
+            QCHECK(tlb_shm_close("q_vseg") == TLB_OK, "tlb_shm_close succeeds");
+            QCHECK(agy::shell_exec_line(sh, "shm") == 0, "shm displays virtual tlb_shm segment");
+            QCHECK(agy::shell_exec_line(sh, "shm rm q_vseg") == 0, "shm rm unlinks virtual tlb_shm");
+        }
+        QCHECK(agy::shell_exec_line(sh, "shm clear") == 0, "shm clear");
+        QCHECK(agy::global_mem().stats().sram_used_bytes == mem_ipc0.sram_used_bytes &&
+               agy::global_mem().stats().ext_used_bytes == mem_ipc0.ext_used_bytes,
+               "spawn + IPC SHM tests leak 0 bytes of SRAM/PSRAM");
+    }
 
     // 6. Live shell symdb, libs, mem, real FAT32 rm (<name>, *.elf, *), and flash-clear!
     QCHECK(agy::shell_exec_line(sh, "symdb status") == 0, "shell: symdb status");

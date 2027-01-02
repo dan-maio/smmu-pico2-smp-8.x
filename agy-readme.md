@@ -10,11 +10,11 @@ This quick-reference handbook lists every command needed to **build**, **test**,
 
 Both repositories share the exact same `agy-shlib/` commands and presets:
 
-| Repository | Target Board | Flash / XIP Store | RAM / VRAM | SWD Probe (`vid_pid`) | `FLASHSIZE` |
+| Repository | Target Board | Flash / XIP Store | RAM / Direct SHM / VRAM | SWD Probe (`vid_pid`) | `FLASHSIZE` |
 |---|---|---|---|---|---|
-| **`mmu-pico2-smp-8.x`** | Raspberry Pi Pico 2 (SRAM-only) | 4 MB / **3.5 MB** | 520 KB SRAM / **32 MB VRAM** | `0x2e8a 0x000c` | `0x400000` |
-| **`mmu-pico2-smp-8.x`** | WeAct RP2350B (`agy-weact-arm`) | 16 MB / **15.5 MB** | 520 KB SRAM / **32 MB VRAM** | `0x2e8a 0x000c` | `0x1000000` |
-| **`cortex-m33-pico2-smp-8.x`** | Waveshare RP2350-PiZero (8 MB PSRAM) | 16 MB / **15.5 MB** | 520 KB SRAM + **8 MB PSRAM** / **256 MB VRAM** | `0x0416 0x5951` *(XV-Link)* or `0x2e8a 0x000c` | `0x1000000` |
+| **`mmu-pico2-smp-8.x`** | Raspberry Pi Pico 2 (SRAM-only) | 4 MB / **3.5 MB** | 520 KB SRAM / **2 KB Direct SHM** / **32 MB VRAM** | `0x2e8a 0x000c` | `0x400000` |
+| **`mmu-pico2-smp-8.x`** | WeAct RP2350B (`agy-weact-arm`) | 16 MB / **15.5 MB** | 520 KB SRAM / **2 KB Direct SHM** / **32 MB VRAM** | `0x2e8a 0x000c` | `0x1000000` |
+| **`cortex-m33-pico2-smp-8.x`** | Waveshare RP2350-PiZero (8 MB PSRAM) | 16 MB / **15.5 MB** | 520 KB SRAM + **8 MB PSRAM** / **512 KB Direct SHM** / **256 MB VRAM** | `0x0416 0x5951` *(XV-Link)* or `0x2e8a 0x000c` | `0x1000000` |
 
 > **Per-ISA microSD symbol databases coexist on the same FAT32 card:**
 > - **ARM Cortex-M33 (`EM_ARM = 40`):** `SYMA_A.IDX`, `SYMA_B.IDX`, `SYMA.LOG`
@@ -107,10 +107,10 @@ cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm
 Run on your Linux PC with no RP2350 hardware attached:
 
 ```sh
-# 1. Host unit + real ARM & RISC-V ET_REL + sym_db suite (1,528 assertions)
+# 1. Host unit + real ARM & RISC-V ET_REL + sym_db + spawn/shm suite (1,695 assertions)
 make -C agy-shlib/tests test
 
-# 2. Live ARM Cortex-M33 QEMU hardware emulation (SRAM-only 60/60 + 8 MB PSRAM 62/62)
+# 2. Live ARM Cortex-M33 QEMU hardware emulation (SRAM-only 92/92 + 8 MB PSRAM 94/94)
 make -C agy-shlib/tests qemu-test
 ```
 
@@ -205,14 +205,18 @@ sync && sudo umount /mnt/rp2350sd
 | `rm <name \| pattern>` | Delete file(s) from FAT32 (`rm app_gamma-arm.elf`, `rm *.elf`, `rm *`), pruning idle Flash cache entries and tombstoning removed modules in `sym_db` |
 | `run <app> [p1 ...] [(lib1, lib2, ...)]` | Load and run an app (short names auto-resolve to `-arm.elf`/`-riscv.elf`). Execution parameters `p1 ... pn` are passed strictly to `main(argc, argv)`; optional shared library names inside `(...)` (comma- or space-separated, e.g. `run app_work p1 p2 (libwork)` or `run app_pair (libpair_a, libpair_b)`) are searched first by `agy::reloc`, with unresolved symbols falling back to `sym_db` |
 | `<app> [p1 ...] [(lib1, lib2, ...)]` | Direct shorthand for `run <app> ...` whenever `<app>` exists on the microSD card (e.g. `app_work p1 p2 (libwork)`, `app_pair (libpair_a, libpair_b)`, or `app_alpha`) |
+| `spawn [-w\|--wait] <a1> [(l1,...)] <a2> ...` | Launch multiple apps concurrently in the **background** (returns immediately to the prompt; pass `-w` / `--wait` to wait synchronously). Supports space-separated shorthand (`spawn app_alpha (libdsp) app_beta (libdsp)`), single-app flags (`spawn app_prod --forever --seg live_r`), and `;`-separated full per-app params + `(libs)` (`spawn app_prod --count 64 ; app_cons --count 64 --unlink`) |
+| `wait [pid \| all]` | Wait for a specific background job `pid` or all active spawned background jobs to finish and print exit codes. **`Ctrl-C` ends the waiting, not the jobs** (also for `spawn -w`) |
+| `kill <pid \| name \| all>` | Signal cooperative stop (`agy_should_stop()`) to running background job(s) by PID, app name, or `all` |
+| `shm [rm <name> \| clear]` | Inspect Direct Shared RAM (**2 KB** SRAM on non-PSRAM / **512 KB** QMI PSRAM at `0x11180000` on PSRAM) and Virtual TLB SHM (top 1 MB VRAM), unlink a named segment (`shm rm <name>`), or unlink all of them (`shm clear`). A segment that an app still has open loses its name at once and its memory when the last app closes it; `shm` shows it as `(removed, still open)` |
 | `demo [app1 app2]` | Concurrent SMP two-app demo (defaults to `app_alpha` + `app_beta`; try `demo app_mt_cpp app_mt_cpp2`) proving single-copy `.lib` sharing and Mode A → Mode B veneers |
-| `ps` | Show active apps, ASIDs, Flash XIP addresses, and SRAM globals |
+| `ps` | Show active & background jobs (`PID`, `ASID`, `STATE`, `LIBS`, `CODE_XIP`, `NAME`) |
 | `libs` | Inspect single-copy Flash XIP libraries (`refcount`, CoW VA) and Adaptive SRAM Import Veneer slots |
 | `mem` | Print SRAM arena, PSRAM, tiered swap, Flash XIP store, and loader telemetry |
-| `symdb` / `symdb status` | Print active ISA (`ARM`/`RISC-V`), active base file (`SYMA_*.IDX` / `SYMR_*.IDX`), generation, indexed `.lib`/`.elf` counts, unique symbols, delta log bytes, lookups/hits, and compactions |
+| `symdb` / `symdb status` | Print active ISA (`ARM`/`RISC-V`), active base file (`SYMA_*.IDX` / `SYMR_*.IDX`), generation, indexed `.lib`/`.elf` counts, unique symbols, delta log bytes, lookups/hits, compactions, and the **state**: `complete`, or `NOT COMPLETE` (the card is full or cannot be read: the loader then searches all libraries itself) |
 | `symdb dump` (`list`/`show`) | Display the entire symbol database (modules + every exported non-local symbol with its `[L/A][G/W][F/O]` provider list) **pausing every 30 lines** (`Enter`/`Space` to continue, `q` to quit) |
 | `symdb find <symbol>` | List every `.lib` and `.elf` exporting `<symbol>` for the active ISA, priority-ordered (`LIB+GLOBAL > LIB+WEAK > APP+GLOBAL > APP+WEAK`) |
-| `symdb sync [--crc]` | Synchronize the database with external PC edits on the SD card (`--crc` forces full CRC32 verification of every module) |
+| `symdb sync [--crc]` | Synchronize the database with external PC edits on the SD card (`--crc` forces full CRC32 verification of every module: needed after a change on the PC that keeps the size and the place of a file) |
 | `symdb compact` | Force immediate A/B compaction of `SYM{A\|R}.LOG` into the alternate `SYM{A\|R}_{A\|B}.IDX` |
 | `symdb rebuild` | Delete and cleanly rebuild the active ISA's symbol database from all matching `.lib` and `.elf` files on the card |
 | `flash-clear` | Format the persistent Flash XIP store and reset the loader cache (refused while apps are active) |
@@ -226,19 +230,20 @@ sync && sudo umount /mnt/rp2350sd
 
 | Suite / Board | Architecture | Result | Notes |
 |---|---|---|---|
-| **Host PC (`make -C agy-shlib/tests test`)** | ARM + RISC-V `ET_REL` | **1,536 passed, 0 failed** | Identical in both repos; cold-load SD opens: `app_work` **37 → 4** (9.25×), `app_many` **191 → 126** |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **61 passed, 0 failed** | Real `fat32.cpp` SD image + 32 MB VRAM |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **63 passed, 0 failed** | 256 MB VRAM + Tiered Swap; **2,700 B** stack never used |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **54 passed, 0 failed** | Main stack never used: **3,540 B** (of 12,288 B); ~15 s buffered bucketed compaction on ~8,000-symbol card |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **53 passed, 0 failed** | Main stack never used: **3,232 B** (of 12,288 B); ~15 s cold `SYMR_A.IDX` build |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **54 passed, 0 failed** | Main stack never used: **3,628 B** (of 12,288 B) |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **53 passed, 0 failed** | Main stack never used: **3,312 B** (of 12,288 B) |
+| **Host PC (`make -C agy-shlib/tests test`)** | ARM + RISC-V `ET_REL` | **1,695 passed, 0 failed** | Identical in both repos; includes `agy_shm` (2 KB & 512 KB), `spawn`/`wait`/`kill`/`shm`, `app_prod`/`app_cons`, and `sym_db` (`app_work` **37 → 4**, `app_many` **191 → 126**) |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **92 passed, 0 failed** | Real `fat32.cpp` SD image + **2 KB Direct SHM** + 32 MB VRAM; **2,076 B** stack never used |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **94 passed, 0 failed** | **512 KB Direct SHM** + 256 MB VRAM + Tiered Swap; **2,224 B** stack never used |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **65 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,452 B** (of 12,288 B) |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **64 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,120 B** (of 12,288 B) |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **65 passed, 0 failed** | **512 KB Direct SHM** (`0x11180000`) + `spawn`/`kill`/`shm` IPC; main stack never used: **3,452 B** (of 12,288 B) |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **64 passed, 0 failed** | **512 KB Direct SHM** (`0x11180000`) + `spawn`/`kill`/`shm` IPC; main stack never used: **3,120 B** (of 12,288 B) |
 
 ---
 
 # 10. Full Documentation Map
 
 - **`agy-readme.md` / `agy-readme.pdf`** — This quick command reference.
+- **`agy-spawn.md` / `agy-spawn.pdf`** — Multi-app `spawn`/`wait`/`kill`/`ps`/`shm` job control, Direct Shared RAM IPC (2 KB SRAM / 0.5 MB PSRAM), Virtual `tlb_shm`, and `app_prod`/`app_cons` specification & verification.
 - **`agy-sym-db.md` / `agy-sym-db.pdf`** — Complete architecture, binary format, per-ISA isolation, compaction algorithms, and benchmarks for `agy::symdb::sym_db`.
 - **`readme-agy-shared.md` / `readme-agy-shared.pdf`** — Full clone-to-run build, deployment, and troubleshooting guide.
 - **`agy-shared-lib.md` / `agy-shared-lib.pdf`** — Deep architectural specification of single-copy `ET_REL` shared libraries, Adaptive SRAM Veneers, `libtlb_smmu`, and 5-layer caching.

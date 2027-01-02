@@ -1,6 +1,6 @@
 ---
 name: agy-shlib
-description: Facts, build, tests and rules for Agy-ShLib (agy-shlib/), the small shared-library runtime on branch agy-tlb-smmu-shared-8.x of mmu-pico2-smp-8.x. Load before building, testing, changing code or docs of agy-shlib, or when the user says "agy tests".
+description: Facts, build, tests and rules for Agy-ShLib (agy-shlib/), the small shared-library runtime on branch agy-tlb-smmu-symdb-8.x of mmu-pico2-smp-8.x. Load before building, testing, changing code or docs of agy-shlib, or when the user says "agy tests".
 ---
 
 # Agy-ShLib (Pico 2, 4 MB flash, and WeAct RP2350B, 16 MB, without PSRAM)
@@ -11,7 +11,9 @@ relocatable files (`-fno-pic -r`), no GOT or PLT.
 
 **Read first:** `readme-agy-shared.md` (build, flash, rules for modules),
 `agy-shared-lib.md` (design), `aby-summary.md` (plain words), `cpp-agy.md`
-(how to write a new test, and why the limits exist), `agy-shlib/README.md`.
+(how to write a new test, and why the limits exist), `agy-sym-db.md` (the symbol
+database on the card), `agy-spawn.md` (`spawn`, `wait`, `kill`, shared memory),
+`agy-readme.md` (all commands), `agy-shlib/README.md`.
 
 **"agy tests" are the tests on this page.** They are not the tests of `smp-8.1`
 (the OS in `tests/rp2350-unix-*`, `shell.sh --all`, `brd.sh`).
@@ -29,11 +31,13 @@ relocatable files (`-fno-pic -r`), no GOT or PLT.
 | `agy-shlib/core/atomic_rt.*` | `std::atomic` for modules: what the compiler does not do inline |
 | `agy-shlib/core/wait_list.*` | waiting threads of all modules (`std::atomic::wait`, semaphores) |
 | `agy-shlib/core/{timed_wait,tlb_tables,rt_memory}.hpp` | waits that do not end too early; page tables taken at the load; `new` and `vmalloc` of apps |
-| `agy-shlib/core/agy_shell.*` | shell on UART0 |
+| `agy-shlib/core/sym_db.*` | symbol database on the card (`SYMA_*`, `SYMR_*`) |
+| `agy-shlib/core/agy_shm.*` | named memory segments shared by apps |
+| `agy-shlib/core/agy_shell.*` | shell on UART0; `spawn`, `wait`, `kill`, `shm`, `symdb` |
 | `agy-shlib/libcxx/` | the standard C++ library as `libcxx-<isa>.lib`: `symbols.txt` (what it gives), `mk_libcxx.py` |
 | `agy-shlib/stdcpp/` | the StateOS stdc++ package, unchanged |
 | `agy-shlib/loader/` | `agy_reloc.*` (linking, caches), `veneer_emit.hpp` |
-| `agy-shlib/examples/` | `libdsp`, `libbroker`, `libcompute`, five apps |
+| `agy-shlib/examples/` | `libdsp`, `libbroker`, `libcompute`, seven apps (`app_prod`, `app_cons`: shared memory) |
 | `agy-shlib/tests/` | PC tests, `qemu/`, `board/`, `modules/` |
 
 Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib→App per-ASID data/RTTI pages downward from `0x61F00000` (256 pages = 1 MB), 32 MB of VRAM.
@@ -41,8 +45,8 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib�
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 1462 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 53 / 0 (SRAM), 55 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 1695 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 92 / 0 (SRAM), 94 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -52,7 +56,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 1 January 2027: Arm 172,352 B text, 264 KB arena (66 frames); RISC-V 214,020 B, 240 KB (60).
+Sizes on 2 January 2027: Arm 208,944 B text, 264 KB arena (66 frames); RISC-V 251,396 B, 240 KB (60).
 
 ## The standard C++ library (`libcxx`)
 
@@ -125,14 +129,14 @@ Run the first line, then the second, for each ISA. About one to two minutes each
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 52 / 0, then 52 or 53 / 0 | 51 / 0, then 51 / 0 |
-| WeAct | `weact` | `2e8a:000c` (the same probe) | 52 / 0, then 52 or 53 / 0 | 51 / 0, then 51 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 65 / 0 | 64 / 0 |
+| WeAct | `weact` | `2e8a:000c` (the same probe) | not run on this branch | not run on this branch |
 
 The count stays at 0 / 0 for more than 30 s: the card does not answer (UART:
 `tlb_sd_init failed (rc=-10)`; later 1 / 1, `card mounted`). Do not run it again:
 ask to push the card in again and to take the power off, the probe too.
 
-(Passed / failed on 1 January 2027: first start, then after a restart. A board that
+(Passed / failed on 2 January 2027, first start; after a restart one more, if `app_alpha` is still in the flash. A board that
 already holds the same modules in its flash gives the restart number on the first start too.)
 
 - **It replaces what is in the flash** and files with the same names on the card.
@@ -161,7 +165,7 @@ already holds the same modules in its flash gives the restart number on the firs
 - The list of limits (gone, can change, stays) is `cpp-agy.md` 5.10: keep it up to date.
 - Limits: 16 apps (without PSRAM about 11: 48 page tables, 4 for each), 32 libraries per app (16 deep, 16 in a ring, 64 in use), 48 threads, 512 function veneers, 128 Lib→App data/RTTI slots, names up to 63 characters. What is full must be refused with an error, at the load: never dropped, and never a fault later (`tlb_take_tables`).
 - **To open a file on the card is to read all of it.** Never open the libraries again for each symbol: `lib_defines()` keeps a filter. QEMU does not show this (its card is memory): Test 14 counts the files.
-- `run app lib1 lib2`: the named libraries are searched first (`listed_first()`), then the rest of the card, with a message for each library that was not named (`tell_not_named()`). Tests 15 and 16.
+- `run app p1 p2 (lib1, lib2)`: `p1 p2` go to `main()`, the libraries in `(...)` are searched first (`listed_first()`), then the rest of the card, with a message for each library that was not named (`tell_not_named()`). Tests 15 and 16.
 - Free what the search used before the variables of the app are allocated: their address is part of the key of the linked copy.
 - Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
 - Never add the RISC-V A extension to the flags of the modules.
@@ -170,20 +174,29 @@ already holds the same modules in its flash gives the restart number on the firs
 - The board test keeps what the app returned at the first failure in `agy_bt_fail_rc`
   (for `app_cxx1`: the number of the check in `cxx_checks.hpp`).
 
+- **Import slots change in one 32-bit write** (`emit_veneer`, word 0), because the other core may be
+  inside one. Write the target and the table of the apps first, then word 0. The layout is in
+  `agy-shared-lib.md` 4.4; RISC-V has a table of targets at a 4 KB boundary (`veneer_words_`).
+- **`sym_db::complete()`**: only then may "not found" end a search; else `lib_defines()`. Every path
+  that fails (write, read, memory) must make it false. The card image can be made full with `room` in the PC test.
+- **Shared memory**: `unlink` takes the name, the last `close` the memory. `release_owner()` in the
+  destroy callback of the address space closes what an app left open.
+- The board's 2 KB hold one demo ring only: two at once is a real case there, never on the PiZero.
+
 ## Working rules
 
-- Work in the user's folder, directly on `agy-tlb-smmu-shared-8.x`. Do not switch
+- Work in the user's folder, directly on `agy-tlb-smmu-symdb-8.x`. Do not switch
   the branch.
 - The loader is the same in `cortex-m33-pico2-smp-8.x`: make each change in both
   projects, and test both.
 - A fault gets a PC test that fails before the fix and passes after it.
 - Ask before commit and before push. "Push" means both `origin` (local) and
   `github`, in the same step: never leave GitHub behind.
-- After a change, correct the five documents (`cpp-agy`, `agy-shlib/README.md` too) from the code and from the measured
+- After a change, correct the documents (the list in the loop, and `agy-shlib/README.md`) from the code and from the measured
   results, then rebuild only the PDFs whose `.md` or diagram changed:
 
 ```sh
-for f in cpp-agy aby-summary agy-shared-lib readme-agy-shared; do
+for f in cpp-agy aby-summary agy-shared-lib readme-agy-shared agy-readme agy-sym-db agy-spawn; do
   pandoc $f.md -o $f.pdf --from=markdown --pdf-engine=typst \
     --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path=".:docs:."; done
 ```

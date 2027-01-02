@@ -31,6 +31,10 @@ uint32_t unresolved_trap_addr() noexcept;
 /// every exported function and of the veneers. Another value: link again.
 uint32_t runtime_abi_id(uint32_t veneer_base) noexcept;
 
+/// Cooperative stop flag per active app tlb_space, signaled by `kill`.
+void set_app_stop(const void* tlb_space) noexcept;
+void clear_app_stop(const void* tlb_space) noexcept;
+
 /// Run an app's + attached libraries' constructors, call app_entry(), run destructors.
 int run_loaded_app(const reloc::app_instance& app, int argc, char** argv) noexcept;
 

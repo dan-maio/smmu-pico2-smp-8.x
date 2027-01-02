@@ -375,12 +375,34 @@ static bool is_other_arch_name(const char* name, uint16_t want_machine) noexcept
 
 sym_db::~sym_db() { shutdown(); }
 
-void sym_db::shutdown() noexcept {
-    if (mods_) {
-        global_mem().free(mods_);
-        mods_ = nullptr;
+sym_db::mod_slot sym_db::mod_table::none_{};
+
+sym_db::mod_slot* sym_db::mod_table::ensure(uint32_t i) noexcept {
+    mod_slot*& c = chunk_[i / kModChunk];
+    if (!c) {
+        c = static_cast<mod_slot*>(global_mem().alloc(kModChunk * sizeof(mod_slot), alignof(mod_slot), mem_tier::any));
+        if (!c) return nullptr;
+        std::memset(static_cast<void*>(c), 0, kModChunk * sizeof(mod_slot));
     }
-    ready_             = false;
+    return &c[i % kModChunk];
+}
+
+void sym_db::mod_table::clear() noexcept {
+    for (auto& c : chunk_) {
+        if (c) global_mem().free(c);
+        c = nullptr;
+    }
+}
+
+void sym_db::shutdown() noexcept {
+    forget();
+    ready_ = false;
+}
+
+/// Empties everything that is known about the card.
+void sym_db::forget() noexcept {
+    mods_.clear();
+    complete_          = false;
     active_base_       = '-';
     base_hdr_          = db_header{};
     next_mod_id_       = 1u;
@@ -396,11 +418,6 @@ bool sym_db::init(const sym_db_io& io, uint16_t machine) noexcept {
     if (machine != kMachineArm && machine != kMachineRiscv) return false;
     io_      = io;
     machine_ = machine;
-
-    mods_ = static_cast<mod_slot*>(
-        global_mem().alloc(kMaxModules * sizeof(mod_slot), alignof(mod_slot), mem_tier::any));
-    if (!mods_) return false;
-    std::memset(mods_, 0, kMaxModules * sizeof(mod_slot));
 
     ready_ = true;
     (void)load_base();
@@ -461,7 +478,7 @@ bool sym_db::load_coarse_pivots(void* fh) noexcept {
 }
 
 bool sym_db::load_base() noexcept {
-    std::memset(mods_, 0, kMaxModules * sizeof(mod_slot));
+    mods_.clear();
     active_base_ = '-';
     base_hdr_    = db_header{};
     next_mod_id_ = 1u;
@@ -490,11 +507,15 @@ bool sym_db::load_base() noexcept {
 
     for (uint32_t i = 0u; i < base_hdr_.module_count && i < kMaxModules; ++i) {
         db_module_rec m{};
-        if (!read_exact(io_, fh, base_hdr_.modules_off + i * sizeof(m), &m, sizeof(m))) break;
-        mods_[i].rec    = m;
-        mods_[i].in_use = true;
-        mods_[i].in_log = false;
-        mods_[i].dead   = ((m.flags & 1u) == 0u);
+        mod_slot* slot = mods_.ensure(i);
+        if (!slot || !read_exact(io_, fh, base_hdr_.modules_off + i * sizeof(m), &m, sizeof(m))) {
+            complete_ = false;
+            break;
+        }
+        slot->rec    = m;
+        slot->in_use = true;
+        slot->in_log = false;
+        slot->dead   = ((m.flags & 1u) == 0u);
         if (m.module_id >= next_mod_id_) next_mod_id_ = uint32_t(m.module_id) + 1u;
     }
     (void)load_coarse_pivots(fh);
@@ -577,6 +598,8 @@ bool sym_db::load_log() noexcept {
                 slot->in_log       = true;
                 slot->dead         = false;
                 if (m.module_id >= next_mod_id_) next_mod_id_ = uint32_t(m.module_id) + 1u;
+            } else {
+                complete_ = false;
             }
             ++delta_ops_;
         } else {
@@ -635,7 +658,7 @@ bool sym_db::reset_log() noexcept {
 }
 
 sym_db::mod_slot* sym_db::find_mod_by_name(const char* name) noexcept {
-    if (!mods_ || !name) return nullptr;
+    if (!name) return nullptr;
     for (uint32_t i = 0u; i < kMaxModules; ++i) {
         if (mods_[i].in_use && !mods_[i].dead && name_eq_ci(mods_[i].rec.name, name)) {
             return &mods_[i];
@@ -645,7 +668,7 @@ sym_db::mod_slot* sym_db::find_mod_by_name(const char* name) noexcept {
 }
 
 const sym_db::mod_slot* sym_db::find_mod_by_name(const char* name) const noexcept {
-    if (!mods_ || !name) return nullptr;
+    if (!name) return nullptr;
     for (uint32_t i = 0u; i < kMaxModules; ++i) {
         if (mods_[i].in_use && !mods_[i].dead && name_eq_ci(mods_[i].rec.name, name)) {
             return &mods_[i];
@@ -655,7 +678,7 @@ const sym_db::mod_slot* sym_db::find_mod_by_name(const char* name) const noexcep
 }
 
 sym_db::mod_slot* sym_db::find_mod_by_id(uint16_t id) noexcept {
-    if (!mods_ || id == 0u) return nullptr;
+    if (id == 0u) return nullptr;
     for (uint32_t i = 0u; i < kMaxModules; ++i) {
         if (mods_[i].in_use && mods_[i].rec.module_id == id) return &mods_[i];
     }
@@ -663,7 +686,7 @@ sym_db::mod_slot* sym_db::find_mod_by_id(uint16_t id) noexcept {
 }
 
 const sym_db::mod_slot* sym_db::find_mod_by_id(uint16_t id) const noexcept {
-    if (!mods_ || id == 0u) return nullptr;
+    if (id == 0u) return nullptr;
     for (uint32_t i = 0u; i < kMaxModules; ++i) {
         if (mods_[i].in_use && mods_[i].rec.module_id == id) return &mods_[i];
     }
@@ -671,9 +694,10 @@ const sym_db::mod_slot* sym_db::find_mod_by_id(uint16_t id) const noexcept {
 }
 
 sym_db::mod_slot* sym_db::alloc_mod_slot() noexcept {
-    if (!mods_) return nullptr;
     for (uint32_t i = 0u; i < kMaxModules; ++i) {
-        if (!mods_[i].in_use) return &mods_[i];
+        if (mods_[i].in_use) continue;
+        if (mod_slot* s = mods_.ensure(i)) return s;
+        break; // No memory for one more block: a slot that is no longer used will do.
     }
     // Reuse a dead log-only slot (base dead slots stay until compact() so lookups filter their IDs).
     for (uint32_t i = 0u; i < kMaxModules; ++i) {
@@ -813,15 +837,29 @@ bool sym_db::index_file_internal(const char* name, uint32_t first_clus,
     const mod_kind kind = classify_module_name(name);
     if (kind == mod_kind::unknown) return true;
 
-    elf_sym_loc loc{};
-    if (!locate_elf_symtab(src, loc)) return false;
-    // Enforce strict per-architecture isolation: ignore binaries compiled for another ISA!
-    if (loc.machine != machine_) return true;
+    // Until the new record is on the card, the database does not know all of this file.
+    const bool was_complete = complete_;
+    complete_               = false;
 
-    // Tombstone any existing active entry for this filename first.
+    elf_sym_loc loc{};
+    if (!locate_elf_symtab(src, loc)) {
+        // A file that can be read but is no module has no symbols: nothing is missing.
+        uint32_t word = 0u;
+        complete_     = was_complete && src_read(src, 0u, &word, sizeof(word));
+        return false;
+    }
+    // Enforce strict per-architecture isolation: ignore binaries compiled for another ISA!
+    if (loc.machine != machine_) {
+        complete_ = was_complete;
+        return true;
+    }
+    if (next_mod_id_ >= 65535u) return false; // No number left: the next sync_sd() starts again from 1.
+
+    // Tombstone any existing active entry for this filename first. Its symbols are those of
+    // the old file: it goes from the memory also when the card takes no more records.
     if (mod_slot* old = find_mod_by_name(name)) {
-        if (!append_del_record(old->rec.module_id)) return false;
         old->dead = true;
+        if (!append_del_record(old->rec.module_id)) return false;
     }
 
     // Ensure a free module slot (compact first if dead base slots filled the table).
@@ -830,10 +868,6 @@ bool sym_db::index_file_internal(const char* name, uint32_t first_clus,
         if (!compact()) return false;
         slot = alloc_mod_slot();
         if (!slot) return false;
-    }
-
-    if (next_mod_id_ >= 65535u) {
-        if (!compact()) return false;
     }
 
     db_module_rec m{};
@@ -856,6 +890,7 @@ bool sym_db::index_file_internal(const char* name, uint32_t first_clus,
     slot->in_use       = true;
     slot->in_log       = true;
     slot->dead         = false;
+    complete_          = was_complete;
 
     if (allow_compact) (void)maybe_auto_compact();
     return true;
@@ -882,7 +917,10 @@ bool sym_db::on_file_saved(const char* name) noexcept {
     loader::byte_source* src  = nullptr;
     uint32_t             size = 0u, crc = 0u;
     void*                tok  = nullptr;
-    if (!io_.open_elf(io_.ctx, name, src, size, crc, tok)) return false;
+    if (!io_.open_elf(io_.ctx, name, src, size, crc, tok)) {
+        complete_ = false;
+        return false;
+    }
     const bool ok = index_file_internal(name, first_clus, *src, size, crc, true);
     if (io_.close_elf && tok) io_.close_elf(io_.ctx, tok);
     return ok;
@@ -893,10 +931,15 @@ bool sym_db::on_file_removed(const char* name) noexcept {
     if (classify_module_name(name) == mod_kind::unknown) return true;
     mod_slot* old = find_mod_by_name(name);
     if (!old) return true;
+    old->dead = true; // Also when the card takes no more records: the next sync writes it.
     if (!append_del_record(old->rec.module_id)) return false;
-    old->dead = true;
     (void)maybe_auto_compact();
     return true;
+}
+
+void sym_db::on_file_unreadable(const char* name) noexcept {
+    (void)on_file_removed(name);
+    complete_ = false;
 }
 
 bool sym_db::reindex_open_file(const char* name, uint32_t first_clus,
@@ -918,12 +961,13 @@ bool sym_db::module_crc(const char* name, uint32_t& out_crc) const noexcept {
 
 bool sym_db::sync_sd(bool verify_crc) noexcept {
     if (!ready_ || !io_.list_root) return false;
+    complete_ = false;
+    if (next_mod_id_ > 65535u - 2u * kMaxModules) wipe(); // The numbers of the modules are used up.
 
     struct sd_item {
         char     name[kNameMax];
         uint32_t size;
         uint32_t first_clus;
-        bool     matched;
     };
     auto* items = static_cast<sd_item*>(
         global_mem().alloc(kMaxModules * sizeof(sd_item), alignof(sd_item), mem_tier::any));
@@ -943,62 +987,44 @@ bool sym_db::sync_sd(bool verify_crc) noexcept {
             std::snprintf(it.name, sizeof(it.name), "%s", nm);
             it.size       = sz;
             it.first_clus = clus;
-            it.matched    = false;
         },
         &lc);
     if (!listed) {
         free_items();
         return false;
     }
-    truncated_ = lc.overflow;
-
     const bool had_base = (active_base_ != '-');
     bool changed        = false;
+    bool all            = !lc.overflow;
 
-    // 1. Check existing active DB modules against the live SD card directory.
-    for (uint32_t i = 0u; i < kMaxModules; ++i) {
+    // 1. Files that are in the database but no longer on the card (deleted on a PC).
+    for (uint32_t i = 0u; i < kMaxModules && !lc.overflow; ++i) {
         if (!mods_[i].in_use || mods_[i].dead) continue;
-        sd_item* found = nullptr;
-        for (uint32_t j = 0u; j < lc.n; ++j) {
-            if (name_eq_ci(mods_[i].rec.name, items[j].name)) {
-                found = &items[j];
-                break;
-            }
-        }
-        if (!found) {
-            // Deleted externally on PC!
-            if (append_del_record(mods_[i].rec.module_id)) {
-                mods_[i].dead = true;
-                changed       = true;
-            }
-            continue;
-        }
-        found->matched = true;
-        const bool meta_diff = (found->size != mods_[i].rec.file_size) ||
-                               (found->first_clus != mods_[i].rec.first_clus);
-        if (!meta_diff && !verify_crc) continue;
-
-        loader::byte_source* src  = nullptr;
-        uint32_t             size = 0u, crc = 0u;
-        void*                tok  = nullptr;
-        if (!io_.open_elf(io_.ctx, found->name, src, size, crc, tok)) continue;
-        if (meta_diff || crc != mods_[i].rec.file_crc) {
-            if (index_file_internal(found->name, found->first_clus, *src, size, crc, false)) {
-                changed = true;
-            }
-        }
-        if (io_.close_elf && tok) io_.close_elf(io_.ctx, tok);
+        bool on_card = false;
+        for (uint32_t j = 0u; j < lc.n && !on_card; ++j) on_card = name_eq_ci(mods_[i].rec.name, items[j].name);
+        if (on_card) continue;
+        mods_[i].dead = true;
+        if (append_del_record(mods_[i].rec.module_id)) changed = true;
     }
 
-    // 2. Index any newly added files on the SD card.
+    // 2. New and changed files. By name: a compaction in between changes the order of mods_.
     for (uint32_t j = 0u; j < lc.n; ++j) {
-        if (items[j].matched) continue;
+        const sd_item&  it   = items[j];
+        const mod_slot* have = find_mod_by_name(it.name);
+        const bool      same = have && have->rec.file_size == it.size && have->rec.first_clus == it.first_clus;
+        if (same && !verify_crc) continue;
+
         loader::byte_source* src  = nullptr;
         uint32_t             size = 0u, crc = 0u;
         void*                tok  = nullptr;
-        if (!io_.open_elf(io_.ctx, items[j].name, src, size, crc, tok)) continue;
-        if (index_file_internal(items[j].name, items[j].first_clus, *src, size, crc, false)) {
-            changed = true;
+        if (!io_.open_elf(io_.ctx, it.name, src, size, crc, tok)) {
+            all = false;
+            continue;
+        }
+        if (!same || crc != have->rec.file_crc) {
+            complete_ = true; // index_file_internal() clears it if symbols of this file are missing.
+            if (index_file_internal(it.name, it.first_clus, *src, size, crc, false)) changed = true;
+            all = all && complete_;
         }
         if (io_.close_elf && tok) io_.close_elf(io_.ctx, tok);
     }
@@ -1006,6 +1032,7 @@ bool sym_db::sync_sd(bool verify_crc) noexcept {
     free_items();
 
     // If this was an initial cold build (no base yet) or threshold exceeded, compact into A/B base.
+    complete_ = all;
     if (changed && !had_base) {
         (void)compact();
     } else if (changed) {
@@ -1014,21 +1041,19 @@ bool sym_db::sync_sd(bool verify_crc) noexcept {
     return true;
 }
 
-bool sym_db::rebuild() noexcept {
-    if (!ready_) return false;
+/// Deletes the files of the database on the card and starts from nothing.
+void sym_db::wipe() noexcept {
     if (io_.remove) {
         (void)io_.remove(io_.ctx, base_file_a(machine_));
         (void)io_.remove(io_.ctx, base_file_b(machine_));
         (void)io_.remove(io_.ctx, log_name());
     }
-    std::memset(mods_, 0, kMaxModules * sizeof(mod_slot));
-    active_base_       = '-';
-    base_hdr_          = db_header{};
-    next_mod_id_       = 1u;
-    log_end_           = 0u;
-    delta_ops_         = 0u;
-    pivot_count_       = 0u;
-    log_had_torn_tail_ = false;
+    forget();
+}
+
+bool sym_db::rebuild() noexcept {
+    if (!ready_) return false;
+    wipe();
     return sync_sd(false);
 }
 
@@ -1207,8 +1232,9 @@ uint32_t sym_db::find(uint16_t machine, std::string_view sym_name,
     const uint32_t h2 = hash2_32(sym_name.data(), sym_name.size());
 
     uint32_t nhits = 0u;
-    (void)lookup_base(machine, sym_name, h1, h2, out_hits, nhits, max_hits);
-    (void)lookup_log(machine, sym_name, h1, h2, out_hits, nhits, max_hits);
+    const bool base_ok = lookup_base(machine, sym_name, h1, h2, out_hits, nhits, max_hits);
+    const bool log_ok  = lookup_log(machine, sym_name, h1, h2, out_hits, nhits, max_hits);
+    if (!base_ok || !log_ok) complete_ = false; // The card did not answer: nothing is proven.
     finalize_hits(out_hits, nhits);
     if (nhits > 0u) ++hits_;
     return nhits;
@@ -1255,7 +1281,10 @@ bool sym_db::compact() noexcept {
     if (!ok) return false;
 
     // Switch active base & reload clean state, then truncate SYMDB.LOG to new generation.
-    if (!load_base()) return false;
+    if (!load_base()) {
+        complete_ = false;
+        return false;
+    }
     (void)reset_log();
     ++compactions_;
     return true;
@@ -1981,7 +2010,7 @@ bool sym_db::compact_bucketed(const char* dst_name, uint32_t new_gen) noexcept {
 }
 
 bool sym_db::module_at(uint32_t slot, db_module_rec& out) const noexcept {
-    if (!mods_ || slot >= kMaxModules || !mods_[slot].in_use || mods_[slot].dead) return false;
+    if (slot >= kMaxModules || !mods_[slot].in_use || mods_[slot].dead) return false;
     out = mods_[slot].rec;
     return true;
 }
@@ -2095,7 +2124,7 @@ db_stats sym_db::stats() const noexcept {
     st.lookups      = lookups_;
     st.hits         = hits_;
     st.compactions  = compactions_;
-    if (mods_) {
+    {
         for (uint32_t i = 0u; i < kMaxModules; ++i) {
             if (!mods_[i].in_use || mods_[i].dead) continue;
             ++st.module_count;

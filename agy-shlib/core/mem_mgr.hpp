@@ -40,6 +40,7 @@ struct mem_stats_t {
     uint32_t ext_total_bytes;     ///< Tier 1 PSRAM/SDRAM dynamic heap total (0 if absent)
     uint32_t ext_used_bytes;
     uint32_t ext_l2_bytes;        ///< PSRAM reserved for 256 x 2 KB L2 tables
+    uint32_t ext_ipc_shm_bytes;   ///< PSRAM reserved for 0.5 MB Direct Inter-App Shared RAM
     uint32_t ext_bitmap_bytes;    ///< PSRAM reserved for 32 KB swap bitmap
     uint32_t ext_swap_bytes;      ///< PSRAM reserved for Tier-1 fast swap
     uint32_t alloc_count;
@@ -55,6 +56,8 @@ struct ext_ram_layout {
     uint32_t  swap_bitmap_bytes{0};
     uintptr_t dyn_heap_addr{0};
     uint32_t  dyn_heap_bytes{0};
+    uintptr_t ipc_shm_addr{0};
+    uint32_t  ipc_shm_bytes{0};
     uintptr_t lib_win_addr{0};
     uint32_t  lib_win_bytes{0};
     uintptr_t swap_addr{0};

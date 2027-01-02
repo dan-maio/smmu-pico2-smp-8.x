@@ -150,6 +150,7 @@ endif ()
 add_executable (${FW_NAME}
   "${PROJECT_SOURCE_DIR}/core/main.cpp"
   "${PROJECT_SOURCE_DIR}/core/agy_shell.cpp"
+  "${PROJECT_SOURCE_DIR}/core/agy_shm.cpp"
   "${PROJECT_SOURCE_DIR}/core/mem_mgr.cpp"
   "${PROJECT_SOURCE_DIR}/core/app_heap.cpp"
   "${PROJECT_SOURCE_DIR}/core/atomic_rt.cpp"
@@ -180,7 +181,7 @@ target_compile_definitions (${FW_NAME} PRIVATE
   "OS_USE_SMP_SCHEDULER=1"
   "TLB_SRAM_L2_TABLES=48u"
   "VRAM_WINDOW_MB=32u"
-  "TLB_PSRAM_SWAP_OFF=0x180000u"
+  "TLB_PSRAM_SWAP_OFF=0x200000u"
   "TLB_MAX_THREAD_BINDS=64u" # 48 threads of apps and the main threads of 16 apps (core/cpp_runtime.cpp)
   "DL_EXIDX_MAX=80"          # exception tables: kMaxLinkedImages (loader/agy_reloc.hpp)
   "AGY_STORE_BASE=${AGY_STORE_BASE}u"
@@ -287,7 +288,7 @@ add_custom_command (
   VERBATIM)
 
 set (SD_MODULES "${LIBDSP_OUT}")
-foreach (_app IN ITEMS app_alpha app_beta app_gamma)
+foreach (_app IN ITEMS app_alpha app_beta app_gamma app_prod app_cons)
   set (_out "${SD_OUT}/${_app}-${MOD_SUF}.elf")
   add_custom_command (
     OUTPUT "${_out}"
@@ -300,6 +301,7 @@ foreach (_app IN ITEMS app_alpha app_beta app_gamma)
     DEPENDS "${PROJECT_SOURCE_DIR}/examples/${_app}.cpp"
             "${PROJECT_SOURCE_DIR}/examples/crt0_agy.c"
             "${PROJECT_SOURCE_DIR}/examples/dsp_iface.hpp"
+            "${PROJECT_SOURCE_DIR}/examples/ipc_shm_demo.hpp"
             "${PROJECT_SOURCE_DIR}/examples/agy_rt.h"
             "${PROJECT_SOURCE_DIR}/ld/agy_app_rel.ld"
     COMMENT "Building ET_REL main app ${_app}-${MOD_SUF}.elf"

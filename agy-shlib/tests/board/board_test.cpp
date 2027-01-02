@@ -4,6 +4,7 @@
  *        The results are in memory, so that no serial port is needed.
  */
 #include "board_test.hpp"
+#include "core/agy_shm.hpp"
 #include "core/cpp_runtime.hpp"
 #include "core/atomic_rt.hpp"
 #include "core/mem_mgr.hpp"
@@ -273,6 +274,63 @@ bool many_threads() noexcept {
     return n > 16u && n <= 48u && ran == n;
 }
 
+// Core 1 calls an import slot without a pause, while this core loads and ends another app that
+// defines the same function: the slot changes between Mode A and Mode B each time. (QEMU has one
+// core and cannot show what happens there.)
+bool slots_while_running(reloc::loader_engine& eng, const char* a, const char* b) noexcept {
+    using namespace reloc;
+    app_instance* mine = nullptr;
+    if (eng.load_app(a, mine, 1024u, 0u) != status::ok) return false;
+    uint32_t    exec = 0u;
+    veneer_info vi{};
+    for (uint32_t k = 0u; k < kMaxVeneerSlots && exec == 0u; ++k) {
+        if (eng.get_veneer_info(k, vi) && std::strstr(vi.name, "app_bias")) exec = vi.exec_addr;
+    }
+    static std::atomic<uint32_t> calls, wrong;
+    static std::atomic<bool>     stop;
+    struct ctx { tlb_space_t* sp; uint32_t exec; } c{static_cast<tlb_space_t*>(mine->tlb_space), exec};
+    calls = wrong = 0u;
+    stop  = false;
+    uint32_t to_b = 0u, to_a = 0u;
+    if (exec != 0u) {
+        os::rtos::thread::attributes at;
+        at.th_cpu_affinity     = 2u; // core 1
+        at.th_stack_size_bytes = 2048u;
+        os::rtos::thread t{"slots", [](void* p) -> void* {
+            const auto& x  = *static_cast<const ctx*>(p);
+            auto*       me = &os::rtos::this_thread::thread();
+            if (tlb_uos_bind_thread(me, x.sp) != TLB_OK) { ++wrong; return nullptr; }
+            tlb_activate(x.sp);
+            const auto bias = reinterpret_cast<float (*)(const void*)>(static_cast<uintptr_t>(x.exec));
+            uint32_t   n = 0u, bad = 0u;
+            while (!stop) {
+                for (int i = 0; i < 64; ++i) bad += bias(nullptr) != 1.5f; // the value of app_alpha
+                calls = n += 64u;
+            }
+            wrong += bad;
+            tlb_activate(tlb_global_space());
+            tlb_uos_unbind_thread(me);
+            return nullptr;
+        }, &c, at};
+        for (int i = 0; i < 20; ++i) {
+            app_instance*  other = nullptr;
+            const uint32_t n0    = calls;
+            if (eng.load_app(b, other, 1024u, 0u) != status::ok) break;
+            to_b += eng.stats().veneers_mode_b != 0u;
+            while (calls == n0) os::rtos::sysclock.sleep_for(1u);
+            eng.unload_app(other);
+            to_a += eng.stats().veneers_mode_b == 0u;
+        }
+        stop = true;
+        (void)t.join();
+    }
+    eng.unload_app(mine);
+    std::printf("[test] slots: %lu calls on core 1, %lu wrong, %lu times to Mode B, %lu back\n",
+                static_cast<unsigned long>(calls.load()), static_cast<unsigned long>(wrong.load()),
+                static_cast<unsigned long>(to_b), static_cast<unsigned long>(to_a));
+    return calls > 0u && wrong == 0u && to_b == 20u && to_a == 20u;
+}
+
 } // namespace
 
 void board_test(shell_env& env, const void* fat_vol) noexcept {
@@ -296,6 +354,9 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     std::printf("\n=== Agy-ShLib board test (%s) ===\n", suf);
     check(vol->mounted, "card mounted");
     check(tlb_uos_psram_ok() == (AGY_BT_PSRAM != 0), "PSRAM as expected for this board");
+    check(agy_shm_base() != nullptr &&
+          agy_shm_size() == (AGY_BT_PSRAM ? (512u * 1024u) : 2048u),
+          "direct SHM size (2 KB SRAM / 512 KB PSRAM)");
     if (!vol->mounted) { agy_bt_done = 1u; return; }
 
     // The flash keeps the modules linked at the end of an earlier run of this firmware.
@@ -310,7 +371,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     }
     check(seeded, "modules on the card");
     if (env.sym_db && env.sym_db->ready()) {
-        check(env.sym_db->sync_sd(false), "sym_db synced with seeded card");
+        check(env.sym_db->sync_sd(false) && env.sym_db->complete(), "sym_db synced with seeded card");
         const auto dbs = env.sym_db->stats();
         check(dbs.lib_count >= 10u && dbs.app_count >= 10u && dbs.base_symbols > 200u,
               "sym_db indexed libs and apps on card");
@@ -338,6 +399,8 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
 
     check(run2("app_alpha", "app_beta") == 0, "app_alpha and app_beta together");
     check(run2("app_mt_cpp", "app_mt_cpp2") == 0, "app_mt_cpp and app_mt_cpp2 together");
+    check(slots_while_running(*env.loader, app("app_alpha", nm), app("app_beta", nm2)),
+          "import slots change while the other core uses them");
 
     // Fault 3: another libbroker on the card: libcompute must be linked again too.
     const auto* br = module(lib("libbroker", nm));
@@ -413,6 +476,60 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run2("app_cxx1", "app_cxx2") == 0, "app_cxx1 and app_cxx2 together");
     check(run2("app_cxx1", "app_cxx1") == 0, "app_cxx1 twice together");
     check(env.loader->stats().shlib_links <= cxx0.shlib_links + 2u, "libcxx and libwords linked once");
+
+    // Live SMP `spawn`, `wait`, `kill`, `ps`, `shm` + Direct Shared RAM & Virtual `tlb_shm` IPC!
+    {
+        const auto m_ipc0 = global_mem().stats();
+        agy_bt_rc = agy::shell_exec_line(env, "spawn app_prod --count 64 ; app_cons --count 64 --unlink");
+        if (agy_bt_rc == 0) agy_bt_rc = agy::shell_exec_line(env, "wait");
+        check(agy_bt_rc == 0 && agy::shm::region_info().seg_count == 0u,
+              "spawn bg app_prod + app_cons IPC via Direct SHM");
+
+        agy_bt_rc = agy::shell_exec_line(env, "spawn -w app_prod --count 64 --seg r2 ; app_cons --count 64 --seg r2 --unlink");
+        check(agy_bt_rc == 0 && agy::shm::region_info().seg_count == 0u,
+              "spawn -w app_prod + app_cons IPC (64 msgs)");
+
+        bool again = true;
+        for (int i = 0; i < 10; ++i) again = agy::shell_exec_line(env, "spawn -w app_prod app_cons") == 0 && again;
+        again = agy::shell_exec_line(env, "spawn -w app_cons app_prod") == 0 && again;
+        const int ring_rm = agy::shell_exec_line(env, "shm rm ipc_ring");
+        check(again && ring_rm == 0 && agy::shm::region_info().seg_count == 0u,
+              "spawn -w app_prod app_cons again and again, without --unlink");
+
+        agy_bt_rc = agy::shell_exec_line(env, "spawn app_prod --forever --seg held");
+        os::rtos::sysclock.sleep_for(40u);
+        const int  held_rm = agy::shell_exec_line(env, "shm rm held");
+        const bool kept    = agy::shm::region_info().seg_count == 1u;
+        const int  held_w  = agy::shell_exec_line(env, "kill app_prod") + agy::shell_exec_line(env, "wait");
+        check(agy_bt_rc == 0 && held_rm == 0 && kept && held_w == 0 && agy::shm::region_info().seg_count == 0u,
+              "shm rm while the app uses the segment: freed when the app ends");
+
+        agy_bt_rc = agy::shell_exec_line(env, "spawn app_prod --forever --seg live_r");
+        os::rtos::sysclock.sleep_for(40u);
+        const int ps_rc   = agy::shell_exec_line(env, "ps");
+        const int shm_rc  = agy::shell_exec_line(env, "shm");
+        const int kill_rc = agy::shell_exec_line(env, "kill app_prod");
+        const int wait_rc = agy::shell_exec_line(env, "wait");
+        const int rm_rc   = agy::shell_exec_line(env, "shm rm live_r");
+        check(agy_bt_rc == 0 && ps_rc == 0 && shm_rc == 0 && kill_rc == 0 &&
+              wait_rc == 0 && rm_rc == 0 && agy::shm::region_info().seg_count == 0u,
+              "spawn --forever + ps + shm + kill + wait + shm rm");
+
+        agy_bt_rc = agy::shell_exec_line(env, "spawn -w app_alpha (libdsp) app_beta (libdsp)");
+        check(agy_bt_rc == 0, "spawn -w shorthand app_alpha (libdsp) app_beta (libdsp)");
+
+        auto* vp = static_cast<uint32_t*>(tlb_shm_open("bt_vseg", 4096u, TLB_SHM_CREAT));
+        bool v_ok = (vp != nullptr);
+        if (vp) {
+            vp[0] = 0x12345678u;
+            v_ok  = (vp[0] == 0x12345678u) && (tlb_shm_close("bt_vseg") == TLB_OK) &&
+                    (agy::shell_exec_line(env, "shm rm bt_vseg") == 0);
+        }
+        check(v_ok && agy::shell_exec_line(env, "shm clear") == 0,
+              "virtual tlb_shm open/rw/close/unlink + shm clear");
+        check(global_mem().stats().sram_used_bytes == m_ipc0.sram_used_bytes,
+              "spawn + SHM IPC leaks 0 SRAM");
+    }
 
     // Fault 1.
     agy_bt_stack_left = static_cast<uint32_t>(stk.available());

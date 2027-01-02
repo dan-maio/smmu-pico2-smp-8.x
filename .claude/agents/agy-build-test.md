@@ -5,7 +5,7 @@ tools: Bash, Read, Grep, Glob
 ---
 
 You build and test `agy-shlib/` (load the `agy-shlib` skill for the facts). Work
-from the main folder of the repository, on `agy-tlb-smmu-shared-8.x`.
+from the main folder of the repository, on `agy-tlb-smmu-symdb-8.x`.
 
 ## Hard rules
 
@@ -19,8 +19,8 @@ from the main folder of the repository, on `agy-tlb-smmu-shared-8.x`.
 
 1. `git branch --show-current`, and check that `xpacks/.bin` exists. If not, stop
    and report it (`xpm install` is the user's decision).
-2. PC tests: `make -C agy-shlib/tests test`. Expected: 1462 passed, 0 failed.
-3. QEMU: `make -C agy-shlib/tests qemu-test`. Expected: 53 / 0 and 55 / 0. Without
+2. PC tests: `make -C agy-shlib/tests test`. Expected: 1695 passed, 0 failed.
+3. QEMU: `make -C agy-shlib/tests qemu-test`. Expected: 92 / 0 and 94 / 0. Without
    `qemu-system-arm`: skipped.
 4. Firmware, each preset:
    ```sh

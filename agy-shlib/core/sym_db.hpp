@@ -201,7 +201,10 @@ public:
     bool init(const sym_db_io& io, uint16_t machine) noexcept;
     void shutdown() noexcept;
     bool ready() const noexcept { return ready_; }
-    bool truncated() const noexcept { return truncated_; }
+    /// True while every library on the card is known to be in the database. False before the
+    /// first sync_sd(), with more than kMaxModules files, or when something could not be written
+    /// (card full) or read: then "not found" here proves nothing, and the loader searches the card.
+    bool complete() const noexcept { return complete_; }
     uint16_t machine() const noexcept { return machine_; }
     const char* active_base_filename() const noexcept {
         return (active_base_ == 'A') ? base_file_a(machine_)
@@ -218,6 +221,10 @@ public:
 
     /// Firmware hook: called right after a .lib or .elf is removed from the SD card.
     bool on_file_removed(const char* name) noexcept;
+
+    /// The loader could not open a file that the database names: it is gone, or the card did not
+    /// answer. It is not offered again, and the database is not complete until the next sync_sd().
+    void on_file_unreadable(const char* name) noexcept;
 
     /// Lazy exact-CRC re-index when the loader opens a file whose CRC changed externally.
     bool reindex_open_file(const char* name, uint32_t first_clus,
@@ -265,6 +272,8 @@ public:
     db_stats stats() const noexcept;
 
 private:
+    static constexpr uint32_t kModChunk = 32u;
+
     struct mod_slot {
         db_module_rec rec;
         uint32_t      log_body_off; ///< Offset of REC_ADD_MODULE payload in SYMDB.LOG (0 = in base)
@@ -272,6 +281,19 @@ private:
         bool          in_use;       ///< Slot occupied
         bool          in_log;       ///< True if module's symbols live in SYMDB.LOG
         bool          dead;         ///< True if tombstoned in SYMDB.LOG
+    };
+
+    /// The modules, in blocks of kModChunk that are allocated when they are needed. A slot never
+    /// moves while the table lives; clear() gives all blocks back.
+    class mod_table {
+    public:
+        mod_slot&       operator[](uint32_t i) noexcept { return chunk_[i / kModChunk] ? chunk_[i / kModChunk][i % kModChunk] : none_; }
+        const mod_slot& operator[](uint32_t i) const noexcept { return chunk_[i / kModChunk] ? chunk_[i / kModChunk][i % kModChunk] : none_; }
+        mod_slot*       ensure(uint32_t i) noexcept; ///< The slot, with memory behind it; nullptr without memory.
+        void            clear() noexcept;
+    private:
+        static mod_slot none_; ///< Read for a block that is not there: never in use, never written.
+        mod_slot*       chunk_[kMaxModules / kModChunk]{};
     };
 
     struct pivot_key {
@@ -291,6 +313,8 @@ private:
     const char* log_name() const noexcept { return log_file_name(machine_); }
 
     bool        validate_base_file(const char* fname, db_header& out_hdr) noexcept;
+    void        forget() noexcept;
+    void        wipe() noexcept;
     bool        load_base() noexcept;
     bool        load_coarse_pivots(void* fh) noexcept;
     bool        load_log() noexcept;
@@ -333,9 +357,9 @@ private:
     uint32_t    compact_ops_{kCompactOps};
     bool        force_bucketed_{false};
     bool        log_had_torn_tail_{false};
-    bool        truncated_{false};
+    bool        complete_{false};
 
-    mod_slot*   mods_{nullptr}; ///< Allocated once in init() (kMaxModules slots in mem_tier::any)
+    mod_table   mods_;
     pivot_key   pivots_[kCoarsePivots]{};
     uint32_t    pivot_count_{0u};
 

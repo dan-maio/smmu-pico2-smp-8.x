@@ -10,7 +10,7 @@ This document analyzes the feasibility, data structures, on-disk format, synchro
 
 - **Non-PSRAM repository (Pico 2 / WeAct):** `mmu-pico2-smp-8.x` (base branch `agy-tlb-smmu-shared-8.x`, commit `a78a62f`)
 - **PSRAM repository (RP2350 + 8 MB QMI PSRAM):** `cortex-m33-pico2-smp-8.x` (base branch `agy-tlb-smmu-shared-8.x`, commit `2d90cc5`)
-- **Target development branch:** a new branch cloned from `agy-tlb-smmu-shared-8.x` in both repositories (proposed name: `agy-tlb-smmu-symdb-8.x`).
+- **Development branch:** `agy-tlb-smmu-symdb-8.x` in both repositories, made from `agy-tlb-smmu-shared-8.x`.
 
 A direct diff between both repositories confirms that `agy-shlib/loader/` and `agy-shlib/core/` (excluding ~20 lines in `core/main.cpp`) are **100% identical**, meaning `agy::sym_db` and its loader hooks can be implemented cleanly as a shared subsystem across both projects.
 
@@ -24,7 +24,7 @@ A direct diff between both repositories confirms that `agy-shlib/loader/` and `a
 | **Filesystem compatibility** | Uses the existing bare-metal FAT32 driver (`tests/rp2350-unix-lite/fat32.h`) directly via `fat32_fh_*` and `fat32_list_root`; requires **no** FAT32 `rename()` and **no** RTC/`mtime`. |
 | **Firmware + External PC writes** | Firmware saves/deletes update `SYMDB.LOG` immediately; external PC edits are caught automatically via fast mount-time `(name, size, first_clus)` diff plus lazy exact-`CRC32` validation on open. |
 | **Last-resort loader fallback** | Preserves `agy::reloc`'s fast resolution path first (runtime → attached libs → resident Flash XIP → CLI-named libs / loading app), querying `sym_db` **last** and picking the first eligible provider. |
-| **Scale & RAM budget** | Optimized for **tens of libs/apps** (scales smoothly to **256 modules per ISA**, with automatic fallback if a card exceeds 256 files). Runtime lookup uses **~4–6 KB RAM** and **2–3 SD sector reads**; compaction uses fast single-pass in-RAM merge on PSRAM boards or a **buffered dynamic 4/8/16-bucket streaming merge** (2 KB sequential read buffers + per-bucket in-RAM string pools + 512 B buffered section bursts) on SRAM-only Pico 2. |
+| **Scale & RAM budget** | Optimized for **tens of libs/apps** (scales smoothly to **256 modules per ISA**, with automatic fallback if a card exceeds 256 files). Runtime lookup uses **~4–9 KB RAM** (the module table takes about 3 KB for each 32 modules, only as far as it is needed) and **2–3 SD sector reads**; compaction uses fast single-pass in-RAM merge on PSRAM boards or a **buffered dynamic 4/8/16-bucket streaming merge** (2 KB sequential read buffers + per-bucket in-RAM string pools + 512 B buffered section bursts) on SRAM-only Pico 2. |
 
 ---
 
@@ -141,7 +141,7 @@ FAT32 Root Directory (RP2350DATA)
 **Why separate per-architecture DBs are superior:**
 
 - **Strict ELF `e_machine` isolation:** Both `db_header::machine` and `log_header::machine` encode the target ISA (`40` or `243`), validated on mount; every indexed ELF is checked for `e_machine == machine_`, and opposite-ISA suffixed files (`-riscv.*` on ARM, `-arm.*` on RISC-V) are skipped without opening over SPI0.
-- **2× module capacity & 2× smaller files:** Each ISA gets its own full `256`-module table (`kMaxModules = 256`), halving index size, lookup time, and compaction memory when both ARM and RISC-V binaries (plus coexisting `unix-lite` binaries) live on the same card. If a card exceeds 256 files for one ISA, `truncated()` is flagged and `agy::reloc` transparently falls back to scanning SD `.lib` files so nothing ever fails to link.
+- **2× module capacity & 2× smaller files:** Each ISA gets its own full `256`-module table (`kMaxModules = 256`), halving index size, lookup time, and compaction memory when both ARM and RISC-V binaries (plus coexisting `unix-lite` binaries) live on the same card. If a card exceeds 256 files for one ISA, `complete()` becomes false and `agy::reloc` transparently falls back to scanning SD `.lib` files so nothing ever fails to link.
 
 On mount, `agy::sym_db::init(io, machine)` reads the 64-byte header of both `SYM{A|R}_A.IDX` and `SYM{A|R}_B.IDX`, verifies magic + `version` + `machine` + `header_crc32` + `body_crc32`, and picks the copy with the **higher valid `generation`** as the active base. If `SYM{A|R}.LOG` exists and its `machine` and `base_gen` match, valid CRC32-framed delta records are replayed; any torn trailing record from a power cut is safely ignored and healed via immediate compaction.
 
@@ -313,6 +313,20 @@ Because users both save/delete modules via the firmware **and** copy/modify/dele
 - An optional explicit command `symdb sync --crc` performs a full CRC audit of every module on the card.
 - Optional host helper `agy-shlib/tools/mk_symdb.py` (`--isa arm|riscv <out> <files...>`) can also pre-build `SYMA_A.IDX` / `SYMR_A.IDX` on the PC so freshly created SD images boot with a warm DB immediately.
 
+### When the Database Cannot Be Trusted: `complete()`
+
+The loader may take "not in the database" for an answer only if the database holds every module of the card. `complete()` says so. It is true only after a `sync_sd()` in which every step worked. It becomes false when
+
+- a write fails, for example because **the card is full**;
+- the base file, the log or the folder of the card cannot be read;
+- there is not enough memory, or there are more than 256 modules.
+
+The loader then searches all `.lib` files itself, as it does without a database: slower, and right. The boot text and `symdb status` say `NOT COMPLETE`. The next sync that works (`symdb sync`, or a restart) makes the database complete again. A module that was deleted or changed is never offered again, also when the card has no room for the record about it: it is marked dead in the SRAM first.
+
+A `.lib` that is not a library (a damaged copy, another kind of file) has no symbols; it does not make the database incomplete.
+
+Two limits stay. Symbols with a name longer than 384 characters are not in the database. And a file changed on the PC **with the same size and the same first cluster** looks unchanged to the quick sync: use `symdb sync --crc`.
+
 ---
 
 # 6. Integration with `agy::reloc` (Last-Resort Fallback Semantics)
@@ -447,6 +461,9 @@ public:
     bool reindex_open_file(const char* name, uint32_t first_clus,
                            loader::byte_source& src, uint32_t size, uint32_t crc) noexcept;
 
+    /// True when the database holds every module of the card: only then does "not found" count.
+    bool complete() const noexcept;
+
     /// Find ALL matching providers (priority: LIB+GLOBAL > LIB+WEAK > APP+GLOBAL > APP+WEAK).
     /// Pass machine=0 to query across all architectures (used by `symdb find`).
     uint32_t find(uint16_t machine, std::string_view sym_name,
@@ -514,7 +531,7 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
 | `agy-shlib/core/sym_db.hpp` | **Add** | `agy::symdb::sym_db` public API, per-ISA binary record definitions, `sym_db_io` hooks |
 | `agy-shlib/core/sym_db.cpp` | **Add** | Mini-LSM engine: ELF non-local extractor, sorted A/B base reader, CRC-framed delta log, buffered single-pass + dynamic 4/8/16-bucket compaction, FAT32 sync |
 | `agy-shlib/loader/agy_reloc.hpp` | **Modify** | Add optional `symdb::sym_db* sym_db{nullptr}` to `loader_config` |
-| `agy-shlib/loader/agy_reloc.cpp` | **Modify** | Query `cfg_.sym_db` as Step 5 last-resort fallback in `load_app()` & `find_deps()` with lazy CRC re-index + `truncated()` / `lib_defines()` fallback |
+| `agy-shlib/loader/agy_reloc.cpp` | **Modify** | Query `cfg_.sym_db` as Step 5 last-resort fallback in `load_app()` & `find_deps()` with lazy CRC re-index + `complete()` / `lib_defines()` fallback |
 | `agy-shlib/core/agy_shell.hpp`, `agy_shell.cpp` | **Modify** | Add `sym_db*` + `read_char` to `shell_env`, wire `rm` → `on_file_removed()`, add `symdb` shell commands with 30-line pager |
 | `agy-shlib/core/main.cpp` | **Modify** | Wire `sym_db_io` to `fat32.h`, run `sync_sd()` on boot, attach `sym_db` to `loader_config` & `shell_env`, support `AGY_SHELL_ONLY` |
 | `agy-shlib/CMakeLists.txt`, `CMakePresets.json` | **Modify** | Add `core/sym_db.cpp`, `AGY_SHELL_ONLY` option, and `agy-shell-arm` / `agy-shell-riscv` presets |
@@ -540,20 +557,21 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
 
 # 9. Measured Verification Results
 
-- **Host Unit & Real `ET_REL` Suite (`make -C agy-shlib/tests test`):** **1,528 passed, 0 failed** across both ARM Cortex-M33 and RISC-V Hazard3:
+- **Host Unit & Real `ET_REL` Suite (`make -C agy-shlib/tests test`):** **1,695 passed, 0 failed** across both ARM Cortex-M33 and RISC-V Hazard3:
   - Cold-load SD opens for `app_work` on a 33-library card: **37 → 4 opens** (**9.25× reduction** on both ARM and RISC-V).
   - Cold-load SD opens for `app_many` (32 libraries, 16-library cyclic ring): **191 → 126 opens** (65 redundant full-file SPI opens eliminated).
   - Verified simultaneous coexistence of `SYMA_A.IDX` (ARM) and `SYMR_A.IDX` (RISC-V) on the same SD card, single-pass and 16-bucket compaction A/B flips, simulated power-cut recovery (torn WAL tail + corrupted inactive base), external PC add/delete sync, 30-line `symdb dump` pager (`Space` continue + `'q'` quit), and **0 bytes** leaked SRAM.
+  - Verified a **full card**: a new library that does not fit makes the database `NOT COMPLETE`, a deleted one is no longer offered, `app_work` still starts (by the search of all libraries), and the next sync with free room completes the database. Verified 75 libraries, so more than one block of the module table, also after a restart.
 - **Live ARM Cortex-M33 QEMU Suite (`make -C agy-shlib/tests qemu-test`, 60 real ARM modules on real `fat32.cpp`):**
-  - **SRAM-only (32 MB VRAM):** **60 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 60 modules, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
-  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **62 passed, 0 failed**, **3,440 bytes** main stack never used.
+  - **SRAM-only (32 MB VRAM):** **92 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 60 modules, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
+  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **94 passed, 0 failed**, **2,224 bytes** main stack never used.
 - **Live RP2350 Hardware Board Self-Test Suite (`-DAGY_BOARD_TEST=ON`, 2 January 2027, verified over OpenOCD SWD on real FAT32 microSD cards holding ~138 coexisting `agy-shlib` + `unix-lite` binaries including `huge-*.elf`):**
 
 | Board | ISA | Result | Main Stack Never Used (of 12,288 B) |
 |---|---|---|---:|
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **54 passed, 0 failed** | **3,540 B** |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **53 passed, 0 failed** | **3,232 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **54 passed, 0 failed** | **3,628 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **53 passed, 0 failed** | **3,312 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **65 passed, 0 failed** | **3,452 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **64 passed, 0 failed** | **3,120 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **65 passed, 0 failed** | **3,452 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **64 passed, 0 failed** | **3,120 B** |
 
 *(ARM includes one extra hardware check over RISC-V: `LDREX`/`STREX` reservation across virtual memory. All 4 hardware configurations passed with 0 bytes SRAM leaked and ~15 s cold buffered bucketed compaction on SRAM-only Pico 2.)*

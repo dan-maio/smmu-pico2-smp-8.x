@@ -2449,10 +2449,10 @@ void run(const std::string& dir) {
           "single-pass compact flipped B -> A gen=3");
 
     // 5. Power-cut recovery tests:
-    // (a) Corrupt inactive/newer SYMDB_B.IDX -> mount falls back cleanly to valid SYMDB_A.IDX!
-    // (b) Append torn trailing garbage to SYMDB.LOG -> mount recovers prior delta & auto-compacts!
+    // (a) Corrupt inactive/newer SYM{A|R}_B.IDX -> mount falls back cleanly to valid SYM{A|R}_A.IDX!
+    // (b) Append torn trailing garbage to SYM{A|R}.LOG -> mount recovers prior delta & auto-compacts!
     CHECK(sd.add_disk_file_tracked("libvar-arm.lib", dir + "/libvar-arm.lib"), "add libvar");
-    CHECK(db.on_file_saved("libvar-arm.lib"), "log libvar in SYMDB.LOG");
+    CHECK(db.on_file_saved("libvar-arm.lib"), "log libvar in SYM{A|R}.LOG");
     if (auto* logf = sd.find_file(kArmLogFile)) {
         // Append partial/corrupted record simulating power loss mid-write.
         const uint8_t torn[12] = {2u, 0u, 0u, 0u, 0xFFu, 0x00u, 0x00u, 0x00u, 0xDEu, 0xADu, 0xBEu, 0xEFu};

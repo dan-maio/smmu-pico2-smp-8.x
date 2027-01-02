@@ -1,7 +1,7 @@
 ---
 title: "How to Write a New C++ Test for Agy"
 subtitle: "Step by step, in plain English: one library, one app, then the PC, QEMU and the board"
-date: "1 January 2027"
+date: "2 January 2027"
 ---
 
 # 1. The Idea
@@ -210,7 +210,7 @@ If everything is in the header, the library and the app **each get their own cop
 
 ## 5.4 Only the Functions That Somebody Gives
 
-On a PC, a program brings the C++ library with it or finds it on the system. An agy module is built without it (`-nostdlib`), to stay small: `app_work-arm.elf` has 3.4 KB. It can use only what the firmware and the libraries on the card offer, like a menu.
+On a PC, a program brings the C++ library with it or finds it on the system. An agy module is built without it (`-nostdlib`), to stay small: `app_work-arm.elf` has 3.7 KB. It can use only what the firmware and the libraries on the card offer, like a menu.
 
 **Why a missing function in a library is noticed late:** the loader cannot know whether it was forgotten or whether an app should supply it. An app may leave out functions that it never uses. So the loader accepts it, and the program stops only if the function is really called.
 
@@ -409,7 +409,7 @@ app_pair (libpair_a, libpair_b, libpair_c)
 - **Name all of them, or none.** If the app and a library that you did not name have a function with the same name, the one of the app is taken, as a linker does. The linked library stays so in the Flash, also for other apps, until `flash-clear`.
 - `main(argc, argv)` receives **only** `[app, p1, p2, ...]` — library names inside `(...)` are stripped before entering `main`, and unparenthesized parameters are never treated as libraries by the loader.
 
-`app_work` with 47 files to look at opens 5 of them with the name, and 47 without. This is for the first start: later ones take the linked copy from the Flash.
+`app_work` with 47 files to look at opens 5 of them with the name, and 47 without, if there is no symbol database. With the database, which the firmware always makes, it opens 4 files even without the name. This is for the first start: later ones take the linked copy from the Flash.
 
 **The same app may run more than once at the same time.** Each running copy has its own variables in the SRAM, and its code in the Flash holds their addresses, so the Flash keeps one linked copy for each. Up to two of them stay there when they do not run, and the next start links nothing.
 
@@ -664,7 +664,7 @@ You do not build them by hand: `make -C agy-shlib/tests` and CMake do it. Every 
 
 | Kind of module | Options | Which ones |
 |---|---|---|
-| Small C++ | `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics` | `libdsp`, `app_alpha`, `app_beta`, `app_gamma` |
+| Small C++ | `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics` | `libdsp`, `app_alpha`, `app_beta`, `app_gamma`, `app_prod`, `app_cons` |
 | Full C++ | `-fexceptions -frtti -fno-builtin-printf -isystem libcxx/include` | All the others |
 | The C++ library | `libcxx/mk_libcxx.py`, which takes the parts of the compiler's own library | `libcxx` |
 
@@ -681,7 +681,7 @@ A complete command for your own module is in `readme-agy-shared.md`, section 8.
 |---|---|---|
 | PC | `make -C agy-shlib/tests test` | Builds the modules for both processors and runs all PC checks |
 | QEMU | `make -C agy-shlib/tests qemu-test` | Puts the Arm modules on a card image and runs them, without and with PSRAM |
-| QEMU, shell only | `make -C agy-shlib/tests qemu-shell` (or `qemu-shell-psram`) | Boots straight into the interactive `agy-arm:/#` shell without running the test suite |
+| QEMU, shell only | `make -C agy-shlib/tests qemu-shell` (or `qemu-shell-psram`) | Boots straight into the interactive `agy-qemu:/#` shell without running the test suite |
 | Board, shell only | `cmake --preset agy-shell-arm && cmake --build --preset agy-shell-arm` (or `agy-shell-riscv`) | Firmware built with `-DAGY_SHELL_ONLY=ON`: mounts SD, syncs `sym_db`, and drops straight into the UART0 shell without running boot demos or tests |
 | Board, all tests | `.claude/skills/agy-shlib/agy-brd.sh pizero arm` (or `pico2`, `weact`; `riscv`) | Builds the firmware with `-DAGY_BOARD_TEST=ON`, flashes it and reads the result. The firmware writes the modules to the card, runs them and removes the tests again; the examples stay |
 | Board, by hand | Copy the files to the card, then in the shell: `run app_work`, `app_work p1 p2 (libwork)`, or `demo app_var app_var2` for two at once | Execution parameters `p1 ... pn` go to `main()`, while shared libs go inside `(...)`; `app_work (libwork)` is faster than scanning (section 5.8) |

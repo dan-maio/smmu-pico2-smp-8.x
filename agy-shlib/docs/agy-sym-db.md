@@ -22,7 +22,7 @@ A direct diff between both repositories confirms that `agy-shlib/loader/` and `a
 | **List of all libs & apps per symbol** | Maps each symbol name to a contiguous, priority-sorted **posting list** of `(module_id, sym_type, sym_bind)` covering every `.lib` and `.elf` on the SD card that exports it. |
 | **On-SD structure** | **Per-ISA Mini-LSM (Sorted Hash Index + Append-Only Delta Log)** stored in 3 plain 8.3 FAT32 root files per architecture: `SYMA_A.IDX`, `SYMA_B.IDX`, `SYMA.LOG` (ARM `EM_ARM=40`) and `SYMR_A.IDX`, `SYMR_B.IDX`, `SYMR.LOG` (RISC-V `EM_RISCV=243`). Both DBs coexist cleanly on one microSD card. |
 | **Filesystem compatibility** | Uses the existing bare-metal FAT32 driver (`tests/rp2350-unix-lite/fat32.h`) directly via `fat32_fh_*` and `fat32_list_root`; requires **no** FAT32 `rename()` and **no** RTC/`mtime`. |
-| **Firmware + External PC writes** | Firmware saves/deletes update `SYMDB.LOG` immediately; external PC edits are caught automatically via fast mount-time `(name, size, first_clus)` diff plus lazy exact-`CRC32` validation on open. |
+| **Firmware + External PC writes** | Firmware deletes (`rm`) and the files that the board test writes update `SYM{A\|R}.LOG` immediately; external PC edits are caught automatically via fast mount-time `(name, size, first_clus)` diff plus lazy exact-`CRC32` validation on open. |
 | **Last-resort loader fallback** | Preserves `agy::reloc`'s fast resolution path first (runtime → attached libs → resident Flash XIP → CLI-named libs / loading app), querying `sym_db` **last** and picking the first eligible provider. |
 | **Scale & RAM budget** | Optimized for **tens of libs/apps** (scales smoothly to **256 modules per ISA**, with automatic fallback if a card exceeds 256 files). Runtime lookup uses **~4–9 KB RAM** (the module table takes about 3 KB for each 32 modules, only as far as it is needed) and **2–3 SD sector reads**; compaction uses fast single-pass in-RAM merge on PSRAM boards or a **buffered dynamic 4/8/16-bucket streaming merge** (2 KB sequential read buffers + per-bucket in-RAM string pools + 512 B buffered section bursts) on SRAM-only Pico 2. |
 
@@ -108,7 +108,7 @@ SD cards perform I/O in **512-byte sectors** over SPI0 (~0.5–1.2 ms per random
 
 ## 3.1 Why Dual-Hash Keying Beats Raw-String Keys
 
-Rather than sorting or indexing raw variable-length C++ symbol names directly, `agy::sym_db` keys every index record by the **exact same 80-bit composite fingerprint** already used in `agy::reloc::sym_index` (`agy_reloc.cpp:458–485`):
+Rather than sorting or indexing raw variable-length C++ symbol names directly, `agy::sym_db` keys every index record by the **exact same 80-bit composite fingerprint** already used in `agy::reloc::sym_index` (`insert()`, `find()` and `second_hash()` in `loader/agy_reloc.cpp`):
 
 - `hash1 = fnv1a_32(name)` (FNV-1a 32-bit, non-zero)
 - `hash2 = second_hash(name)` (Murmur3-style avalanche mix, independent of FNV-1a)
@@ -235,9 +235,9 @@ static_assert(sizeof(db_posting_rec) == 4);
 } // namespace agy::symdb
 ```
 
-## 4.3 Append-Only Delta Log (`SYMDB.LOG`)
+## 4.3 Append-Only Delta Log (`SYM{A|R}.LOG`)
 
-`SYMDB.LOG` begins with a 32-byte header `{ magic = "SYML", version = 1, base_gen, reserved[5] }` followed by self-framed, CRC32-protected records:
+`SYM{A|R}.LOG` begins with a 32-byte header `{ magic = "SYML", version = 1, machine, base_gen, reserved[5] }` followed by self-framed, CRC32-protected records:
 
 ```text
 Record Type 1 — REC_DEL_MODULE (16 bytes):
@@ -261,7 +261,7 @@ Record Type 2 — REC_ADD_MODULE (variable length):
 
 To keep lookups to **2–3 SD sector reads** with minimal SRAM:
 
-1. **Coarse in-RAM directory (512 bytes):** At mount/compact time, sample 64 evenly spaced `(hash1, hash2)` pivots from `Section 2` (`Sorted Hash Index`).
+1. **Coarse in-RAM directory (64 × 16 = 1,024 bytes):** At mount/compact time, sample 64 evenly spaced `(hash1, hash2)` pivots from `Section 2` (`Sorted Hash Index`).
 2. **Base index probe:**
    - Binary-search the 64 RAM pivots to narrow `Section 2` to a small slice `[lo, hi)` (for 2,000 symbols, only ~32 entries = **640 bytes = 1–2 SD sectors**).
    - Read that slice into the sector cache, locate matching `(hash1, hash2, name_len)`.
@@ -286,7 +286,7 @@ Compaction triggers automatically when `SYM{A|R}.LOG` exceeds a configurable thr
 | Scenario | Unique Symbols | `SYM{A\|R}_*.IDX` on SD | Lookup RAM (`mem_tier::any`) | Compact Peak RAM (SRAM-only / PSRAM) |
 |---|---:|---:|---:|---:|
 | 20 modules (current ARM suite) | ~500 | ~38 KB | ~3.5 KB | ~12 KB / ~40 KB |
-| 60 modules (ARM + `libcxx` + 32-lib suite) | ~2,200 | ~222 KB | ~5.5 KB | ~45 KB / ~260 KB |
+| 62 modules (ARM + `libcxx` + 32-lib suite) | ~2,400 | ~222 KB | ~5.5 KB | ~45 KB / ~260 KB |
 | 130+ modules (incl. `huge-*.elf` stress ELF) | ~8,000 | ~460 KB | ~9.0 KB | ~85 KB (4-bucket) or ~22 KB (16-bucket) / ~650 KB |
 
 ---
@@ -296,8 +296,8 @@ Compaction triggers automatically when `SYM{A|R}.LOG` exceeds a configurable thr
 Because users both save/delete modules via the firmware **and** copy/modify/delete files externally by inserting the microSD card into a PC, `agy::sym_db` uses a **3-layer synchronization model**:
 
 ### Layer 1 — Immediate Firmware Hook (Zero Drift on Firmware Operations)
-- Introduce a firmware module-save API (`sd_save_module(name, data, len)` / `sym_db::on_file_saved(name)`) and wire `sd_remove_cb()` (`rm` in `agy_shell.cpp`) and `board_test.cpp` through it.
-- Every firmware write or delete immediately appends `REC_DEL_MODULE` / `REC_ADD_MODULE` to `SYMDB.LOG` (and auto-compacts if the threshold is crossed).
+- The shell's `rm` calls `on_file_removed(name)` after it deletes a file. The board test calls `on_file_saved(name)` for each module that it writes to the card, and `on_file_removed(name)` for each one that it takes away.
+- Each call immediately appends `REC_DEL_MODULE` / `REC_ADD_MODULE` to `SYM{A|R}.LOG` (and auto-compacts if the threshold is crossed).
 
 ### Layer 2 — Fast Mount-Time Sync (`sym_db::sync_sd()`)
 - Called once right after `fat32_mount(&s_fs)` in `main.cpp` (and on demand via `symdb sync`).
@@ -309,7 +309,8 @@ Because users both save/delete modules via the firmware **and** copy/modify/dele
 
 ### Layer 3 — Lazy Exact-CRC Catch (In-Place Same-Size PC Edits)
 - On the rare chance an external PC overwrites a file **in place** with the exact same byte length and starting cluster, `sd_open_file()` already computes the full IEEE `file_crc` whenever `agy::reloc` opens that candidate module.
-- If `fcrc != db_mod.file_crc`, `agy::reloc` immediately invokes `sym_db::reindex_file(name, src, fsize, fcrc)` and retries the lookup — guaranteeing **100% consistency** with zero mount-time CRC overhead.
+- If that CRC is not the one that `module_crc(name)` gives, `agy::reloc` immediately calls `sym_db::reindex_open_file(name, first_clus, src, size, crc)`, and looks again — guaranteeing **100% consistency** with zero mount-time CRC overhead.
+- If the file that the database names cannot be read, the loader calls `on_file_unreadable(name)`; if the library does not have the symbol after all, `on_file_saved(name)`, which reads the file again.
 - An optional explicit command `symdb sync --crc` performs a full CRC audit of every module on the card.
 - Optional host helper `agy-shlib/tools/mk_symdb.py` (`--isa arm|riscv <out> <files...>`) can also pre-build `SYMA_A.IDX` / `SYMR_A.IDX` on the PC so freshly created SD images boot with a warm DB immediately.
 
@@ -405,6 +406,7 @@ struct sym_db_io {
     bool    (*sync)(void* ctx, void* fh) noexcept = nullptr;
     void    (*close)(void* ctx, void* fh) noexcept = nullptr;
     bool    (*remove)(void* ctx, const char* name) noexcept = nullptr;
+    uint32_t (*file_size)(void* ctx, void* fh) noexcept = nullptr;
     // Reuse loader's cached ELF reader for extracting .symtab/.strtab + CRC32
     bool    (*open_elf)(void* ctx, const char* name, loader::byte_source*& out_src,
                         uint32_t& out_size, uint32_t& out_crc, void*& out_tok) noexcept = nullptr;
@@ -423,6 +425,7 @@ struct lookup_hit {
 };
 
 struct db_stats {
+    uint16_t machine;         // 40 = ARM, 243 = RISC-V
     uint32_t base_gen;
     char     active_base;     // 'A', 'B', or '-'
     uint32_t module_count;
@@ -440,6 +443,7 @@ class sym_db {
 public:
     bool init(const sym_db_io& io, uint16_t machine) noexcept;
     void shutdown() noexcept;
+    bool ready() const noexcept;
     uint16_t machine() const noexcept;
     const char* active_base_filename() const noexcept;
 
@@ -456,6 +460,8 @@ public:
     /// Firmware hooks when a .lib or .elf is saved or deleted on the SD card.
     bool on_file_saved(const char* name) noexcept;
     bool on_file_removed(const char* name) noexcept;
+    void on_file_unreadable(const char* name) noexcept; // Loader: the file cannot be read
+    bool module_crc(const char* name, uint32_t& out_crc) const noexcept;
 
     /// Lazy re-index if loader detects an in-place external CRC mismatch.
     bool reindex_open_file(const char* name, uint32_t first_clus,
@@ -476,6 +482,8 @@ public:
 
     bool compact() noexcept;
     bool rebuild() noexcept;
+    void set_compact_thresholds(uint32_t max_bytes, uint32_t max_ops) noexcept; // For the tests
+    void set_force_bucketed(bool force) noexcept;                               // For the tests
     db_stats stats() const noexcept;
 };
 
@@ -496,15 +504,15 @@ struct loader_config {
 | Command | Behavior |
 |---|---|
 | `symdb` / `symdb status` | Prints target ISA (`ARM`/`RISC-V`), active base (`SYMA_*.IDX` / `SYMR_*.IDX`), generation, module counts (`.lib` + `.elf`), unique symbol count, delta log bytes/ops, lookup hit stats, and compaction count. |
-| `symdb dump` (`list`/`show`) | Displays the complete DB contents on the terminal — header summary, all indexed modules (`#id`, `LIB`/`APP`, size, CRC32), and every exported non-local symbol with its priority-sorted `[L/A][G/W][F/O]` provider list — **pausing every 30 lines** (`-- More (Enter/Space: continue, q: quit) --`). |
-| `symdb find <symbol>` | Queries `sym_db` for the running architecture and prints every `.lib` and `.elf` exporting `<symbol>` along with ISA (`ARM`/`RV32`), binding (`GLOBAL`/`WEAK`), and type (`FUNC`/`OBJ`/`OTH`). |
+| `symdb dump` (`list`/`show`) | Displays the complete DB contents on the terminal — header summary, all indexed modules (`#id`, `LIB`/`APP`, size, CRC32), and every exported non-local symbol with its priority-sorted provider list (`name[LGF]`: library or app, `GLOBAL` or `WEAK`, `F`unction, `O`bject or `?`) — **pausing every 30 lines** (`-- More (Enter/Space: continue, q: quit) --`). |
+| `symdb find <symbol>` | Queries `sym_db` for the running architecture and prints the `.lib` and `.elf` files (up to 16) exporting `<symbol>` along with ISA (`ARM`/`RV32`), binding (`GLOBAL`/`WEAK`), and type (`FUNC`/`OBJ`/`OTH`). |
 | `symdb sync [--crc]` | Runs `sync_sd()` against FAT32 root to index externally added/modified/removed files for the active ISA (`--crc` also catches same-size in-place overwrites). |
 | `symdb compact` | Forces immediate A/B compaction of `SYM{A\|R}.LOG` into the alternate `SYM{A\|R}_{A\|B}.IDX`. |
 | `symdb rebuild` | Rebuilds the active architecture's symbol database cleanly from all matching `.lib` and `.elf` files currently on the SD card. |
 
 ## 7.3 Interactive Shell-Only Startup (Skip Auto-Run Tests)
 
-To boot directly into the interactive UART0 shell (`agy-arm:/#` / `agy-riscv:/#`) after mounting the SD card and syncing `sym_db` — without running boot demos or the board test suite:
+To boot directly into the interactive shell (`agy-arm:/#` / `agy-riscv:/#`) after mounting the SD card and syncing `sym_db` — without running boot demos or the board test suite:
 
 - **RP2350 Hardware (both repositories, CMake `-DAGY_SHELL_ONLY=ON`):**
   ```sh
@@ -562,9 +570,9 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
   - Cold-load SD opens for `app_many` (32 libraries, 16-library cyclic ring): **191 → 126 opens** (65 redundant full-file SPI opens eliminated).
   - Verified simultaneous coexistence of `SYMA_A.IDX` (ARM) and `SYMR_A.IDX` (RISC-V) on the same SD card, single-pass and 16-bucket compaction A/B flips, simulated power-cut recovery (torn WAL tail + corrupted inactive base), external PC add/delete sync, 30-line `symdb dump` pager (`Space` continue + `'q'` quit), and **0 bytes** leaked SRAM.
   - Verified a **full card**: a new library that does not fit makes the database `NOT COMPLETE`, a deleted one is no longer offered, `app_work` still starts (by the search of all libraries), and the next sync with free room completes the database. Verified 75 libraries, so more than one block of the module table, also after a restart.
-- **Live ARM Cortex-M33 QEMU Suite (`make -C agy-shlib/tests qemu-test`, 60 real ARM modules on real `fat32.cpp`):**
-  - **SRAM-only (32 MB VRAM):** **92 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 60 modules, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
-  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **94 passed, 0 failed**, **2,224 bytes** main stack never used.
+- **Live ARM Cortex-M33 QEMU Suite (`make -C agy-shlib/tests qemu-test`, 62 real ARM modules on real `fat32.cpp`):**
+  - **SRAM-only (32 MB VRAM):** **92 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 62 modules and 2,411 symbols, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
+  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **94 passed, 0 failed**, about 2 KB of the main stack never used.
 - **Live RP2350 Hardware Board Self-Test Suite (`-DAGY_BOARD_TEST=ON`, 2 January 2027, verified over OpenOCD SWD on real FAT32 microSD cards holding ~138 coexisting `agy-shlib` + `unix-lite` binaries including `huge-*.elf`):**
 
 | Board | ISA | Result | Main Stack Never Used (of 12,288 B) |

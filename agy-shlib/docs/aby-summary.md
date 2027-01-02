@@ -1,7 +1,7 @@
 ---
 title: "Agy-ShLib Plain-English Summary: With and Without PSRAM"
 subtitle: "Why we built agy-tlb-smmu-symdb-8.x, how single-copy C++ shared libraries and virtual memory work, side-by-side Pico 2 (no PSRAM) vs. RP2350-PiZero (8 MB PSRAM), walkthrough example, and how to use it"
-date: "1 January 2027"
+date: "2 January 2027"
 ---
 
 # 1. The One-Minute Plain-English Picture
@@ -10,8 +10,8 @@ Imagine you have a tiny microcontroller board — a **Raspberry Pi Pico 2** (520
 
 Normally on a microcontroller like the RP2350, that is very hard because the chip has **no hardware MMU** (the silicon block that Linux PCs use to isolate processes and fake huge memory). The **`agy-tlb-smmu-symdb-8.x`** branch solves this cleanly in a minimal runtime of about 12,000 lines (**`agy-shlib/`**) that works in **both** repositories:
 
-- **Without PSRAM** (`/home/dan/Downloads/PICO2/mmu-pico2-smp-8.x`, branch `agy-tlb-smmu-symdb-8.x` based on **patch-free `smp-8.1`**): standard **Pico 2** (4 MB Flash) and **WeAct RP2350B** (16 MB Flash), using only the 520 KB internal SRAM + Flash + microSD.
-- **With 8 MB PSRAM** (`/home/dan/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x`, branch `agy-tlb-smmu-symdb-8.x` based on **patch-free `smp-8.1`**): **Waveshare RP2350-PiZero** (16 MB Flash + **8 MB QMI QSPI PSRAM**), using the exact same code and API to unlock **256 MB virtual memory**, **+128 KB more free SRAM**, PSRAM-backed caches, and **10×–15× faster swap**. Both repos require **zero local patches** — all µOS++ and SCL commits are upstreamed and fetched directly by `scripts/clone-deps.sh`.
+- **Without PSRAM** (`mmu-pico2-smp-8.x`, branch `agy-tlb-smmu-symdb-8.x` based on **patch-free `smp-8.1`**): standard **Pico 2** (4 MB Flash) and **WeAct RP2350B** (16 MB Flash), using only the 520 KB internal SRAM + Flash + microSD.
+- **With 8 MB PSRAM** (`cortex-m33-pico2-smp-8.x`, branch `agy-tlb-smmu-symdb-8.x` based on **patch-free `smp-8.1`**): **Waveshare RP2350-PiZero** (16 MB Flash + **8 MB QMI QSPI PSRAM**), using the exact same code and API to unlock **256 MB virtual memory**, **+128 KB more free SRAM**, PSRAM-backed caches, and **10×–15× faster swap**. Both repos require **zero local patches** — all µOS++ and SCL commits are upstreamed and fetched directly by `scripts/clone-deps.sh`.
 
 > **In one sentence — what `agy-tlb-smmu-symdb-8.x` gives you:**
 > Every shared library is compiled with **ordinary relocation (`-fno-pic -r`)**, stored on the SD card, loaded **one single time in one Flash address**, and shared by **many apps at once** — even when the library and apps define **C++ virtual classes that call into each other in both directions** — while `libtlb_smmu` gives every app tens or hundreds of megabytes of virtual data memory.
@@ -24,13 +24,13 @@ The earlier full Unix-like prototype (`RP2350-UnixMixt`) proved that a Software 
 
 | Problem in the Full Unix-Like OS | Plain-English Impact | How `Agy-ShLib` Fixes It |
 |---|---|---|
-| **1. Too big (~13,300 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **204–247 KB firmware image** (about 12,000 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
+| **1. Too big (~13,300 lines in `main.cpp`)** | Full Unix shell, terminal multiplexer, dual-ISA hot-swap supervisors (`rv_sup`/`arm_sup`), and 64 embedded test apps took >1 MB of Flash and most of SRAM. | Trimmed to a **204–248 KB firmware image** (about 12,000 lines), opening **3.5 MB** Flash store on Pico 2 and **15.5 MB** on RP2350-PiZero! |
 | **2. Shared libraries were copied over and over** | On no-PSRAM boards, ordinary `.lib` files were linked separately inside *every* app that used them — wasting Flash and relinking time. | **Single-copy by default (`FK_SHLIB`):** every `.lib` links **once** in **one** Flash location and is reused by every app. |
 | **3. Libraries couldn't freely call back into apps** | A single-copy shared library (`FK_LIBSHARE`) could not import symbols from a main app (e.g., subclassing an app's C++ virtual base class or calling an app-implemented method). | **Adaptive SRAM Veneers** let one Flash copy of a library call into *any* active app — even multiple apps concurrently — with zero Flash rewrites! |
 | **4. Slow linear symbol search & missing C++ ODR rules** | `scl::reloc` scanned `.symtab` linearly on every external reference and treated weak (`STB_WEAK`) and strong (`STB_GLOBAL`) C++ symbols identically. | **Unified FNV-1a Symbol Index** resolves symbols in **1 to 2 probes ($O(1)$)** and enforces `STB_GLOBAL > STB_WEAK` canonical C++ vtable/RTTI rules. |
 | **5. Rigid static SRAM slices** | Fixed `.bss` arrays (like a 24 KB region permanently reserved for *idle* cached apps' globals) wasted scarce SRAM. | **One unified dynamic memory manager (`mem_mgr`)** dynamically balances SRAM between apps and elastic TLB frames — and automatically plugs in 8 MB PSRAM when present! |
 
-![Comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](../docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
+![Comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](../../docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
 
 ---
 
@@ -86,15 +86,15 @@ Whenever an app or library calls `tlb_vmalloc(2 * 1024 * 1024)` (for example, a 
 
 ## 3.6 With PSRAM vs. Without PSRAM — Side-by-Side Comparison
 
-![Unified dynamic memory manager: Base Pico 2 (no PSRAM) vs. RP2350B + 8 MB PSRAM](../docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
+![Unified dynamic memory manager: Base Pico 2 (no PSRAM) vs. RP2350B + 8 MB PSRAM](../../docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
 
 Both branches run the **exact same `agy-shlib/` architecture**, automatically adapting to the hardware:
 
 | Feature | Without PSRAM (`mmu-pico2-smp-8.x`, Pico 2 / WeAct) | With 8 MB PSRAM (`cortex-m33-pico2-smp-8.x`, Waveshare RP2350-PiZero) |
 |---|---|---|
 | **QSPI Flash / XIP Store** | 4 MB Flash → **3.5 MB** store (Pico 2) / 16 MB → **15.5 MB** (WeAct) | 16 MB Flash → **15.5 MB** persistent XIP store |
-| **Firmware Flash Size (measured)** | **168.4 KB** ARM / **209.1 KB** RISC-V | **169.7 KB** ARM / **210.8 KB** RISC-V |
-| **Tier 0 Dynamic SRAM Arena (measured)** | **264 KB** ARM (`66` elastic frames) / **240 KB** RISC-V (`60` frames) | **392 KB** ARM (`98` elastic frames) / **364 KB** RISC-V (`91` frames) — **+128 KB reclaimed!** |
+| **Firmware Flash Size (measured)** | **204 KB** ARM / **246 KB** RISC-V | **206 KB** ARM / **248 KB** RISC-V |
+| **Tier 0 Dynamic SRAM Arena (measured)** | **256 KB** ARM (`64` elastic frames) / **228 KB** RISC-V (`57` frames) | **384 KB** ARM (`96` elastic frames) / **356 KB** RISC-V (`89` frames) — **+128 KB reclaimed!** |
 | **L2 Page Tables (2 KB each)** | 48 tables (**96 KB SRAM**) → **32 MB VRAM** | 256 tables (**512 KB PSRAM** @ `0x11000000`, 0 B SRAM!) → **256 MB VRAM** |
 | **Fixed Shared-Lib VA Window** | **4 MB** (`0x61B00000`–`0x61EFFFFF`) | **15 MB** (`0x6F000000`–`0x6FEFFFFF`) |
 | **Swap Bitmap (1 GB max)** | 32 KB in SRAM | 32 KB at top of PSRAM (`0x117F8000`, **0 B SRAM!**) |
@@ -108,7 +108,7 @@ Both branches run the **exact same `agy-shlib/` architecture**, automatically ad
 
 The included example (`agy-shlib/examples/`) demonstrates **every cross-module C++ virtual pattern at once** using **ONE single Flash copy** of `libdsp`:
 
-![Reciprocal C++ virtual classes across one single-copy shared library and main apps](../docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
+![Reciprocal C++ virtual classes across one single-copy shared library and main apps](../../docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
 
 ## The Cast of Characters (All Stored on the SD Card)
 
@@ -171,7 +171,7 @@ What this single command builds and verifies:
 ### On Waveshare RP2350-PiZero (8 MB PSRAM — `cortex-m33-pico2-smp-8.x`)
 
 ```sh
-cd /home/dan/Downloads/cortex-m33/cortex-m33-pico2-smp-8.x/agy-shlib
+cd cortex-m33-pico2-smp-8.x/agy-shlib
 
 # ARM Cortex-M33 SMP (16 MB Flash, 8 MB PSRAM, 256 MB VRAM)
 cmake --preset agy-arm   && cmake --build --preset agy-arm
@@ -187,12 +187,12 @@ cmake --preset agy-shell-riscv && cmake --build --preset agy-shell-riscv
 Outputs, in the main folder of the repository:
 
 - Firmware ELF: `build/agy-arm/agy-shlib-arm.elf` (or `build/agy-riscv/agy-shlib-riscv.elf`)
-- SD-card files: `build/agy-arm/sdcard/{libdsp-arm.lib, app_alpha-arm.elf, app_beta-arm.elf, app_gamma-arm.elf}`, and the larger C++ example `{libbroker-arm.lib, libcompute-arm.lib, app_mt_cpp-arm.elf, app_mt_cpp2-arm.elf}`, and the C++ library `libcxx-arm.lib`
+- SD-card files: `build/agy-arm/sdcard/{libdsp-arm.lib, app_alpha-arm.elf, app_beta-arm.elf, app_gamma-arm.elf}`, and the larger C++ example `{libbroker-arm.lib, libcompute-arm.lib, app_mt_cpp-arm.elf, app_mt_cpp2-arm.elf}`, the shared-memory example `{app_prod-arm.elf, app_cons-arm.elf}`, and the C++ library `libcxx-arm.lib`
 
 ### On Standard Pico 2 / WeAct RP2350B (No PSRAM — `mmu-pico2-smp-8.x`)
 
 ```sh
-cd /home/dan/Downloads/PICO2/mmu-pico2-smp-8.x/agy-shlib
+cd mmu-pico2-smp-8.x/agy-shlib
 
 cmake --preset agy-arm       && cmake --build --preset agy-arm       # Pico 2 ARM (4 MB Flash)
 cmake --preset agy-riscv     && cmake --build --preset agy-riscv     # Pico 2 RISC-V (4 MB Flash)
@@ -208,8 +208,9 @@ cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm # Optional 
 4. At boot, the firmware initializes `mem_mgr` (auto-detecting 8 MB PSRAM when present), starts `libtlb_smmu` + Core 1 SMP, mounts FAT32, initializes the Flash XIP store, auto-runs `app_alpha`, `app_beta`, `app_gamma`, `app_alpha` again from the Flash, then `app_mt_cpp` and `app_mt_cpp2`, and prints its status. With only `libdsp` and its three apps on the card, on a PSRAM board:
    ```text
    === Agy-ShLib Status (RP2350 + 8 MB QMI PSRAM) ===
-     Tier 0 SRAM : 392 KB total, ... pages lent (TLB floor 16)
-     Tier 1 PSRAM: ACTIVE (8 MB QMI) @ 125 MHz (dyn pool .../1024 KB, L2 512 KB -> 256 MB VRAM, swap 6112 KB)
+     Tier 0 SRAM : 384 KB total, ... pages lent (TLB floor 16)
+     Tier 1 PSRAM: ACTIVE (8 MB QMI) @ 125 MHz (dyn pool .../1024 KB, L2 512 KB -> 256 MB VRAM, ipc 512 KB, swap 6112 KB)
+     Direct SHM  : 512 KB (PSRAM @ 0x11180000, 0 B used, 0 segs)
      Tiered Swap : PSRAM fast R=... W=... | SD cold R=... W=...
      Flash XIP   : 15872 KB store, ..., 1 shlibs (1-copy), 3 apps
      Loader      : shlib links=1 hits=3 | app links=3 hits=1 | veneers=3 (A=3 B=0)

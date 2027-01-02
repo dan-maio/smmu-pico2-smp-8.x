@@ -292,12 +292,12 @@ void finalize_hits(lookup_hit* hits, uint32_t& nhits) noexcept {
 struct raw_entry {
     uint32_t hash1;
     uint32_t hash2;
-    uint32_t src_off;   ///< Byte offset of name in old base file OR in SYMDB.LOG
+    uint32_t src_off;   ///< Byte offset of name in old base file OR in SYM{A|R}.LOG
     uint16_t name_len;
     uint16_t module_id;
     uint8_t  sym_type;
     uint8_t  sym_bind;
-    uint8_t  from_log;  ///< 0 = old base file, 1 = SYMDB.LOG
+    uint8_t  from_log;  ///< 0 = old base file, 1 = SYM{A|R}.LOG
     uint8_t  tier;      ///< posting_tier(kind, sym_bind)
 };
 static_assert(sizeof(raw_entry) == 20);
@@ -423,7 +423,7 @@ bool sym_db::init(const sym_db_io& io, uint16_t machine) noexcept {
     (void)load_base();
     (void)load_log();
 
-    // If a previous power cut left a torn trailing record in SYMDB.LOG, compact cleanly now
+    // If a previous power cut left a torn trailing record in SYM{A|R}.LOG, compact cleanly now
     // so subsequent appends start from a pristine log file.
     if (log_had_torn_tail_) {
         (void)compact();
@@ -1280,7 +1280,7 @@ bool sym_db::compact() noexcept {
     }
     if (!ok) return false;
 
-    // Switch active base & reload clean state, then truncate SYMDB.LOG to new generation.
+    // Switch active base & reload clean state, then truncate SYM{A|R}.LOG to new generation.
     if (!load_base()) {
         complete_ = false;
         return false;

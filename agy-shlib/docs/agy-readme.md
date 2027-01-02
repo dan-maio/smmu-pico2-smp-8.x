@@ -50,7 +50,7 @@ cmake --build ../build/agy-shell-weact-arm
 
 ## 2.2 QEMU Cortex-M33 Interactive Shell Only (No Hardware Needed)
 
-Boots emulated Cortex-M33 silicon (`mps2-an505`) with a real FAT32 microSD image straight into `agy-arm:/# ` without running the automated QEMU test suite (**press `Ctrl-A` then `X` to exit QEMU**):
+Boots emulated Cortex-M33 silicon (`mps2-an505`) with a real FAT32 microSD image straight into `agy-qemu:/# ` without running the automated QEMU test suite (**type `quit`, or press `Ctrl-A` then `X`, to leave QEMU**):
 
 ```sh
 # SRAM-only (32 MB VRAM) interactive shell
@@ -212,17 +212,17 @@ sync && sudo umount /mnt/rp2350sd
 | `demo [app1 app2]` | Concurrent SMP two-app demo (defaults to `app_alpha` + `app_beta`; try `demo app_mt_cpp app_mt_cpp2`) proving single-copy `.lib` sharing and Mode A → Mode B veneers |
 | `ps` | Show active & background jobs (`PID`, `ASID`, `STATE`, `LIBS`, `CODE_XIP`, `NAME`) |
 | `libs` | Inspect single-copy Flash XIP libraries (`refcount`, CoW VA) and Adaptive SRAM Import Veneer slots |
-| `mem` | Print SRAM arena, PSRAM, tiered swap, Flash XIP store, and loader telemetry |
+| `mem` (or `status`) | Print SRAM arena, PSRAM, tiered swap, Flash XIP store, and loader telemetry |
 | `symdb` / `symdb status` | Print active ISA (`ARM`/`RISC-V`), active base file (`SYMA_*.IDX` / `SYMR_*.IDX`), generation, indexed `.lib`/`.elf` counts, unique symbols, delta log bytes, lookups/hits, compactions, and the **state**: `complete`, or `NOT COMPLETE` (the card is full or cannot be read: the loader then searches all libraries itself) |
-| `symdb dump` (`list`/`show`) | Display the entire symbol database (modules + every exported non-local symbol with its `[L/A][G/W][F/O]` provider list) **pausing every 30 lines** (`Enter`/`Space` to continue, `q` to quit) |
-| `symdb find <symbol>` | List every `.lib` and `.elf` exporting `<symbol>` for the active ISA, priority-ordered (`LIB+GLOBAL > LIB+WEAK > APP+GLOBAL > APP+WEAK`) |
+| `symdb dump` (`list`/`show`) | Display the entire symbol database (modules + every exported non-local symbol with its provider list, for example `name[LGF]`) **pausing every 30 lines** (`Enter`/`Space` to continue, `q` to quit) |
+| `symdb find <symbol>` | List the `.lib` and `.elf` files (up to 16) exporting `<symbol>` for the active ISA, priority-ordered (`LIB+GLOBAL > LIB+WEAK > APP+GLOBAL > APP+WEAK`) |
 | `symdb sync [--crc]` | Synchronize the database with external PC edits on the SD card (`--crc` forces full CRC32 verification of every module: needed after a change on the PC that keeps the size and the place of a file) |
 | `symdb compact` | Force immediate A/B compaction of `SYM{A\|R}.LOG` into the alternate `SYM{A\|R}_{A\|B}.IDX` |
 | `symdb rebuild` | Delete and cleanly rebuild the active ISA's symbol database from all matching `.lib` and `.elf` files on the card |
 | `flash-clear` | Format the persistent Flash XIP store and reset the loader cache (refused while apps are active) |
-| `clear` / `help` | Clear terminal screen or print shell help |
+| `clear` / `help` (or `?`) | Clear terminal screen or print shell help |
 
-**Provider tags shown by `symdb dump`:** `[L/A]` = Library (`.lib`) or App (`.elf`), `[G/W]` = `STB_GLOBAL` or `STB_WEAK`, `[F/O/N]` = `STT_FUNC`, `STT_OBJECT`, or `STT_NOTYPE`.
+**Provider tags shown by `symdb dump`:** three letters in one pair of brackets, as in `libwork-arm.lib[LGF]`. First letter: `L` = library (`.lib`), `A` = app (`.elf`). Second: `G` = `STB_GLOBAL`, `W` = `STB_WEAK`. Third: `F` = `STT_FUNC`, `O` = `STT_OBJECT`, `?` = any other type.
 
 ---
 
@@ -231,8 +231,8 @@ sync && sudo umount /mnt/rp2350sd
 | Suite / Board | Architecture | Result | Notes |
 |---|---|---|---|
 | **Host PC (`make -C agy-shlib/tests test`)** | ARM + RISC-V `ET_REL` | **1,695 passed, 0 failed** | Identical in both repos; includes `agy_shm` (2 KB & 512 KB), `spawn`/`wait`/`kill`/`shm`, `app_prod`/`app_cons`, and `sym_db` (`app_work` **37 → 4**, `app_many` **191 → 126**) |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **92 passed, 0 failed** | Real `fat32.cpp` SD image + **2 KB Direct SHM** + 32 MB VRAM; **2,076 B** stack never used |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **94 passed, 0 failed** | **512 KB Direct SHM** + 256 MB VRAM + Tiered Swap; **2,224 B** stack never used |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **92 passed, 0 failed** | Real `fat32.cpp` SD image + **2 KB Direct SHM** + 32 MB VRAM; about 2 KB of the main stack never used |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **94 passed, 0 failed** | **512 KB Direct SHM** + 256 MB VRAM + Tiered Swap; about 2 KB of the main stack never used |
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **65 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,452 B** (of 12,288 B) |
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **64 passed, 0 failed** | **2 KB Direct SHM** + `spawn`/`kill`/`shm` IPC; main stack never used: **3,120 B** (of 12,288 B) |
 | **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **65 passed, 0 failed** | **512 KB Direct SHM** (`0x11180000`) + `spawn`/`kill`/`shm` IPC; main stack never used: **3,452 B** (of 12,288 B) |
@@ -249,4 +249,4 @@ sync && sudo umount /mnt/rp2350sd
 - **`agy-shared-lib.md` / `agy-shared-lib.pdf`** — Deep architectural specification of single-copy `ET_REL` shared libraries, Adaptive SRAM Veneers, `libtlb_smmu`, and 5-layer caching.
 - **`aby-summary.md` / `aby-summary.pdf`** — Plain-English executive summary with and without PSRAM.
 - **`cpp-agy.md` / `cpp-agy.pdf`** — Writing new C++ modules/tests, rules/limits, and full test inventory.
-- **`agy-shlib/README.md`** — Concise developer overview inside `agy-shlib/`.
+- **`agy-shlib/README.md` / `README.pdf`** — The full guide from cloning to running: PC, QEMU, SD card, board; the shell only, all tests, or one chosen test; every shell command with examples.

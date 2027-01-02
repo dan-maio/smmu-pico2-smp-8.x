@@ -1,7 +1,7 @@
 ---
 title: "Agy-ShLib: Minimal Single-Copy Shared Libraries & Extended Virtual Memory on Pico 2"
 subtitle: "Analysis of RP2350-UnixMixt (tlb-smmu + scl::reloc) and architecture of a minimal, relocation-only, bidirectional C++ shared-library runtime with caching, dynamic SRAM, and PSRAM extension"
-date: "1 January 2027"
+date: "2 January 2027"
 ---
 
 # 1. Executive Summary & Design Goals
@@ -56,7 +56,7 @@ A direct audit of the repository's source code (`tlb_smmu/`, `tests/rp2350-unix-
 
 ## 2.3 What to Keep vs. What to Drop
 
-![Architecture comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](../docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
+![Architecture comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](../../docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
 
 | Keep (Proven High-Value Core) | Drop (Unnecessary Complexity for Minimal Project) |
 |---|---|
@@ -74,13 +74,13 @@ A direct audit of the repository's source code (`tlb_smmu/`, `tests/rp2350-unix-
 1. **`mem_mgr` (Unified Dynamic Memory Manager):** Owns all free internal SRAM as one dynamic 4 KB-page-backed pool (with elastic TLB frame lending) and seamlessly activates Tier 1 external PSRAM if detected at boot.
 2. **`tlb_smmu` (Extended Virtual Data & Isolated Library Globals):** Supplies 32 MB (SRAM-only) or 256 MB (PSRAM-extended) virtual memory per app (`tlb_vmalloc`/`tlb_mmap`), plus the fixed virtual window (`0x61B00000`–`0x61EFFFFF`) that gives single-copy shared libraries isolated per-app writable globals.
 3. **`sd_fat_cache` (FAT32 + Sector Cache):** Reads `.elf` and `.lib` files from the main folder of Partition 1 (subfolders are not searched) through a dynamic 4–8 KB sector LRU cache, and shares the card with the raw swap of Partition 2 under one lock (`SIO spinlock 30`). The shell can list and delete files.
-4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (204–247 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
+4. **`flash_store` (Persistent Single-Copy XIP Store):** Manages QSPI Flash above the tiny kernel (204–248 KB kernel leaves **~3.5 MB** Flash store on a 4 MB Pico 2 — 3.5× larger than UnixMixt's 1 MB store! — or **~15.5 MB** on a 16 MB WeAct board). Stores only two object kinds:
    - **`FK_SHLIB`** — **one single linked copy** per shared library (`.text` + `.rodata` + sorted `.ARM.exidx` + hashed export table + external-import veneer list + 4 KB-aligned `.data`/`.bss` template).
    - **`FK_APP`** — one linked copy per main app (`.text` + `.rodata` + sorted `.ARM.exidx` + export table + initial globals template).
 5. **`agy::reloc` (New Bidirectional Single-Copy Loader + Minimal C++ Runtime):** Extends `scl::reloc` with the Unified Hashed Symbol Index, ODR strong/weak resolution, Adaptive SRAM Veneers, and a minimal exported C/C++ runtime (`malloc`/`free`, `operator new`/`delete`, `__cxa_pure_virtual`, `__cxa_atexit`, `__cxa_guard_*`, optional EHABI/DWARF unwinder, `tlb_*`, `printf`).
 
 > **Why Flash headroom jumps 3.5× on a 4 MB Pico 2.**
-> Dropping the 64 embedded seed files, dual-ISA supervisors (`rv_sup_xip`), and Unix shell shrinks the firmware image from ~1.0–3.0 MB down to **about 210 KB or less**, opening **~3.5 MB** of persistent QSPI Flash store even on the cheapest standard 4 MB Raspberry Pi Pico 2!
+> Dropping the 64 embedded seed files, dual-ISA supervisors (`rv_sup_xip`), and Unix shell shrinks the firmware image from ~1.0–3.0 MB down to **about 204 KB (ARM) or 246 KB (RISC-V)**, opening **~3.5 MB** of persistent QSPI Flash store even on the cheapest standard 4 MB Raspberry Pi Pico 2!
 
 ---
 
@@ -92,7 +92,7 @@ This section details the core technical design that satisfies **all three constr
 2. Load every shared library **one time, in one place** (one Flash XIP extent).
 3. Allow **every app and every shared library to use external symbols of each other** — including reciprocal C++ virtual classes.
 
-![agy::reloc single-copy loading pipeline and Adaptive SRAM Veneers](../docs/figures/agy_shared_lib/02_single_copy_loader_pipeline.svg){width=100%}
+![agy::reloc single-copy loading pipeline and Adaptive SRAM Veneers](../../docs/figures/agy_shared_lib/02_single_copy_loader_pipeline.svg){width=100%}
 
 ## 4.1 Pure Relocation Build Rules (Apps & Shared Libraries)
 
@@ -302,7 +302,7 @@ Limits: 16 apps at a time, 32 libraries per app (64 in use, 16 deep), 512 functi
 
 This complete example demonstrates **every direction of cross-module C++ virtual dispatch and external symbol sharing** using **one single Flash copy** of `libdsp-arm.lib` shared by **two independent main apps** (`app_alpha-arm.elf` and `app_beta-arm.elf`), while also using **`tlb-smmu`** to process a **2 MB floating-point signal buffer** that is nearly 4× larger than the Pico 2's entire 520 KB SRAM!
 
-![Reciprocal C++ virtual classes across one single-copy shared library and two main apps](../docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
+![Reciprocal C++ virtual classes across one single-copy shared library and two main apps](../../docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
 
 ## 5.1 Shared Interface Header (`dsp_iface.hpp`)
 
@@ -523,7 +523,7 @@ Copy `libdsp-arm.lib`, `app_alpha-arm.elf`, and `app_beta-arm.elf` onto the micr
 
 Because microSD (SPI0) reads take milliseconds and Flash programming takes ~81 ms per 4 KB sector, `Agy-ShLib` places a minimal, targeted cache in front of every slow boundary:
 
-![Five-layer caching hierarchy in Agy-ShLib](../docs/figures/agy_shared_lib/05_five_cache_hierarchy.svg){width=100%}
+![Five-layer caching hierarchy in Agy-ShLib](../../docs/figures/agy_shared_lib/05_five_cache_hierarchy.svg){width=100%}
 
 | Cache | Location & Size | What It Accelerates | Measured / Expected Impact |
 |---|---|---|---|
@@ -544,12 +544,12 @@ Because microSD (SPI0) reads take milliseconds and Flash programming takes ~81 m
 
 Instead of carving 520 KB SRAM into five rigid `.bss` arrays at compile time, `Agy-ShLib` initializes one **Unified Dynamic Memory Manager (`mem_mgr`)** right after kernel `.data`/`.bss` and boot stack (about 120 KB on ARM and 144–148 KB on RISC-V without the L2 tables and the bitmap, 12 KB of it the main stack; ~446 KB in UnixMixt):
 
-- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **264 KB (ARM) or 240 KB (RISC-V) of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
+- **Base Pico 2 (no PSRAM):** After reserving the 48-table L2 pool (96 KB) and 32 KB swap bitmap (which can optionally be trimmed to match the actual SD swap partition size!), **256 KB (ARM) or 228 KB (RISC-V) of contiguous SRAM** enters `mem_mgr` as a single 4 KB-page-granular arena:
   - **Bottom-up allocations (short-lived & variable-size):** App heaps, stacks, C++ objects, Adaptive SRAM Veneer slabs, temporary linker symbol hash table, FAT32 sector cache.
-  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 66 frames = 264 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
+  - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 64 frames = 256 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
 - **No moving blocks, low fragmentation:** Because RP2350 SRAM has no hardware remapping, opposing-ends placement (small/long-lived veneer & runtime allocations at one end, 4 KB TLB frames & large app blocks at the other) avoids heap fragmentation without needing compaction.
 
-![Unified dynamic memory manager: Pico 2 SRAM-only vs. RP2350B + 8 MB PSRAM](../docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
+![Unified dynamic memory manager: Pico 2 SRAM-only vs. RP2350B + 8 MB PSRAM](../../docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
 
 ## 8.2 Automatic Runtime Extension to PSRAM Boards (Tier 1)
 
@@ -559,7 +559,7 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 |---|---|---|
 | **L2 / L1 / VMA Page Tables** | 48 × 2 KB = **96 KB SRAM** (32 MB VRAM) | 256 × 2 KB = **512 KB PSRAM @ `0x11000000`** → **256 MB VRAM** & **+96 KB SRAM freed!** |
 | **Swap Bitmap** | 32 KB in SRAM (or partition-sized) | **32 KB in PSRAM** → **+32 KB SRAM freed!** |
-| **Dynamic SRAM Arena (Tier 0)** | **264 KB** ARM (66 elastic TLB frames) / **240 KB** RISC-V (60) | **392 KB** ARM (98 elastic TLB frames) / **364 KB** RISC-V (91), on the RP2350-PiZero |
+| **Dynamic SRAM Arena (Tier 0)** | **256 KB** ARM (64 elastic TLB frames) / **228 KB** RISC-V (57) | **384 KB** ARM (96 elastic TLB frames) / **356 KB** RISC-V (89), on the RP2350-PiZero |
 | **Swap Backend** | Tier-2 only: SPI0 microSD (~1.2–2.0 ms) | **2-Tier (`tlb_backend_tiered_init`)**: ~5.97 MB PSRAM Tier-1 (~130 µs DMA) → 1 GB SD Tier-2 |
 | **Spill Heap & Linker Workspace** | SRAM only | Tier 0 SRAM first, transparently spills to **Tier 1 PSRAM** (`mem_tier::any`) |
 | **Shared-Lib Writable Globals** | Fixed-VA CoW in `tlb-smmu` (`0x61B01000+`) | Fixed-VA CoW in `tlb-smmu` (`0x6F001000+`) |
@@ -568,10 +568,10 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 
 | Target / Verification Suite | Measured Result |
 |---|---|
-| **Pico 2 ARM (`agy-arm` / `agy-shell-arm`)** | **203.8 KB** Flash (`agy-shell-arm`, leaving **3.5 MB** XIP store), **264 KB** SRAM arena (66 frames) |
-| **Pico 2 RISC-V (`agy-riscv` / `agy-shell-riscv`)** | **245.2 KB** Flash (`agy-shell-riscv`, leaving **3.5 MB** XIP store), **240 KB** SRAM arena (60 frames) |
+| **Pico 2 ARM (`agy-arm` / `agy-shell-arm`)** | **204.1 KB** Flash (`agy-shell-arm`, leaving **3.5 MB** XIP store), **256 KB** SRAM arena (64 frames) |
+| **Pico 2 RISC-V (`agy-riscv` / `agy-shell-riscv`)** | **245.5 KB** Flash (`agy-shell-riscv`, leaving **3.5 MB** XIP store), **228 KB** SRAM arena (57 frames) |
 | **PC test suite (`make -C agy-shlib/tests test`)** | **1,695 passed, 0 failed** (including persistent per-ISA Mini-LSM `sym_db`: 37 → 4 SD opens on `app_work`, 191 → 126 on `app_many`) |
-| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **92 passed, 0 failed** (SRAM only), **94 passed, 0 failed** (8 MB PSRAM, 2,224 B stack never used); plus interactive `qemu-shell` / `qemu-shell-psram` |
+| **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **92 passed, 0 failed** (SRAM only), **94 passed, 0 failed** (8 MB PSRAM, about 2 KB of the main stack never used); plus interactive `qemu-shell` / `qemu-shell-psram` |
 | **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V (2 Jan 2027)** | ARM **65 passed, 0 failed** (stack headroom **3,452 B**), RISC-V **64 passed, 0 failed** (stack headroom **3,120 B**) — including live `sym_db` sync & buffered bucketed compaction on real FAT32 microSD |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
@@ -603,31 +603,33 @@ If ported in the future to an MCU with **external SDRAM** (e.g., STM32H7/RP-next
 
 # 9. Minimal Project Structure & Bring-Up Roadmap
 
-## 9.1 Repository Layout (`core/` and `loader/`: about 7,600 Lines)
+## 9.1 Repository Layout (`core/` and `loader/`: about 12,000 Lines)
 
 ```text
 agy-shlib/
-├── *.md, *.pdf                  # All Agy-ShLib documents
+├── README.md, README.pdf        # The guide from cloning to running
+├── docs/                         # All other Agy-ShLib documents (md and PDF)
 ├── CMakeLists.txt, CMakePresets.json   # One ISA per build
 ├── core/
-│   ├── main.cpp                  # Boot, board hooks, app launcher (~590 lines)
-│   ├── agy_shell.{hpp,cpp}       # UART0 shell (~590)
+│   ├── main.cpp                  # Boot, board hooks, app jobs, app launcher (~1,110 lines)
+│   ├── agy_shell.{hpp,cpp}       # UART0 shell (~1,340)
 │   ├── mem_mgr.{hpp,cpp}         # Dynamic SRAM + optional PSRAM tier (~360)
 │   ├── flash_store.{hpp,cpp}     # Dual-directory FK_SHLIB / FK_APP XIP store (~590)
-│   ├── sd_fat_cache.{hpp,cpp}    # Sector LRU cache over fat32.cpp (~230)
-│   ├── sym_db.{hpp,cpp}          # Per-ISA Mini-LSM SD symbol database (SYMA/SYMR)
-│   ├── cpp_runtime.{hpp,cpp}     # Exported functions, unwind hooks, threads (~1,110)
+│   ├── sd_fat_cache.{hpp,cpp}    # Sector LRU cache over fat32.cpp (~250)
+│   ├── sym_db.{hpp,cpp}          # Per-ISA Mini-LSM SD symbol database (~2,510)
+│   ├── agy_shm.{hpp,cpp}         # Named memory segments shared by apps (~380)
+│   ├── cpp_runtime.{hpp,cpp}     # Exported functions, unwind hooks, threads (~1,180)
 │   ├── app_heap.{hpp,cpp}        # A heap and an atexit list for each app (~280)
 │   ├── atomic_rt.{hpp,cpp}       # std::atomic and the counters of shared_ptr (~290)
 │   ├── wait_list.{hpp,cpp}       # Waiting threads: atomic::wait, semaphores (~110)
 │   └── rt_memory, timed_wait, tlb_tables (.hpp)   # Small helpers (~90)
 ├── loader/
 │   ├── agy_reloc.{hpp,cpp}       # Symbol index, linking, caches, attachment
-│   └── veneer_emit.hpp           # SRAM veneer code (loader/ in all: ~3,400)
+│   └── veneer_emit.hpp           # SRAM veneer code (loader/ in all: ~3,510)
 ├── libcxx/                       # libcxx.lib: symbols.txt, mk_libcxx.py, headers
 ├── stdcpp/                       # StateOS stdc++ package, unchanged
 ├── ld/                           # Linker scripts of the firmware and the modules
-├── examples/                     # libdsp, libbroker, libcompute and the five apps
+├── examples/                     # libdsp, libbroker, libcompute and the seven apps
 ├── tools/                        # mk_symdb.py offline per-ISA SYMA/SYMR builder
 └── tests/
     ├── test_agy_loader.cpp       # PC tests with real ARM and RISC-V modules

@@ -19,7 +19,7 @@ This document specifies two tightly integrated runtime additions for **`Agy-ShLi
    - Adds a dedicated **zero-trap direct physical Shared RAM** region shared by all concurrent apps on Core 0 and Core 1:
      - **Non-PSRAM (Pico 2 / WeAct):** **2 KB** (`2,048 B`) in Tier 0 internal SRAM (~8 ns native access, native hardware atomics).
      - **PSRAM (RP2350-PiZero / `agy-psram-arm`):** **0.5 MB (`512 KB`, `524,288 B`)** in QMI PSRAM at **`0x11180000`–`0x111FFFFF`**, shifting `TLB_PSRAM_SWAP_OFF` from `0x180000` to **`0x200000`** (leaving **`~5.97 MB`** of fast Tier-1 PSRAM DMA swap).
-   - Exposes **both** raw flat access (`agy_shm_base()`, `agy_shm_size()`) **and** POSIX-like 32-byte-aligned named sub-segments inside that region (`agy_shm_open`, `agy_shm_close`, `agy_shm_unlink`, `agy_shm_stat`, `agy_shm_list`), plus the interactive **`shm`** shell command (`shm`, `shm rm <name>`, `shm clear`).
+   - Exposes **both** raw flat access (`agy_shm_base()`, `agy_shm_size()`) **and** POSIX-like 32-byte-aligned named sub-segments inside that region (`agy_shm_open`, `agy_shm_close`, `agy_shm_unlink`, names of up to 23 characters), plus the interactive **`shm`** shell command (`shm`, `shm rm <name>`, `shm clear`).
    - Also exports **`libtlb_smmu`'s existing virtual 1 MB SHM** (`tlb_shm_open`, `tlb_shm_close`, `tlb_shm_unlink`) in `cpp_runtime.cpp` (`AGY_EXP`) so existing `rp2350-unix-lite`-style virtual SHM apps work out of the box alongside the fast direct Shared RAM.
 
 3. **Example Producer/Consumer IPC Apps (`app_prod` + `app_cons`):**
@@ -32,7 +32,7 @@ This document specifies two tightly integrated runtime additions for **`Agy-ShLi
 | **Direct Shared RAM latency** | **~8 ns** (native SRAM, 0 TLB traps) | **~40 ns** (cached QMI PSRAM, 0 TLB traps) |
 | **Named sub-segments (`agy_shm_*`)** | Up to 16 segments, 32 B alignment | Up to 16 segments, 32 B alignment |
 | **Virtual SHM (`tlb_shm_*`, 4 KB pages)** | Top 1 MB VRAM (`0x61F00000–0x61FFFFFF`) | Top 1 MB VRAM (`0x6FF00000–0x6FFFFFFF`) |
-| **Tier-1 PSRAM DMA swap remaining** | N/A (SD swap) | **5,984 KB (~5.97 MB)** at `0x11200000–0x117F7FFF` |
+| **Tier-1 PSRAM DMA swap remaining** | N/A (SD swap) | **6,112 KB (~5.97 MB)** at `0x11200000–0x117F7FFF` |
 
 ---
 
@@ -40,7 +40,7 @@ This document specifies two tightly integrated runtime additions for **`Agy-ShLi
 
 Both repositories already contain a mature `spawn` command and POSIX named SHM engine in `tests/rp2350-unix-lite/main.cpp` and `tlb_smmu/src/tlb_shm.c`:
 
-| Feature | Existing `rp2350-unix-lite` | Current `agy-shlib` | Proposed `agy-shlib` Extension |
+| Feature | `rp2350-unix-lite` | `agy-shlib` before | `agy-shlib` now |
 |---|---|---|---|
 | **Multi-app launch** | `spawn b1 b2 ...` (background, returns immediately to shell) | `demo [a1 a2]` (2 fixed apps, blocking, no args) | `spawn [-w] <spec1> [; <spec2> ...]` + simple `spawn a1 a2 ...` (background by default, `-w` to wait) |
 | **Per-app params + libs** | `spawn` passes `argv[0]` only | `run` / `<app> [p1 ...] [(lib1, ...)]` | Full `<app> [p1 ...] [(lib1, ...)]` per spawned app! |
@@ -76,21 +76,22 @@ spawn -w app_prod --count 32 ; app_cons --count 32
 ### Parsing Rules (`agy_shell.cpp`)
 1. Strip `spawn`, then check whether the first token is `-w` or `--wait` (`bool wait_all`).
 2. **If `;` appears anywhere in the remainder:** split on `;` (ignoring empty trailing clauses) and feed each clause directly into the existing **`parse_app_line()`** parser (`<app> [p1 ...] [(lib1, lib2, ...)]`).
-3. **If no `;` appears:** scan left-to-right:
+3. **If no `;` appears, but a word after the first one, outside `(...)`, begins with `-`:** the whole line is **one** app with its parameters, as in `spawn app_prod --forever --seg live_r`.
+4. **If no `;` appears otherwise:** scan left-to-right:
    - Each non-`(` token creates a new `shell_spawn_spec` (`app_argv = {tok}`, `app_argc = 1`, `lib_count = 0`).
    - If the token ends with `(` (e.g. `app_work(libwork)`) or the next non-whitespace char is `(`, parse the parenthesized comma/space-separated library list and attach it to the current `shell_spawn_spec`.
    - Reject unmatched `(`, stray `)`, nested `(`, or `0` apps with a clear usage message.
-4. Maximum apps per `spawn` command: `kMaxSpawnBatch = 16` (`reloc::kMaxActiveApps`).
+5. Maximum apps per `spawn` command: `kMaxBatch = 16` (`reloc::kMaxActiveApps`).
 
 ## 3.2 Companion Job-Control Shell Commands
 
 | Command | Behavior |
 |---|---|
 | `spawn [-w] <app1> [app2 ...]` | Launch 1..16 apps concurrently in background (`-w` waits until all exit). Supports `;` separator for per-app `main()` params and `(lib1, ...)` library lists. |
-| `ps` | First reaps any finished background stacks, then prints a unified job table: `PID`, `ASID`, `STATE` (`RUN`/`STOPPING`/`DONE`), `RC`, `NAME`, `LIBS`, `CODE_XIP`, `GLOBALS`. |
+| `ps` | First reaps any finished background stacks, then prints a job table: `PID`, `ASID`, `STATE` (`RUN`/`STOPPING`/`DONE`), `LIBS` (how many), `CODE_XIP`, `NAME`. |
 | `wait [pid \| all]` | Blocks until the specified `pid` (or all active background jobs when omitted / `all`) finishes, reaps stacks, and prints exit codes & elapsed time. Returns `0` if all waited jobs exited with `rc == 0`, non-zero otherwise. **`Ctrl-C` ends the waiting; the jobs go on** (the same for `spawn -w`). What you type meanwhile is kept for the prompt. |
-| `kill <pid \| name \| all>` | Sets the cooperative stop bit for matching running job(s) so `agy_should_stop()` returns `1`. Prints how many jobs were signaled. An app that never looks at `agy_should_stop()` does not end. |
-| `demo [app1 app2]` | Kept for full backwards compatibility (internally equivalent to `spawn -w <app1> <app2>`). |
+| `kill <pid \| name \| all>` | Sets the cooperative stop flag for matching running job(s) so `agy_should_stop()` returns `1`. Prints how many jobs were signaled. An app that never looks at `agy_should_stop()` does not end. |
+| `demo [app1 app2]` | Runs two apps at the same time and waits for both. It has its own code, not that of `spawn`: `Ctrl-C` does not end the waiting. |
 
 ## 3.3 Background Job Table & SMP Lifecycle
 
@@ -98,15 +99,19 @@ spawn -w app_prod --count 32 ; app_cons --count 32
 struct bg_job {
     uint32_t                  pid{0};          // Monotonically increasing PID (1, 2, ...)
     uint8_t                   asid_slot{0};    // loader app_instance::asid_slot
-    uint8_t                   state{0};        // 0=free, 1=running, 2=done_unreaped
+    uint8_t                   state{kJobFree}; // kJobFree, kJobRunning, kJobDone (not yet reaped)
+    uint8_t                   stopping{0};     // kill was asked for (shown by ps)
+    uint8_t                   nlibs{0};        // Shown by ps
     int                       rc{0};           // Exit code returned by app_entry()
     uint32_t                  t0_ms{0};        // Launch timestamp (sysclock ms)
     uint32_t                  dt_ms{0};        // Runtime duration when finished
+    uint32_t                  code_xip{0};     // Shown by ps
+    uint32_t                  globals_va{0};
     char                      name[64]{};      // Resolved .elf filename
     agy::reloc::app_instance* app{nullptr};    // Owned while state == running
     void*                     stack_buf{nullptr}; // 8 KB Tier 0 SRAM stack (freed by reaper!)
     char*                     arg_buf{nullptr};   // Heap copy of app_argv strings (freed by reaper!)
-    char*                     argv_ptrs[32]{};
+    char*                     argv_ptrs[16]{};   // The name and up to 15 parameters
     int                       argc{0};
     alignas(os::rtos::thread) uint8_t thr_storage[sizeof(os::rtos::thread)]{};
     os::rtos::thread*         thr{nullptr};
@@ -122,7 +127,7 @@ struct bg_job {
    - Load **all** `specs[0..count-1]` via `s_loader.load_app(..., specs[i].lib_count, specs[i].lib_names)` while holding `s_loader_mtx`.
      - If loading app `k` fails, cleanly unload apps `0..k-1`, unlock `s_loader_mtx`, and return an error (no half-started batch).
      - Loading all apps before launching guarantees that single-copy shared libraries upgrade their Adaptive SRAM Veneers **Mode A → Mode B (per-ASID)** *before* any concurrent worker thread enters the shared library!
-   - Clear each app's stop bit (`agy_clear_stop(app->asid_slot)`), copy `app_argv` into a small `arg_buf` (because the shell's line buffer will be overwritten as soon as `spawn` returns!), allocate an `8 KB` `mem_tier::sram_only` stack, and construct the `os::rtos::thread` in `thr_storage`.
+   - Clear each app's stop flag (`agy::clear_app_stop(app->tlb_space)`), copy `app_argv` into a small `arg_buf` (because the shell's line buffer will be overwritten as soon as `spawn` returns!), allocate an `8 KB` `mem_tier::sram_only` stack, and construct the `os::rtos::thread` in `thr_storage`.
    - Unlock `s_loader_mtx`.
    - If `wait_all == true`, call `wait_jobs()` on the launched PIDs; otherwise print `[pid=... asid=...] started '...'` and return immediately to the shell prompt.
 
@@ -133,21 +138,23 @@ struct bg_job {
      2. rc = agy::run_loaded_app(*app, job->argc, job->argv_ptrs);
      3. tlb_activate(tlb_global_space()); tlb_uos_unbind_thread(self);
      4. Lock s_loader_mtx:
+          agy::clear_app_stop(job->app->tlb_space);
           s_loader.unload_app(job->app);   // Releases ASID, CoW pages, app globals, veneers!
           job->app   = nullptr;
           job->rc    = rc;
           job->dt_ms = now() - job->t0_ms;
-          job->state = JOB_DONE_UNREAPED;
+          job->state = kJobDone;
         Unlock s_loader_mtx.
      5. Return from thread function (stack still valid until joined!).
 
-   Reaper (called on shell loop idle / ps / wait / spawn / run / mem / flash-clear):
-     For each slot where state == JOB_DONE_UNREAPED:
+   Reaper (called before every shell command, and in ps / wait / spawn / run / demo;
+   not while the prompt waits):
+     For each slot where state == kJobDone:
        job->thr->join();
        job->thr->~thread();
        global_mem().free(job->stack_buf);
        global_mem().free(job->arg_buf);
-       clear slot (state = JOB_FREE).
+       clear slot (state = kJobFree).
    ```
    - Because `unload_app()` runs immediately on exit (before reaping), ASIDs, shared-lib refcounts, Mode B → Mode A downgrade, and Flash eviction slots are freed right away, while the `8 KB` thread stack is safely freed only *after* `thr->join()` completes — guaranteeing **0 bytes leaked** and zero use-after-free on stack memory!
 
@@ -155,18 +162,18 @@ struct bg_job {
    `rp_flash_exec()` in `agy-shlib/core/main.cpp` already brackets every `mu_flash_run()` with `tlb_uos_core1_park_request()` / `tlb_uos_core1_park_release()`. Thus, cold-linking a newly spawned app on Core 0 while existing spawned apps execute out of Flash XIP or read direct QMI PSRAM on Core 1 is already hardware-safe on RP2350!
 
 4. **Cooperative Stop (`int agy_should_stop(void)`):**
-   - Maintained in `cpp_runtime.cpp` as a single lock-free `std::atomic<uint32_t> s_stop_mask{0u}` indexed by `(asid_slot)` (`0..15`).
-   - `agy::set_app_stop(uint8_t asid_slot)` sets bit `1u << asid_slot`; `agy::clear_app_stop(uint8_t asid_slot)` clears it on launch.
-   - `extern "C" int agy_should_stop()` reads `tlb_current_space()->asid` (falling back to `0` if unbound) and returns `(s_stop_mask.load(memory_order_acquire) & (1u << asid_slot)) != 0u ? 1 : 0`.
-   - Works identically from an app's main thread and from any child `agy::rtos::Thread` / `std::thread` spawned by that app on either core, in O(1) with zero locks.
+   - Maintained in `cpp_runtime.cpp` as a lock-free table of 16 atomics, `s_stop_spaces[kMaxActiveApps]`. An entry holds the address space (`tlb_space`) of an app that must stop.
+   - `agy::set_app_stop(const void* tlb_space)` writes the entry; `agy::clear_app_stop(const void* tlb_space)` takes it out, when an app starts and when it ends.
+   - `extern "C" int agy_should_stop()` returns 1 if `tlb_current_space()` is in the table, and 0 if it is not, or if the thread belongs to no app.
+   - Works identically from an app's main thread and from any child `agy::rtos::Thread` / `std::thread` spawned by that app on either core, without a lock.
 
 5. **`flash-clear` & `rm` Protection:**
-   - `flash-clear` first calls `reap_finished_jobs()`, then refuses if `loader->active_app_count() > 0` (already enforced).
+   - `flash-clear` refuses if `loader->active_app_count() > 0` (already enforced).
    - `rm` continues to work on idle files and skips Flash pruning while any app is active.
 
 6. **Concurrency Headroom:**
-   - **Non-PSRAM Pico 2 (264 KB ARM / 240 KB RISC-V arena):** Each spawned app uses an `8 KB` SRAM stack (optionally `6 KB` if arena is tight), `~4 KB` app globals, and ~1–4 L2 tables (2–8 KB) → **4–8 concurrent apps** fit comfortably.
-   - **PSRAM RP2350-PiZero (392 KB ARM / 364 KB RISC-V arena, 0 B SRAM L2):** Easily runs **12–16 concurrent apps** (`kMaxActiveApps = 16`).
+   - **Non-PSRAM Pico 2 (256 KB ARM / 228 KB RISC-V arena):** Each spawned app uses an `8 KB` SRAM stack, `~4 KB` app globals, and ~1–4 L2 tables (2–8 KB) → **4–8 concurrent apps** fit comfortably.
+   - **PSRAM RP2350-PiZero (384 KB ARM / 356 KB RISC-V arena, 0 B SRAM L2):** Easily runs **12–16 concurrent apps** (`kMaxActiveApps = 16`).
 
 ---
 
@@ -176,7 +183,7 @@ struct bg_job {
 
 ### A. Non-PSRAM (`mmu-pico2-smp-8.x`, Pico 2 / WeAct)
 - **Size:** **`2 KB` (`2,048 B`)**
-- **Placement:** Fixed `alignas(32)` static SRAM region inside `core/agy_shm.cpp` (`static uint8_t s_sram_shm[2048]`) — outside the dynamic `mem_mgr` arena so it costs **0 B** of dynamic arena accounting (`sram_used_bytes == 0` when idle!) and represents `< 0.4%` of the RP2350's 520 KB SRAM.
+- **Placement:** Fixed `alignas(32)` static SRAM region inside `core/agy_shm.cpp` (`static uint8_t s_default_sram[kNonPsramBytes]`) — outside the dynamic `mem_mgr` arena so it costs **0 B** of dynamic arena accounting (`sram_used_bytes == 0` when idle!) and represents `< 0.4%` of the RP2350's 520 KB SRAM.
 - **Properties:** ~8 ns zero-trap direct access from both cores; native ARM `LDREX`/`STREX` and RISC-V atomics work directly; always accessible even during QSPI Flash writes.
 
 ### B. 8 MB QMI PSRAM (`cortex-m33-pico2-smp-8.x` & `agy-psram-arm`)
@@ -280,7 +287,7 @@ Direct Shared RAM (PSRAM): 0x11180000 - 0x111FFFFF (512 KB total, 1088 B used)
   NAME              ADDR        SIZE      REFS
   ipc_ring          0x11180000    1088 B     2
 Virtual TLB SHM (VRAM):    0x6FF00000 - 0x6FFFFFFF (1024 KB total, 0 KB used)
-  (no active virtual SHM segments)
+  (no active virtual TLB SHM segments)
 ```
 
 Example output on Pico 2 (non-PSRAM):
@@ -289,7 +296,7 @@ Direct Shared RAM (SRAM):  0x2001D200 - 0x2001D9FF (2 KB total, 1088 B used)
   NAME              ADDR        SIZE      REFS
   ipc_ring          0x2001D200    1088 B     2
 Virtual TLB SHM (VRAM):    0x61F00000 - 0x61FFFFFF (1024 KB total, 0 KB used)
-  (no active virtual SHM segments)
+  (no active virtual TLB SHM segments)
 ```
 
 ---
@@ -312,8 +319,8 @@ To prove `spawn`, per-app `main(argc, argv)` parameters, `agy_should_stop()`, an
        Slot              slots[16];     // 64 B each: number, length, sum, core, 48 B of data
    };
    ```
-2. **`examples/app_prod.cpp`:** `--count <N>` (32), `--seg <name>` (`ipc_ring`), `--forever` (until `kill`). Writes the messages, closes the segment and returns 0.
-3. **`examples/app_cons.cpp`:** `--count <N>`, `--seg <name>`, `--unlink` (remove the name at the end). Checks the number and the sum of each message. Returns 0 only if all were right, and another number after 15 seconds without a message.
+2. **`examples/app_prod.cpp`:** `--count <N>` (32), `--seg <name>` (`ipc_ring`), `--forever` (until `kill`), `--sleep <ms>` (a wait between two messages), `--unlink` (remove the name at the end). Writes the messages, closes the segment and returns 0; 2 if the ring stays full for 15 seconds, 1 if there is no memory for the ring.
+3. **`examples/app_cons.cpp`:** `--count <N>`, `--seg <name>`, `--forever`, `--unlink` (remove the name at the end). Checks the number and the sum of each message. Returns 0 only if all were right, 2 if not, or if they have not all come after 15 seconds, and 1 if there is no ring.
 
 **The ring of an earlier run.** A segment outlives its apps, so the second `spawn app_prod app_cons` finds the old ring. These rules keep it from being taken for new:
 
@@ -381,8 +388,8 @@ agy-arm:/# wait
 | Where | Result | Main stack never used |
 |---|---|---:|
 | PC, both projects | **1,695 passed, 0 failed** | |
-| QEMU, Arm, without PSRAM | **92 passed, 0 failed** | 2,076 B |
-| QEMU, Arm, 8 MB PSRAM | **94 passed, 0 failed** | 2,224 B |
+| QEMU, Arm, without PSRAM | **92 passed, 0 failed** | about 2 KB |
+| QEMU, Arm, 8 MB PSRAM | **94 passed, 0 failed** | about 2 KB |
 | Pico 2, Arm | **65 passed, 0 failed** | 3,452 B |
 | Pico 2, RISC-V | **64 passed, 0 failed** | 3,120 B |
 | RP2350-PiZero, Arm | **65 passed, 0 failed** | 3,452 B |

@@ -62,7 +62,7 @@ enum class mod_kind : uint8_t {
     app     = 2, ///< *.elf application
 };
 
-/// 64-byte header of SYMDB_A.IDX / SYMDB_B.IDX.
+/// 64-byte header of SYM{A|R}_A.IDX / SYM{A|R}_B.IDX.
 struct db_header {
     uint32_t magic;          ///< kIdxMagic
     uint16_t version;        ///< kDbVersion
@@ -116,7 +116,7 @@ struct db_posting_rec {
 };
 static_assert(sizeof(db_posting_rec) == 4, "db_posting_rec must be 4 bytes");
 
-/// 32-byte header of SYMDB.LOG.
+/// 32-byte header of SYM{A|R}.LOG.
 struct log_header {
     uint32_t magic;          ///< kLogMagic
     uint16_t version;        ///< kDbVersion
@@ -254,7 +254,7 @@ public:
     /// Query cached CRC of an indexed module (returns false if not in DB).
     bool module_crc(const char* name, uint32_t& out_crc) const noexcept;
 
-    /// Compact SYMDB.LOG into the alternate SYMDB_{A|B}.IDX atomically.
+    /// Compact SYM{A|R}.LOG into the alternate SYM{A|R}_{A|B}.IDX atomically.
     bool compact() noexcept;
 
     /// Discard existing DB files and rebuild cleanly from all .lib/.elf on SD card.
@@ -276,11 +276,11 @@ private:
 
     struct mod_slot {
         db_module_rec rec;
-        uint32_t      log_body_off; ///< Offset of REC_ADD_MODULE payload in SYMDB.LOG (0 = in base)
+        uint32_t      log_body_off; ///< Offset of REC_ADD_MODULE payload in SYM{A|R}.LOG (0 = in base)
         uint32_t      log_sym_cnt;  ///< Number of symbols in that log record
         bool          in_use;       ///< Slot occupied
-        bool          in_log;       ///< True if module's symbols live in SYMDB.LOG
-        bool          dead;         ///< True if tombstoned in SYMDB.LOG
+        bool          in_log;       ///< True if module's symbols live in SYM{A|R}.LOG
+        bool          dead;         ///< True if tombstoned in SYM{A|R}.LOG
     };
 
     /// The modules, in blocks of kModChunk that are allocated when they are needed. A slot never

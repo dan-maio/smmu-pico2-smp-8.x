@@ -9,11 +9,12 @@ One copy of each `.lib` in the flash, used by many apps; libraries and apps call
 each other in both directions; data in the software MMU (`libtlb_smmu`). Plain
 relocatable files (`-fno-pic -r`), no GOT or PLT.
 
-**Read first** (all documents are in `agy-shlib/`): `readme-agy-shared.md` (build, flash, rules for modules),
+**Read first** (documents are in `agy-shlib/docs/`, only `README.*` in `agy-shlib/`): `readme-agy-shared.md` (build, flash, rules for modules),
 `agy-shared-lib.md` (design), `aby-summary.md` (plain words), `cpp-agy.md`
 (how to write a new test, and why the limits exist), `agy-sym-db.md` (the symbol
 database on the card), `agy-spawn.md` (`spawn`, `wait`, `kill`, shared memory),
-`agy-readme.md` (all commands), `agy-shlib/README.md`.
+`agy-readme.md` (all commands, short), `README.md` (the full guide for a new user: clone, PC, QEMU,
+SD card, board; shell only, all tests, one test; keep it right, it has a PDF too).
 
 **"agy tests" are the tests on this page.** They are not the tests of `smp-8.1`
 (the OS in `tests/rp2350-unix-*`, `shell.sh --all`, `brd.sh`).
@@ -38,6 +39,7 @@ database on the card), `agy-spawn.md` (`spawn`, `wait`, `kill`, shared memory),
 | `agy-shlib/stdcpp/` | the StateOS stdc++ package, unchanged |
 | `agy-shlib/loader/` | `agy_reloc.*` (linking, caches), `veneer_emit.hpp` |
 | `agy-shlib/examples/` | `libdsp`, `libbroker`, `libcompute`, seven apps (`app_prod`, `app_cons`: shared memory) |
+| `agy-shlib/docs/` | all documents but the README, each with its PDF |
 | `agy-shlib/tests/` | PC tests, `qemu/`, `board/`, `modules/` |
 
 Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Lib→App per-ASID data/RTTI pages downward from `0x61F00000` (256 pages = 1 MB), 32 MB of VRAM.
@@ -56,7 +58,7 @@ own `-B` folder. Build both ISAs after every change. `build/xpacks` must hold th
 commits (`scripts/clone-deps.sh`, no patches): with the warning "not built on the
 pinned commit" the build is not valid. Move the old folder away and build again.
 
-Sizes on 2 January 2027: Arm 208,944 B text, 264 KB arena (66 frames); RISC-V 251,396 B, 240 KB (60).
+Sizes on 2 January 2027: Arm 208,944 B text, 256 KB arena (64 frames); RISC-V 251,396 B, 228 KB (57).
 
 ## The standard C++ library (`libcxx`)
 
@@ -167,7 +169,7 @@ already holds the same modules in its flash gives the restart number on the firs
 - **To open a file on the card is to read all of it.** Never open the libraries again for each symbol: `lib_defines()` keeps a filter. QEMU does not show this (its card is memory): Test 14 counts the files.
 - `run app p1 p2 (lib1, lib2)`: `p1 p2` go to `main()`, the libraries in `(...)` are searched first (`listed_first()`), then the rest of the card, with a message for each library that was not named (`tell_not_named()`). Tests 15 and 16.
 - Free what the search used before the variables of the app are allocated: their address is part of the key of the linked copy.
-- Big objects do not go on the main stack (12,288 B, 5 to 8 KB never used).
+- Big objects do not go on the main stack (12,288 B, about 3 KB never used in the board test).
 - Never add the RISC-V A extension to the flags of the modules.
 - An app's code holds the addresses of its globals in the SRAM: `flash_store` keeps one
   copy for each place (`share_va`), never replaces one that runs, and keeps 2 idle ones.
@@ -192,11 +194,12 @@ already holds the same modules in its flash gives the restart number on the firs
 - A fault gets a PC test that fails before the fix and passes after it.
 - Ask before commit and before push. "Push" means both `origin` (local) and
   `github`, in the same step: never leave GitHub behind.
-- After a change, correct the documents (the list in the loop, and `agy-shlib/README.md`) from the code and from the measured
+- After a change, correct the documents (the list in the loop) from the code and from the measured
   results, then rebuild only the PDFs whose `.md` or diagram changed:
 
 ```sh
-for f in cpp-agy aby-summary agy-shared-lib readme-agy-shared agy-readme agy-sym-db agy-spawn; do
+for f in README docs/cpp-agy docs/aby-summary docs/agy-shared-lib docs/readme-agy-shared \
+    docs/agy-readme docs/agy-sym-db docs/agy-spawn; do
   pandoc agy-shlib/$f.md -o agy-shlib/$f.pdf --from=markdown --pdf-engine=typst \
-    --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path="agy-shlib:."; done
+    --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path="agy-shlib/docs:."; done
 ```

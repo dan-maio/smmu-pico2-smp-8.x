@@ -1,6 +1,6 @@
 /**
  * @file main.cpp
- * @brief Minimal RP2350 Agy-ShLib Firmware (~320 LOC):
+ * @brief RP2350 Agy-ShLib Firmware (~1,100 lines):
  *        Unified Dynamic SRAM (+ auto PSRAM Tier 1) + libtlb_smmu +
  *        SPI0 FAT32 Sector LRU Cache + Single-Copy Flash XIP Store + agy::reloc.
  */
@@ -1064,7 +1064,7 @@ int os_main(int, char**) {
     }
 #endif
 
-    // 7. Enter interactive UART0 CLI shell (ls, rm <name|*>, run, demo, ps, libs, mem, flash-clear)!
+    // 7. Enter interactive UART0 CLI shell (all commands: cmd_help() in agy_shell.cpp).
     agy::shell_env sh{};
     sh.machine        = kHostMachine;
     sh.loader         = &s_loader;

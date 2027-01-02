@@ -1,5 +1,6 @@
 #include "agy_reloc.hpp"
 #include "../core/app_heap.hpp"
+#include "../core/app_print.hpp"
 #include "../core/mem_mgr.hpp"
 #include "../core/sd_fat_cache.hpp"
 
@@ -2824,6 +2825,7 @@ void loader_engine::unload_app(app_instance* app) noexcept {
 
     unbind_app_veneers(*app);
     app_heap_close(app->tlb_space);
+    app_print_close(*app);
 
     if (cfg_.tlb.space_destroy && app->tlb_space) {
         cfg_.tlb.space_destroy(cfg_.tlb.ctx, app->tlb_space);

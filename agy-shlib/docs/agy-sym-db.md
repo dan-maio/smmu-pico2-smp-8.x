@@ -286,7 +286,7 @@ Compaction triggers automatically when `SYM{A|R}.LOG` exceeds a configurable thr
 | Scenario | Unique Symbols | `SYM{A\|R}_*.IDX` on SD | Lookup RAM (`mem_tier::any`) | Compact Peak RAM (SRAM-only / PSRAM) |
 |---|---:|---:|---:|---:|
 | 20 modules (current ARM suite) | ~500 | ~38 KB | ~3.5 KB | ~12 KB / ~40 KB |
-| 62 modules (ARM + `libcxx` + 32-lib suite) | ~2,400 | ~222 KB | ~5.5 KB | ~45 KB / ~260 KB |
+| 63 modules (ARM + `libcxx` + 32-lib suite) | ~2,400 | ~222 KB | ~5.5 KB | ~45 KB / ~260 KB |
 | 130+ modules (incl. `huge-*.elf` stress ELF) | ~8,000 | ~460 KB | ~9.0 KB | ~85 KB (4-bucket) or ~22 KB (16-bucket) / ~650 KB |
 
 ---
@@ -571,15 +571,15 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
   - Verified simultaneous coexistence of `SYMA_A.IDX` (ARM) and `SYMR_A.IDX` (RISC-V) on the same SD card, single-pass and 16-bucket compaction A/B flips, simulated power-cut recovery (torn WAL tail + corrupted inactive base), external PC add/delete sync, 30-line `symdb dump` pager (`Space` continue + `'q'` quit), and **0 bytes** leaked SRAM.
   - Verified a **full card**: a new library that does not fit makes the database `NOT COMPLETE`, a deleted one is no longer offered, `app_work` still starts (by the search of all libraries), and the next sync with free room completes the database. Verified 75 libraries, so more than one block of the module table, also after a restart.
 - **Live ARM Cortex-M33 QEMU Suite (`make -C agy-shlib/tests qemu-test`, 62 real ARM modules on real `fat32.cpp`):**
-  - **SRAM-only (32 MB VRAM):** **96 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 62 modules and 2,411 symbols, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
-  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **98 passed, 0 failed**, about 2 KB of the main stack never used.
+  - **SRAM-only (32 MB VRAM):** **101 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 63 modules and 2,411 symbols, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
+  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **103 passed, 0 failed**, about 2 KB of the main stack never used.
 - **Live RP2350 Hardware Board Self-Test Suite (`-DAGY_BOARD_TEST=ON`, 2 January 2027, verified over OpenOCD SWD on real FAT32 microSD cards holding ~138 coexisting `agy-shlib` + `unix-lite` binaries including `huge-*.elf`):**
 
 | Board | ISA | Result | Main Stack Never Used (of 12,288 B) |
 |---|---|---|---:|
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **67 passed, 0 failed** | **3,444 B** |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **66 passed, 0 failed** | **3,120 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **67 passed, 0 failed** | **3,444 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **66 passed, 0 failed** | **3,120 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **70 passed, 0 failed** | **3,444 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **69 passed, 0 failed** | **3,120 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **70 passed, 0 failed** | **3,444 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **69 passed, 0 failed** | **3,120 B** |
 
 *(ARM includes one extra hardware check over RISC-V: `LDREX`/`STREX` reservation across virtual memory. All 4 hardware configurations passed with 0 bytes SRAM leaked and ~15 s cold buffered bucketed compaction on SRAM-only Pico 2.)*

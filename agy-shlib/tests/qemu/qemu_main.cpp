@@ -16,6 +16,8 @@
 #include "../../core/agy_shell.hpp"
 #include "../../core/agy_shm.hpp"
 #include "../../core/app_heap.hpp"
+#include "../../core/app_print.hpp"
+#include "../lines_check.hpp"
 #include "../../core/rt_memory.hpp"
 #include "../../core/atomic_rt.hpp"
 #include "../../core/wait_list.hpp"
@@ -766,9 +768,17 @@ struct q_double {
     ~q_double() { if (on) agy_mutex_unlock(&s_double_mtx); }
     bool on;
 };
-int    q_printf(const char* fmt, ...)  { va_list ap; va_start(ap, fmt); q_double g(fmt); int r = std::vprintf(fmt, ap); va_end(ap); return r; }
+int    q_printf(const char* fmt, ...)  {
+    va_list ap;
+    va_start(ap, fmt);
+    q_double g(fmt);
+    const auto* app = agy::app_print_marked(tlb_current_space());
+    int r = app ? agy::app_vprintf(*app, fmt, ap) : std::vprintf(fmt, ap);
+    va_end(ap);
+    return r;
+}
 int    q_vsnprintf(char* b, size_t c, const char* fmt, va_list ap) { q_double g(fmt); return std::vsnprintf(b, c, fmt, ap); }
-int    q_puts(const char* s)           { return std::puts(s); }
+int    q_puts(const char* s)           { const auto* app = agy::app_print_marked(tlb_current_space()); return app ? agy::app_puts(*app, s) : std::puts(s); }
 int    q_snprintf(char* b, size_t c, const char* fmt, ...) { va_list ap; va_start(ap, fmt); int r = q_vsnprintf(b, c, fmt, ap); va_end(ap); return r; }
 void*  q_memcpy(void* d, const void* s, size_t n) { return std::memcpy(d, s, n); }
 void*  q_memmove(void* d, const void* s, size_t n){ return std::memmove(d, s, n); }
@@ -1117,6 +1127,8 @@ void q_reg_exidx(void*, uint32_t cb, uint32_t cs, uint32_t eb, uint32_t ec) noex
 }
 void q_unreg_exidx(void*, uint32_t cb) noexcept { dl_exidx_unregister(cb); }
 
+uint32_t s_q_next_pid = 0u;
+
 bool     s_report_loads = false; // Option -p of the shell
 uint32_t s_report_bad   = 0u;    // Addresses in the report that are not right
 uint32_t s_reports      = 0u;
@@ -1153,6 +1165,7 @@ int q_run_app(void*, const char* nm, int argc, char** argv, int lib_count, char*
         return -1;
     }
     q_report_load(*app);
+    agy::app_print_open(*app, ++s_q_next_pid);
     q_clear_app_stop(app->tlb_space);
     auto* sp = static_cast<tlb_space_t*>(app->tlb_space);
     s_thr[s_cur_thr].space = sp;
@@ -1193,7 +1206,6 @@ struct q_bg_job {
 };
 
 q_bg_job s_q_jobs[agy::reloc::kMaxActiveApps]{};
-uint32_t s_q_next_pid = 0u;
 
 void q_reap_slot(q_bg_job& j) noexcept {
     if (j.thr) {
@@ -1411,6 +1423,7 @@ int q_spawn_apps(void*, const agy::shell_spawn_spec* specs, uint32_t count, bool
         pids[i] = j.pid;
         ++loaded;
         q_report_load(*app);
+        agy::app_print_open(*app, j.pid);
     }
 
     for (uint32_t i = 0u; i < loaded; ++i) {
@@ -1519,6 +1532,8 @@ int q_run_concurrent(void*, const char* a1, const char* a2) noexcept {
         return -1;
     }
     q_report_load(*p2);
+    agy::app_print_open(*p1, ++s_q_next_pid);
+    agy::app_print_open(*p2, ++s_q_next_pid);
     const auto ls = s_loader.stats();
     std::printf("[qemu-demo] concurrent '%s' + '%s' -> ModeA=%lu ModeB=%lu\n",
                 a1, a2, static_cast<unsigned long>(ls.veneers_mode_a),
@@ -1633,7 +1648,9 @@ void* qemu_test_thread(void*) {
     mh.lock   = mem_lock;
     mh.unlock = mem_unlock;
     agy::app_heap_set_lock(mem_lock, mem_unlock);
-    static q_mutex s_atomic_mtx;
+    static q_mutex s_atomic_mtx, s_print_mtx;
+    agy::app_print_set_lock([]() { if (s_cur_thr >= 0) (void)agy_mutex_lock(&s_print_mtx); },
+                            []() { if (s_cur_thr >= 0) (void)agy_mutex_unlock(&s_print_mtx); });
     agy::atomic_set_lock([]() { (void)agy_mutex_lock(&s_atomic_mtx); }, []() { (void)agy_mutex_unlock(&s_atomic_mtx); });
     QCHECK(agy::global_mem().init(reinterpret_cast<void*>(alo), asz, 64u, psram_p, psram_sz, mh),
            "mem_mgr init");
@@ -1813,6 +1830,24 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "app_work --expect p1 p2 (libwork)") == 0, "app_work --expect p1 p2 (libwork): main() verifies params & stripped libs");
     QCHECK(agy::shell_exec_line(sh, "app_work (libwork)") == 0, "app_work (libwork) shorthand without 'run'");
     QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
+    // "[pid name] " in front of each line when several apps run at a time, and only then.
+    {
+        static agy::lines_check lc;
+        auto lines = [&](const char* cmd) {
+            lc = agy::lines_check{};
+            agy::app_print_set_tap([](const char* s, uint32_t n) { lc.feed(s, n); });
+            const int rc = agy::shell_exec_line(sh, cmd);
+            agy::app_print_set_tap(nullptr);
+            return rc == 0;
+        };
+        QCHECK(lines("run app_lines") && lc.total() == 0u, "one app alone: its lines are not marked");
+        QCHECK(lines("demo app_lines app_lines") && lc.good(2u), "two apps: [pid app_lines] in front of each line");
+        QCHECK(lines("spawn -w app_lines app_lines app_lines app_lines") && lc.good(4u), "four apps: the same, and nothing is lost");
+        QCHECK(agy::shell_exec_line(sh, "spawn app_prod --forever --seg pr") == 0 && lines("run app_lines") &&
+               lc.total() > 0u, "one in front, one in the background: marked");
+        QCHECK(agy::shell_exec_line(sh, "kill app_prod") == 0 && agy::shell_exec_line(sh, "wait") == 0 &&
+               agy::shell_exec_line(sh, "shm rm pr") == 0 && lines("run app_lines") && lc.total() == 0u, "alone again: not marked");
+    }
     QCHECK(s_reports == 0u, "without -p no addresses are printed");
     QCHECK(agy::shell_exec_line(sh, "run -p app_work --expect p1 p2 (libwork)") == 0 && s_reports == 1u, "run -p prints once");
     QCHECK(agy::shell_exec_line(sh, "run -p app_var_big") == 0 && agy::shell_exec_line(sh, "demo -p app_var app_var2") == 0 &&

@@ -124,13 +124,14 @@ make -C agy-shlib/tests test
    - **Test 14 (the sizes of the tables):** 32 libraries with 320 functions and 32 variables for one app, a ring of 16, names of 63 characters, 16 apps, 150 libraries and 150 apps one after the other, little memory, and the number of files that one start opens.
    - **Test 15 and 16 (libraries named in the arguments):** only those files are read, and three libraries that need each other give the same right result for all 16 ways to name them.
    - **Test 18 (`spawn` and shared memory):** the command line of `spawn`, `wait`, `kill`; segments in 2 KB and 512 KB, two apps and the system as users of one segment, a name that is removed while the segment is open, an app that ends without closing.
+   - **Test 19 (`[pid app_name]`):** the mark in front of each line when several apps run: lines in pieces, long lines, and an app that ends in the middle of a line.
    - **Import slots:** a change between Mode A and Mode B writes one word of each slot, on ARM and RISC-V.
    - **Persistent Mini-LSM `sym_db` Suite:** dual-ISA isolation (`SYMA_*` vs. `SYMR_*`), all defined non-local exports for `.lib` and `.elf`, posting-list priority (`LIB+GLOBAL > LIB+WEAK > APP+GLOBAL > APP+WEAK`), single-pass and 16-bucket compaction A/B flips, power-cut recovery, external PC sync, 30-line paged `symdb dump`, and cold-load benchmarks (`app_work`: **37 → 4** SD opens; `app_many`: **191 → 126** SD opens).
 
 Look for the final summary line:
 
 ```text
-  Agy-ShLib Test Suite: 1706 passed, 0 failed
+  Agy-ShLib Test Suite: 1716 passed, 0 failed
 ```
 
 ## 4.2 Live ARM Cortex-M33 Hardware-Emulation Tests in QEMU (`qemu-test` & `qemu-shell`)
@@ -144,8 +145,8 @@ make -C agy-shlib/tests qemu-test
 Expected output:
 
 ```text
-  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 96 passed, 0 failed
-  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 98 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 101 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 103 passed, 0 failed
 ```
 
 To jump straight into the **interactive QEMU shell** without running the test suite:
@@ -173,10 +174,10 @@ It writes the example modules and the test modules to the main folder of the car
 
 | Board | ISA | Result | Main stack never used (of 12,288 B) |
 |---|---|---|---:|
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **67 passed, 0 failed** | **3,444 B** |
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **66 passed, 0 failed** | **3,120 B** |
-| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | ARM | **67 passed, 0 failed** | **3,444 B** |
-| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | RISC-V | **66 passed, 0 failed** | **3,120 B** |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **70 passed, 0 failed** | **3,444 B** |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **69 passed, 0 failed** | **3,120 B** |
+| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | ARM | **70 passed, 0 failed** | **3,444 B** |
+| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | RISC-V | **69 passed, 0 failed** | **3,120 B** |
 
 *(WeAct RP2350B was also verified on `agy-tlb-smmu-shared-8.x`: 52/51, before the newer checks were added.)*
 

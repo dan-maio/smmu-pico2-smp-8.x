@@ -157,6 +157,7 @@ add_executable (${FW_NAME}
   "${PROJECT_SOURCE_DIR}/core/wait_list.cpp"
   "${PROJECT_SOURCE_DIR}/core/sd_fat_cache.cpp"
   "${PROJECT_SOURCE_DIR}/core/load_report.cpp"
+  "${PROJECT_SOURCE_DIR}/core/app_print.cpp"
   "${PROJECT_SOURCE_DIR}/core/sym_db.cpp"
   "${PROJECT_SOURCE_DIR}/core/flash_store.cpp"
   "${PROJECT_SOURCE_DIR}/core/cpp_runtime.cpp"
@@ -386,7 +387,7 @@ if (AGY_BOARD_TEST)
   set (BT_DIR "${PROJECT_SOURCE_DIR}/tests")
   set (BT_MODULES ${SD_MODULES})
   file (GLOB STDCPP_SUITES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/stdcpp/mtp-stdcpp/*.cpp")
-  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_static app_vram libwork app_work libpair_a libpair_b libpair_c app_pair app_pair2 app_many libwords app_cxx1 app_cxx2 app_stdcpp)
+  foreach (_m IN ITEMS libvar librtti app_var app_var2 app_var_big app_var_sec app_rtti app_lines app_static app_vram libwork app_work libpair_a libpair_b libpair_c app_pair app_pair2 app_many libwords app_cxx1 app_cxx2 app_stdcpp)
     if (_m MATCHES "^lib")
       set (_o "${CMAKE_CURRENT_BINARY_DIR}/test-modules/${_m}-${MOD_SUF}.lib")
       set (_crt)

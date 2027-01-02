@@ -23,6 +23,7 @@
 #include "../core/flash_store.hpp"
 #include "../core/mem_mgr.hpp"
 #include "../core/load_report.hpp"
+#include "../core/app_print.hpp"
 #include "../core/sd_fat_cache.hpp"
 #include "../core/sym_db.hpp"
 #include "../loader/agy_reloc.hpp"
@@ -2955,6 +2956,57 @@ void run(const std::string& dir) {
 
 } // namespace spawn_shm_test
 
+// "[pid name] " in front of the lines of apps that run at the same time.
+static std::string s_console;
+static void marked_lines() {
+    std::printf("[Test 19] [pid name] in front of the lines of several apps\n");
+    static agy::reloc::app_instance a, b, c;
+    int spaces[3];
+    auto set = [&](agy::reloc::app_instance& x, const char* name, int* space) {
+        x = agy::reloc::app_instance{};
+        std::snprintf(x.name, sizeof(x.name), "%s", name);
+        x.tlb_space = space;
+    };
+    auto print = [](agy::reloc::app_instance& x, const char* fmt, ...) {
+        va_list ap;
+        va_start(ap, fmt);
+        const auto* m = agy::app_print_marked(x.tlb_space);
+        const int   n = m ? agy::app_vprintf(*m, fmt, ap) : -1;
+        va_end(ap);
+        return n;
+    };
+    auto got = [](const char* want) { const bool ok = s_console == want; s_console.clear(); return ok; };
+    agy::app_print_set_tap([](const char* s, uint32_t n) { s_console.append(s, n); });
+    set(a, "app_one-arm.elf", &spaces[0]);
+    set(b, "app_two-riscv.elf", &spaces[1]);
+    set(c, "other.elf", &spaces[2]);
+
+    agy::app_print_open(a, 7u);
+    CHECK(print(a, "x\n") == -1 && agy::app_print_marked(nullptr) == nullptr && got(""), "one app alone is not marked");
+    agy::app_print_open(b, 8u);
+    CHECK(print(a, "n=%d\n", 5) == 4 && got("[7 app_one] n=5\n"), "with a second app, also the first one is marked");
+    CHECK(print(b, "a\nb\n\nc\n") == 7 && got("[8 app_two] a\n[8 app_two] b\n[8 app_two] \n[8 app_two] c\n"), "each line of one print");
+    print(a, "one ");
+    print(a, "two\n");
+    CHECK(got("[7 app_one] one two\n"), "a line in pieces is marked once");
+    print(a, "one ");
+    print(b, "B\n");
+    print(a, "two\n");
+    CHECK(got("[7 app_one] one \n[8 app_two] B\n[7 app_one] two\n"), "another app in the middle of a line starts a new one");
+    const std::string lng(500, 'q');
+    CHECK(print(a, "%s\n", lng.c_str()) == 501 && got(("[7 app_one] " + lng + "\n").c_str()), "a long line is complete");
+    CHECK(agy::app_puts(*agy::app_print_marked(&spaces[1]), "") == 1 && got("[8 app_two] \n"), "puts");
+    print(b, "no end");
+    agy::app_print_close(b);
+    CHECK(got("[8 app_two] no end\n") && agy::app_print_marked(&spaces[1]) == nullptr, "an app that ends in the middle of a line");
+    CHECK(print(a, "x\n") == 2 && got("[7 app_one] x\n"), "the one that is left stays marked until its end");
+    agy::app_print_close(a);
+    agy::app_print_open(c, 9u);
+    CHECK(print(c, "x\n") == -1, "a new one alone is not marked");
+    agy::app_print_close(c);
+    agy::app_print_set_tap(nullptr);
+}
+
 int main(int argc, char** argv) {
     // Initialize global mem_mgr with a 512 KB host SRAM arena for the test suite.
     alignas(4096) static uint8_t g_arena[512 * 1024];
@@ -2987,6 +3039,7 @@ int main(int argc, char** argv) {
     cxx::libcxx(mod_dir, agy::reloc::kMachineRiscv, "riscv");
     cxx::large_app(mod_dir, agy::reloc::kMachineArm, "arm", 232u);
     cxx::large_app(mod_dir, agy::reloc::kMachineRiscv, "riscv", 208u);
+    marked_lines();
     symdb_test::run(mod_dir);
     spawn_shm_test::run(mod_dir);
 

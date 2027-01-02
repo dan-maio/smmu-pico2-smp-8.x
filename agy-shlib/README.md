@@ -96,7 +96,7 @@ The last lines must be:
 
 ```text
 ============================================================
-  Agy-ShLib Test Suite: 1706 passed, 0 failed
+  Agy-ShLib Test Suite: 1716 passed, 0 failed
 ============================================================
 ```
 
@@ -186,8 +186,8 @@ make -C agy-shlib/tests qemu-test && make -C agy-shlib/tests qemu-shell
 `qemu-test` runs both kinds, one after the other, and ends by itself:
 
 ```text
-  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 96 passed, 0 failed
-  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 98 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 101 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 103 passed, 0 failed
 ```
 
 A failure is printed as `[QEMU FAIL] text`. The shell then starts only if all tests passed; with `;` in place of `&&` it always starts.
@@ -472,14 +472,14 @@ cmake --build ../build/agy-bt-riscv
 Flash it (section 7.3) with `ELF=build/agy-bt-arm/agy-shlib-arm.elf`. After one to two minutes the terminal shows:
 
 ```text
-=== Agy-ShLib board test: 67 passed, 0 failed, 3444 B of main stack never used ===
+=== Agy-ShLib board test: 70 passed, 0 failed, 3444 B of main stack never used ===
 agy-arm:/# 
 ```
 
 | | Arm | RISC-V |
 |---|---|---|
-| First start | 67 passed, 0 failed | 66 passed, 0 failed |
-| After a restart, if `app_alpha` is still in the Flash | 68 passed, 0 failed | 67 passed, 0 failed |
+| First start | 70 passed, 0 failed | 69 passed, 0 failed |
+| After a restart, if `app_alpha` is still in the Flash | 71 passed, 0 failed | 70 passed, 0 failed |
 
 Each failure is printed as `[test] FAIL`, with the name of the check. Files with the same names on the card are replaced. At the end the firmware **removes the test modules from the card**; the examples and `libcxx` stay, and the shell starts.
 
@@ -633,7 +633,26 @@ agy-qemu:/# run -p app_var_big
 
 The real address of a virtual page is the one at this moment. When the SRAM is full, a page can go to the swap and come back to another address; the virtual address stays.
 
-## 9.5 Looking Inside
+## 9.5 Several Apps at a Time: `[pid app_name]`
+
+When more than one app runs, the firmware puts `[pid app_name]` in front of **each line** that an app prints, so you can see which app it comes from. You do not change anything in the app.
+
+```text
+agy-qemu:/# demo app_lines app_lines
+[16 app_lines] line 0
+[17 app_lines] line 0
+[16 app_lines]  in pieces, 0.00
+[17 app_lines]  in pieces, 0.00
+```
+
+- **One app alone** prints as always, without the mark. If a second app starts, the lines of both are marked from then on, each until its app ends.
+- The pid is the one that `ps`, `wait` and `kill` use. `-arm.elf` and `-riscv.elf` are left out of the name.
+- Each print goes out in one piece. If an app prints a line in several pieces, and another app prints between them, the next piece begins on a new line with its own mark, as above. To keep a line whole, print it with one `printf`.
+- What a library prints has the mark of the app that called it. The text of the shell itself has no mark.
+
+`spawn -w app_lines app_lines` shows it; the tests on the PC, in QEMU and on the board check it.
+
+## 9.6 Looking Inside
 
 | Command | What it shows or does |
 |---|---|
@@ -645,7 +664,7 @@ The real address of a virtual page is the one at this moment. When the SRAM is f
 | `clear`, `help` (or `?`) | Empties the screen; shows the help |
 | `quit`, `exit` | Only in QEMU: ends it |
 
-## 9.6 The Symbol Database
+## 9.7 The Symbol Database
 
 | Command | What it does |
 |---|---|
@@ -657,7 +676,7 @@ The real address of a virtual page is the one at this moment. When the SRAM is f
 | `symdb compact` | Puts the changes of the log into a new index file |
 | `symdb rebuild` | Makes the database again from all files |
 
-## 9.7 A Session to Try
+## 9.8 A Session to Try
 
 Two apps that talk through shared memory (output from QEMU):
 
@@ -696,6 +715,7 @@ Copy the app **and** its libraries to the card, all for the same processor. In Q
 | `run app_work (libwork)` | `libwork` | The example of `cpp-agy.md`: virtual call, exception, two threads |
 | `run app_var`, `app_var2`, `app_var_big` | `libvar` | A library reads and changes a variable of the app |
 | `run app_var_sec` | `libvar` | **Must be refused:** `failed: data_import app_var` |
+| `demo app_lines app_lines` | none | `[pid app_name]` in front of each line (9.5) |
 | `run app_rtti` | `librtti` | `dynamic_cast` and `catch` between app and library |
 | `run app_pair`, `app_pair2` | `libpair_a`, `libpair_b`, `libpair_c` | Three libraries that need each other |
 | `run app_many` | `libmany_00` to `libmany_31` | 32 libraries in one app |

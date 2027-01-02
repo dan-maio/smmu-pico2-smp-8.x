@@ -188,6 +188,8 @@ struct app_instance {
     void*         tlb_space;         ///< Opaque tlb_space_t* managed by platform hooks
     bool          active;
     bool          cache_hit;         ///< True when launched directly from Flash cache
+    bool          marked;            ///< Others ran with it: its lines begin with "[pid name]" (app_print.hpp)
+    uint32_t      pid;
 };
 
 /// External runtime symbol resolver (firmware exports: printf, new/delete, tlb_vmalloc, ...).

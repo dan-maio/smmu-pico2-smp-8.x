@@ -11,6 +11,7 @@
 #include "flash_store.hpp"
 #include "mem_mgr.hpp"
 #include "tlb_tables.hpp"
+#include "app_print.hpp"
 #include "wait_list.hpp"
 #include "sd_fat_cache.hpp"
 #include "sym_db.hpp"
@@ -628,6 +629,7 @@ int spawn_apps_cb(void*, const agy::shell_spawn_spec* specs, uint32_t count, boo
         pids[i] = j.pid;
         ++loaded;
         report_load(*app);
+        agy::app_print_open(*app, j.pid);
     }
 
     // 2. Launch all worker threads!
@@ -758,6 +760,7 @@ int launch_app_argv(const char* app_name, int argc, char** argv,
     if (st == agy::reloc::status::ok && app) {
         agy::clear_app_stop(app->tlb_space);
         report_load(*app);
+        agy::app_print_open(*app, ++s_next_pid);
     }
     s_loader_mtx.unlock();
     if (st != agy::reloc::status::ok) {
@@ -817,6 +820,8 @@ int launch_concurrent_demo(const char* app1_name, const char* app2_name) noexcep
         return -1;
     }
     report_load(*a2);
+    agy::app_print_open(*a1, ++s_next_pid);
+    agy::app_print_open(*a2, ++s_next_pid);
     agy::clear_app_stop(a1->tlb_space);
     agy::clear_app_stop(a2->tlb_space);
     const auto ls_conc = s_loader.stats();

@@ -17,11 +17,11 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 1706 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 96 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 98 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 67 passed, 0 failed; after a restart 68 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 66 passed, 0 failed; after a restart 67 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 1716 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 101 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 103 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 70 passed, 0 failed; after a restart 71 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 69 passed, 0 failed; after a restart 70 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -513,7 +513,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With all tests of section 12: **92 and 98 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With all tests of section 12: **101 and 103 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -542,7 +542,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With all tests of section 12: **Arm 67 passed, RISC-V 66**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
+With all tests of section 12: **Arm 70 passed, RISC-V 69**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -608,6 +608,7 @@ Each app returns 0 if all is well.
 | `app_var2` | `libvar` | The same name in another app is another variable | yes | yes | yes |
 | `app_var_big` | `libvar` | A variable of three pages (11 KB), full of pointers | yes | yes | yes |
 | `app_var_sec` | `libvar` | **Must be refused** with `data_import app_var`: its variable is not alone in its section | yes | yes | yes |
+| `app_lines` | none | Lines whole, in pieces, long, and from two threads; several copies at a time: `[pid app_name]` in front of each line, and nothing is lost | marks only | yes | yes |
 | `app_rtti` | `librtti` | `dynamic_cast` and `catch` with a class of the app, both ways | yes | yes | yes |
 | `app_static` | none | Static objects made inside one another, and wanted by three threads at once | no | no | yes |
 | `app_vram` | none | 1 MB of virtual memory, more than the SRAM: written and read back | no | no | yes |

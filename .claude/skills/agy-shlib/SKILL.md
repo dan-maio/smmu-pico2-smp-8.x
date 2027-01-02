@@ -29,6 +29,7 @@ SD card, board; shell only, all tests, one test; keep it right, it has a PDF too
 | `agy-shlib/core/sd_fat_cache.*` | sector cache for the card |
 | `tlb_smmu/src/backends/backend_sdcard.cpp` | the card: starts at 12 MHz, and goes to `SD_SPI_MHZ` (25) only if the test at the first start is good |
 | `agy-shlib/core/load_report.*` | option `-p` of `run`, `spawn`, `demo`: addresses and caches after a load (board, QEMU and PC tests) |
+| `agy-shlib/core/app_print.*` | `[pid name]` in front of each line when several apps run; test app `app_lines`, checks in `tests/lines_check.hpp` |
 | `agy-shlib/core/cpp_runtime.*` | functions exported to modules, `runtime_abi_id()` |
 | `agy-shlib/core/app_heap.*` | a heap and an atexit list for each app |
 | `agy-shlib/core/atomic_rt.*` | `std::atomic` for modules: what the compiler does not do inline |
@@ -49,8 +50,8 @@ Layout here: veneer table `0x61B00000`, library globals from `0x61B01000`, Libâ†
 ## Build and test
 
 ```sh
-make -C agy-shlib/tests test        # PC tests: 1706 passed, 0 failed
-make -C agy-shlib/tests qemu-test   # QEMU: 96 / 0 (SRAM), 98 / 0 (PSRAM)
+make -C agy-shlib/tests test        # PC tests: 1716 passed, 0 failed
+make -C agy-shlib/tests qemu-test   # QEMU: 101 / 0 (SRAM), 103 / 0 (PSRAM)
 cd agy-shlib && cmake --preset agy-arm && cmake --build --preset agy-arm
 ```
 
@@ -133,7 +134,7 @@ Run the first line, then the second, for each ISA. About one to two minutes each
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 67 / 0 | 66 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 70 / 0 | 69 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | not run on this branch | not run on this branch |
 
 The count stays at 0 / 0 for more than 30 s: the card does not answer (UART:

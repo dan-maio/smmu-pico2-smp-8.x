@@ -1,6 +1,7 @@
 #include "cpp_runtime.hpp"
 #include "agy_shm.hpp"
 #include "app_heap.hpp"
+#include "app_print.hpp"
 #include "rt_memory.hpp"
 #include "atomic_rt.hpp"
 #include "wait_list.hpp"
@@ -400,6 +401,7 @@ os::rtos::condition_variable s_guard_cv{"cxa-guard"};
 os::rtos::mutex              s_heap_mtx{"app-heap"};
 os::rtos::mutex              s_atomic_mtx{"atomic"};
 os::rtos::mutex              s_double_mtx{"print-double"};
+os::rtos::mutex              s_print_mtx{"app-print"};
 #endif
 
 extern "C" int agy_rt_guard_acquire(uint64_t* g) {
@@ -453,7 +455,8 @@ extern "C" int agy_rt_printf(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     double_guard g(fmt);
-    int r = std::vprintf(fmt, ap);
+    const auto* app = app_print_marked(this_app());
+    int r = app ? app_vprintf(*app, fmt, ap) : std::vprintf(fmt, ap);
     va_end(ap);
     return r;
 }
@@ -463,7 +466,10 @@ extern "C" int agy_rt_vsnprintf(char* buf, size_t cap, const char* fmt, va_list 
     return std::vsnprintf(buf, cap, fmt, ap);
 }
 
-extern "C" int agy_rt_puts(const char* s) { return std::puts(s); }
+extern "C" int agy_rt_puts(const char* s) {
+    const auto* app = app_print_marked(this_app());
+    return app ? app_puts(*app, s) : std::puts(s);
+}
 
 extern "C" int agy_rt_snprintf(char* buf, size_t cap, const char* fmt, ...) {
     va_list ap;
@@ -991,6 +997,7 @@ void run_array(uint32_t base, uint32_t count, bool reverse) noexcept {
 void init_cpp_runtime() noexcept {
 #if defined(AGY_HW_BUILD)
     app_heap_set_lock([]() { s_heap_mtx.lock(); }, []() { s_heap_mtx.unlock(); });
+    app_print_set_lock([]() { s_print_mtx.lock(); }, []() { s_print_mtx.unlock(); });
     atomic_set_lock([]() { s_atomic_mtx.lock(); }, []() { s_atomic_mtx.unlock(); });
 #endif
 #if defined(AGY_HW_BUILD) && defined(__riscv)

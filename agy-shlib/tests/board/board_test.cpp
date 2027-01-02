@@ -7,7 +7,9 @@
 #include "core/agy_shm.hpp"
 #include "core/cpp_runtime.hpp"
 #include "core/atomic_rt.hpp"
+#include "core/app_print.hpp"
 #include "core/mem_mgr.hpp"
+#include "tests/lines_check.hpp"
 #include "core/tlb_tables.hpp"
 #include "core/sd_fat_cache.hpp"
 #include "core/wait_list.hpp"
@@ -478,6 +480,21 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run("app_static") == 0, "static objects inside one another, and in three threads");
     check(run("app_vram") == 0, "1 MB of virtual memory");
 
+    // "[pid name] " in front of each line when several apps run at a time, and only then.
+    {
+        static lines_check lc;
+        auto lines = [&](const char* cmd) {
+            lc = lines_check{};
+            app_print_set_tap([](const char* s, uint32_t n) { lc.feed(s, n); });
+            agy_bt_rc = agy::shell_exec_line(env, cmd);
+            app_print_set_tap(nullptr);
+            return agy_bt_rc == 0;
+        };
+        check(lines("run app_lines") && lc.total() == 0u, "one app alone: its lines are not marked");
+        check(lines("demo app_lines app_lines") && lc.good(2u), "two apps: [pid name] in front of each line");
+        check(lines("spawn -w app_lines app_lines app_lines app_lines") && lc.good(4u), "four apps on two cores: no line mixed or lost");
+    }
+
     agy_bt_rc = agy::shell_exec_line(env, "run app_work (libwork)");
     check(agy_bt_rc == 0, "app_work, with (libwork) and argc==1");
     agy_bt_rc = agy::shell_exec_line(env, "app_work --expect p1 p2 (libwork)");
@@ -572,7 +589,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
 
     // The test's own modules leave the card; the examples stay.
-    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_static", "app_vram", "app_work", "app_pair", "app_pair2", "app_many", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_lines", "app_static", "app_vram", "app_work", "app_pair", "app_pair2", "app_many", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
     for (const char* b : {"libvar", "librtti", "libwork", "libpair_a", "libpair_b", "libpair_c", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
     for (uint32_t i = 0u; i < agy_module_count; ++i) {
         if (std::strncmp(agy_modules[i].name, "libmany_", 8u) == 0) (void)fat32_remove_file(vol, agy_modules[i].name);

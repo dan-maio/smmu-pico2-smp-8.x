@@ -87,7 +87,7 @@ spawn -w app_prod --count 32 ; app_cons --count 32
 
 | Command | Behavior |
 |---|---|
-| `spawn [-w] [-p] <app1> [app2 ...]` | Launch 1..16 apps concurrently in background (`-w` waits until all exit; `-p` prints, before they start, the addresses and caches of each app and its libraries: `README.md`, section 9.4). Supports `;` separator for per-app `main()` params and `(lib1, ...)` library lists. |
+| `spawn [-w] [-p] <app1> [app2 ...]` | Launch 1..16 apps concurrently in background (`-w` waits until all exit; `-p` prints, before they start, the addresses and caches of each app and its libraries: `README.md`, section 9.4). Supports `;` separator for per-app `main()` params and `(lib1, ...)` library lists. While several apps run, each line that they print begins with `[pid app_name]` (README, section 9.5). |
 | `ps` | First reaps any finished background stacks, then prints a job table: `PID`, `ASID`, `STATE` (`RUN`/`STOPPING`/`DONE`), `LIBS` (how many), `CODE_XIP`, `NAME`. |
 | `wait [pid \| all]` | Blocks until the specified `pid` (or all active background jobs when omitted / `all`) finishes, reaps stacks, and prints exit codes & elapsed time. Returns `0` if all waited jobs exited with `rc == 0`, non-zero otherwise. **`Ctrl-C` ends the waiting; the jobs go on** (the same for `spawn -w`). What you type meanwhile is kept for the prompt. |
 | `kill <pid \| name \| all>` | Sets the cooperative stop flag for matching running job(s) so `agy_should_stop()` returns `1`. Prints how many jobs were signaled. An app that never looks at `agy_should_stop()` does not end. |
@@ -388,11 +388,11 @@ agy-arm:/# wait
 | Where | Result | Main stack never used |
 |---|---|---:|
 | PC, both projects | **1,695 passed, 0 failed** | |
-| QEMU, Arm, without PSRAM | **96 passed, 0 failed** | about 2 KB |
-| QEMU, Arm, 8 MB PSRAM | **98 passed, 0 failed** | about 2 KB |
-| Pico 2, Arm | **67 passed, 0 failed** | 3,444 B |
-| Pico 2, RISC-V | **66 passed, 0 failed** | 3,120 B |
-| RP2350-PiZero, Arm | **67 passed, 0 failed** | 3,444 B |
-| RP2350-PiZero, RISC-V | **66 passed, 0 failed** | 3,120 B |
+| QEMU, Arm, without PSRAM | **101 passed, 0 failed** | about 2 KB |
+| QEMU, Arm, 8 MB PSRAM | **103 passed, 0 failed** | about 2 KB |
+| Pico 2, Arm | **70 passed, 0 failed** | 3,444 B |
+| Pico 2, RISC-V | **69 passed, 0 failed** | 3,120 B |
+| RP2350-PiZero, Arm | **70 passed, 0 failed** | 3,444 B |
+| RP2350-PiZero, RISC-V | **69 passed, 0 failed** | 3,120 B |
 
 Four of the checks are for faults that the first version had: the second run of `app_prod` and `app_cons` read the old ring; `shm rm` gave away memory that an app was still using; a full card made the database say that a library did not exist; and an import slot was changed in several writes while the other core could be in it.

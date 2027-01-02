@@ -62,7 +62,7 @@ ET_MODS := \
     $(OUT)/libbroker-riscv.lib $(OUT)/libcompute-riscv.lib $(OUT)/app_mt_cpp-riscv.elf $(OUT)/app_mt_cpp2-riscv.elf
 
 TEST_MODS := $(foreach i,arm riscv,$(OUT)/libwork-$(i).lib $(OUT)/app_work-$(i).elf $(OUT)/libpair_a-$(i).lib $(OUT)/libpair_b-$(i).lib $(OUT)/libpair_c-$(i).lib $(OUT)/app_pair-$(i).elf $(OUT)/app_pair2-$(i).elf $(OUT)/libvar-$(i).lib $(OUT)/librtti-$(i).lib \
-             $(OUT)/app_var-$(i).elf $(OUT)/app_var2-$(i).elf $(OUT)/app_var_big-$(i).elf $(OUT)/app_var_sec-$(i).elf $(OUT)/app_rtti-$(i).elf)
+             $(OUT)/app_var-$(i).elf $(OUT)/app_var2-$(i).elf $(OUT)/app_var_big-$(i).elf $(OUT)/app_var_sec-$(i).elf $(OUT)/app_rtti-$(i).elf $(OUT)/app_lines-$(i).elf)
 # app_many and its 32 libraries. The name of the first one has 63 characters, the most that there can be.
 MANY_K    := 00 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
 many_name  = libmany_$(1)_$(if $(filter 00,$(1)),a_name_as_long_as_the_driver_of_a_card_can,with_a_long_name)
@@ -153,7 +153,7 @@ $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/libwork-arm.lib $(OUT)/libpa
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_work-arm.elf $(OUT)/app_pair-arm.elf $(OUT)/app_pair2-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/pair_iface.hpp modules/pair_checks.hpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
+$(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_lines-arm.elf $(OUT)/app_work-arm.elf $(OUT)/app_pair-arm.elf $(OUT)/app_pair2-arm.elf: $(OUT)/%-arm.elf: modules/%.cpp modules/pair_iface.hpp modules/pair_checks.hpp modules/lines_format.hpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
 	$(ARM_CXX) $(ARM_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(ARM_OBJCOPY) --strip-unneeded -R .comment -R .ARM.attributes $@.full $@
 	rm -f $@.full
@@ -163,7 +163,7 @@ $(OUT)/libvar-riscv.lib $(OUT)/librtti-riscv.lib $(OUT)/libwork-riscv.lib $(OUT)
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
 
-$(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf $(OUT)/app_var_sec-riscv.elf $(OUT)/app_rtti-riscv.elf $(OUT)/app_work-riscv.elf $(OUT)/app_pair-riscv.elf $(OUT)/app_pair2-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp modules/pair_iface.hpp modules/pair_checks.hpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
+$(OUT)/app_var-riscv.elf $(OUT)/app_var2-riscv.elf $(OUT)/app_var_big-riscv.elf $(OUT)/app_var_sec-riscv.elf $(OUT)/app_rtti-riscv.elf $(OUT)/app_lines-riscv.elf $(OUT)/app_work-riscv.elf $(OUT)/app_pair-riscv.elf $(OUT)/app_pair2-riscv.elf: $(OUT)/%-riscv.elf: modules/%.cpp modules/pair_iface.hpp modules/pair_checks.hpp modules/lines_format.hpp modules/rtti_iface.hpp modules/work_iface.hpp ../examples/crt0_agy.c $(APP_LD) | $(OUT)
 	$(RV_CXX) $(RV_APP_EH_FLAGS) -x c++ ../examples/crt0_agy.c $< -o $@.full
 	$(RV_OBJCOPY) --strip-unneeded -R .comment -R .riscv.attributes $@.full $@
 	rm -f $@.full
@@ -223,7 +223,7 @@ $(OUT)/app_cxx1-riscv.elf $(OUT)/app_cxx2-riscv.elf $(OUT)/app_stdcpp-riscv.elf:
 
 # ---- 5. Full agy::reloc / agy_shell / mem_mgr / flash_store / sd_fat_cache test binary
 $(OUT)/test_agy_loader: test_agy_loader.cpp ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp \
-                        ../core/sd_fat_cache.cpp ../core/load_report.cpp ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
+                        ../core/sd_fat_cache.cpp ../core/load_report.cpp ../core/app_print.cpp ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                         ../core/cpp_runtime.cpp ../core/atomic_rt.cpp $(wildcard ../core/*.hpp ../loader/*.hpp) | $(OUT)
 	$(HOST_CXX) $(HOST_FLAGS) -pthread $(filter %.cpp,$^) -o $@
 
@@ -264,14 +264,14 @@ QEMU_C_SRCS := $(SCL_DIR)/src/port/unwind-find-exidx.c \
                $(REPO_ROOT)/tlb_smmu/src/backends/backend_tiered.c
 QEMU_S_SRCS := qemu/qemu_startup.S $(REPO_ROOT)/tlb_smmu/src/tlb_fault_m33.S
 QEMU_CXX_SRCS := qemu/qemu_main.cpp \
-                 ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp ../core/load_report.cpp \
+                 ../core/agy_shell.cpp ../core/agy_shm.cpp ../core/mem_mgr.cpp ../core/app_heap.cpp ../core/atomic_rt.cpp ../core/wait_list.cpp ../core/sd_fat_cache.cpp ../core/load_report.cpp ../core/app_print.cpp \
                  ../core/sym_db.cpp ../core/flash_store.cpp ../loader/agy_reloc.cpp \
                  $(REPO_ROOT)/tests/rp2350-unix-lite/fat32.cpp
 QEMU_ARM_MODS := $(OUT)/libdsp-arm.lib $(OUT)/app_alpha-arm.elf $(OUT)/app_beta-arm.elf $(OUT)/app_gamma-arm.elf \
                  $(OUT)/app_prod-arm.elf $(OUT)/app_cons-arm.elf \
                  $(OUT)/libbroker-arm.lib $(OUT)/libcompute-arm.lib $(OUT)/app_mt_cpp-arm.elf $(OUT)/app_mt_cpp2-arm.elf \
                  $(OUT)/libvar-arm.lib $(OUT)/librtti-arm.lib $(OUT)/app_var-arm.elf $(OUT)/app_var2-arm.elf \
-                 $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf \
+                 $(OUT)/app_var_big-arm.elf $(OUT)/app_var_sec-arm.elf $(OUT)/app_rtti-arm.elf $(OUT)/app_lines-arm.elf \
                  $(OUT)/libwork-arm.lib $(OUT)/app_work-arm.elf \
                  $(OUT)/libpair_a-arm.lib $(OUT)/libpair_b-arm.lib $(OUT)/libpair_c-arm.lib $(OUT)/app_pair-arm.elf $(OUT)/app_pair2-arm.elf \
                  $(OUT)/libcxx-arm.lib $(OUT)/libwords-arm.lib $(OUT)/app_cxx1-arm.elf $(OUT)/app_cxx2-arm.elf $(OUT)/app_stdcpp-arm.elf

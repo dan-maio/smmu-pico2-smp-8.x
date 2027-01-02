@@ -30,7 +30,7 @@ The earlier full Unix-like prototype (`RP2350-UnixMixt`) proved that a Software 
 | **4. Slow linear symbol search & missing C++ ODR rules** | `scl::reloc` scanned `.symtab` linearly on every external reference and treated weak (`STB_WEAK`) and strong (`STB_GLOBAL`) C++ symbols identically. | **Unified FNV-1a Symbol Index** resolves symbols in **1 to 2 probes ($O(1)$)** and enforces `STB_GLOBAL > STB_WEAK` canonical C++ vtable/RTTI rules. |
 | **5. Rigid static SRAM slices** | Fixed `.bss` arrays (like a 24 KB region permanently reserved for *idle* cached apps' globals) wasted scarce SRAM. | **One unified dynamic memory manager (`mem_mgr`)** dynamically balances SRAM between apps and elastic TLB frames — and automatically plugs in 8 MB PSRAM when present! |
 
-![Comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
+![Comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](../docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
 
 ---
 
@@ -86,7 +86,7 @@ Whenever an app or library calls `tlb_vmalloc(2 * 1024 * 1024)` (for example, a 
 
 ## 3.6 With PSRAM vs. Without PSRAM — Side-by-Side Comparison
 
-![Unified dynamic memory manager: Base Pico 2 (no PSRAM) vs. RP2350B + 8 MB PSRAM](docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
+![Unified dynamic memory manager: Base Pico 2 (no PSRAM) vs. RP2350B + 8 MB PSRAM](../docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
 
 Both branches run the **exact same `agy-shlib/` architecture**, automatically adapting to the hardware:
 
@@ -108,7 +108,7 @@ Both branches run the **exact same `agy-shlib/` architecture**, automatically ad
 
 The included example (`agy-shlib/examples/`) demonstrates **every cross-module C++ virtual pattern at once** using **ONE single Flash copy** of `libdsp`:
 
-![Reciprocal C++ virtual classes across one single-copy shared library and main apps](docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
+![Reciprocal C++ virtual classes across one single-copy shared library and main apps](../docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
 
 ## The Cast of Characters (All Stored on the SD Card)
 

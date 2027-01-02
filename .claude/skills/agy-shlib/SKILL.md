@@ -9,7 +9,7 @@ One copy of each `.lib` in the flash, used by many apps; libraries and apps call
 each other in both directions; data in the software MMU (`libtlb_smmu`). Plain
 relocatable files (`-fno-pic -r`), no GOT or PLT.
 
-**Read first:** `readme-agy-shared.md` (build, flash, rules for modules),
+**Read first** (all documents are in `agy-shlib/`): `readme-agy-shared.md` (build, flash, rules for modules),
 `agy-shared-lib.md` (design), `aby-summary.md` (plain words), `cpp-agy.md`
 (how to write a new test, and why the limits exist), `agy-sym-db.md` (the symbol
 database on the card), `agy-spawn.md` (`spawn`, `wait`, `kill`, shared memory),
@@ -197,6 +197,6 @@ already holds the same modules in its flash gives the restart number on the firs
 
 ```sh
 for f in cpp-agy aby-summary agy-shared-lib readme-agy-shared agy-readme agy-sym-db agy-spawn; do
-  pandoc $f.md -o $f.pdf --from=markdown --pdf-engine=typst \
-    --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path=".:docs:."; done
+  pandoc agy-shlib/$f.md -o agy-shlib/$f.pdf --from=markdown --pdf-engine=typst \
+    --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path="agy-shlib:."; done
 ```

@@ -1,6 +1,6 @@
 # Agy-ShLib — Minimal Single-Copy Shared Libraries & Extended Virtual Memory on Pico 2
 
-Implementation of the architecture specified in [`../agy-shared-lib.md`](../agy-shared-lib.md) ([PDF](../agy-shared-lib.pdf)), [`../agy-sym-db.md`](../agy-sym-db.md) ([PDF](../agy-sym-db.pdf)), and [`../agy-spawn.md`](../agy-spawn.md) ([PDF](../agy-spawn.pdf)) on branch `agy-tlb-smmu-symdb-8.x`.
+Implementation of the architecture specified in [`agy-shared-lib.md`](agy-shared-lib.md) ([PDF](agy-shared-lib.pdf)), [`agy-sym-db.md`](agy-sym-db.md) ([PDF](agy-sym-db.pdf)), and [`agy-spawn.md`](agy-spawn.md) ([PDF](agy-spawn.pdf)) on branch `agy-tlb-smmu-symdb-8.x`.
 
 ## Core Properties
 
@@ -54,7 +54,7 @@ make -C agy-shlib/tests qemu-shell-psram  # 8 MB PSRAM Cortex-M33 interactive sh
 
 Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-arm.elf`, `app_gamma-arm.elf`, `app_prod-arm.elf`, `app_cons-arm.elf`, plus the C++20 multi-library template/exception/µOS++ SMP modules `libbroker-arm.lib`, `libcompute-arm.lib`, `app_mt_cpp-arm.elf`, `app_mt_cpp2-arm.elf`) onto the microSD FAT32 Partition 1 and flash `build/agy-arm/agy-shlib-arm.elf`.
 
-`sdcard/` also has `libcxx-arm.lib`, the standard C++ library (`std::vector`, `std::string`, `std::map`, ...), one copy for all apps. Copy it too if an app uses it: [`../cpp-agy.md`](../cpp-agy.md), section 5.5.
+`sdcard/` also has `libcxx-arm.lib`, the standard C++ library (`std::vector`, `std::string`, `std::map`, ...), one copy for all apps. Copy it too if an app uses it: [`cpp-agy.md`](cpp-agy.md), section 5.5.
 
 ### 3. Run the Test on a Board
 
@@ -62,4 +62,4 @@ Copy `build/agy-arm/sdcard/*` (`libdsp-arm.lib`, `app_alpha-arm.elf`, `app_beta-
 cmake --preset agy-arm -DAGY_BOARD_TEST=ON && cmake --build --preset agy-arm
 ```
 
-The modules are inside this firmware: it writes them to the card, syncs `sym_db`, runs them (including live `spawn`/`kill`/`shm` IPC via `app_prod` + `app_cons`) and prints the result on UART0. Pico 2 & RP2350-PiZero, 2 January 2027, 0 failed: ARM **65 passed**, RISC-V **64 passed** on both boards. All tests in tables: [`../cpp-agy.md`](../cpp-agy.md), section 12. Details, and the rules for libraries: [`../readme-agy-shared.md`](../readme-agy-shared.md), sections 4.3 and 8.1.
+The modules are inside this firmware: it writes them to the card, syncs `sym_db`, runs them (including live `spawn`/`kill`/`shm` IPC via `app_prod` + `app_cons`) and prints the result on UART0. Pico 2 & RP2350-PiZero, 2 January 2027, 0 failed: ARM **65 passed**, RISC-V **64 passed** on both boards. All tests in tables: [`cpp-agy.md`](cpp-agy.md), section 12. Details, and the rules for libraries: [`readme-agy-shared.md`](readme-agy-shared.md), sections 4.3 and 8.1.

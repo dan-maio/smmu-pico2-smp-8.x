@@ -505,8 +505,8 @@ The exact same `Agy-ShLib` source architecture runs on both base Pico 2 boards (
 ## Regenerating This PDF
 
 ```sh
-pandoc readme-agy-shared.md -o readme-agy-shared.pdf --from=markdown \
-  --pdf-engine=typst --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path=".:docs"
+pandoc agy-shlib/readme-agy-shared.md -o agy-shlib/readme-agy-shared.pdf --from=markdown \
+  --pdf-engine=typst --template=docs/pdf-style.typ --toc --toc-depth=2 --resource-path="agy-shlib:."
 ```
 
 ## Quick Troubleshooting

@@ -56,7 +56,7 @@ A direct audit of the repository's source code (`tlb_smmu/`, `tests/rp2350-unix-
 
 ## 2.3 What to Keep vs. What to Drop
 
-![Architecture comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
+![Architecture comparison: full RP2350-UnixMixt vs. minimal Agy-ShLib](../docs/figures/agy_shared_lib/01_architecture_overview.svg){width=100%}
 
 | Keep (Proven High-Value Core) | Drop (Unnecessary Complexity for Minimal Project) |
 |---|---|
@@ -92,7 +92,7 @@ This section details the core technical design that satisfies **all three constr
 2. Load every shared library **one time, in one place** (one Flash XIP extent).
 3. Allow **every app and every shared library to use external symbols of each other** — including reciprocal C++ virtual classes.
 
-![agy::reloc single-copy loading pipeline and Adaptive SRAM Veneers](docs/figures/agy_shared_lib/02_single_copy_loader_pipeline.svg){width=100%}
+![agy::reloc single-copy loading pipeline and Adaptive SRAM Veneers](../docs/figures/agy_shared_lib/02_single_copy_loader_pipeline.svg){width=100%}
 
 ## 4.1 Pure Relocation Build Rules (Apps & Shared Libraries)
 
@@ -302,7 +302,7 @@ Limits: 16 apps at a time, 32 libraries per app (64 in use, 16 deep), 512 functi
 
 This complete example demonstrates **every direction of cross-module C++ virtual dispatch and external symbol sharing** using **one single Flash copy** of `libdsp-arm.lib` shared by **two independent main apps** (`app_alpha-arm.elf` and `app_beta-arm.elf`), while also using **`tlb-smmu`** to process a **2 MB floating-point signal buffer** that is nearly 4× larger than the Pico 2's entire 520 KB SRAM!
 
-![Reciprocal C++ virtual classes across one single-copy shared library and two main apps](docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
+![Reciprocal C++ virtual classes across one single-copy shared library and two main apps](../docs/figures/agy_shared_lib/03_bidirectional_cpp_virtual.svg){width=100%}
 
 ## 5.1 Shared Interface Header (`dsp_iface.hpp`)
 
@@ -523,7 +523,7 @@ Copy `libdsp-arm.lib`, `app_alpha-arm.elf`, and `app_beta-arm.elf` onto the micr
 
 Because microSD (SPI0) reads take milliseconds and Flash programming takes ~81 ms per 4 KB sector, `Agy-ShLib` places a minimal, targeted cache in front of every slow boundary:
 
-![Five-layer caching hierarchy in Agy-ShLib](docs/figures/agy_shared_lib/05_five_cache_hierarchy.svg){width=100%}
+![Five-layer caching hierarchy in Agy-ShLib](../docs/figures/agy_shared_lib/05_five_cache_hierarchy.svg){width=100%}
 
 | Cache | Location & Size | What It Accelerates | Measured / Expected Impact |
 |---|---|---|---|
@@ -549,7 +549,7 @@ Instead of carving 520 KB SRAM into five rigid `.bss` arrays at compile time, `A
   - **Top-down elastic TLB frames:** `tlb-smmu` owns a guaranteed **floor of 16 frames (64 KB)** and opportunistically borrows **all remaining idle 4 KB pages (up to 66 frames = 264 KB on ARM)** as resident VRAM cache! When an app starts or grows its heap, `mem_mgr` calls `tlb_frames_lend()` (evicting clean frames first, dirty frames to swap if needed); when the app exits, `tlb_frames_return()` immediately expands the VRAM cache back to maximum size.
 - **No moving blocks, low fragmentation:** Because RP2350 SRAM has no hardware remapping, opposing-ends placement (small/long-lived veneer & runtime allocations at one end, 4 KB TLB frames & large app blocks at the other) avoids heap fragmentation without needing compaction.
 
-![Unified dynamic memory manager: Pico 2 SRAM-only vs. RP2350B + 8 MB PSRAM](docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
+![Unified dynamic memory manager: Pico 2 SRAM-only vs. RP2350B + 8 MB PSRAM](../docs/figures/agy_shared_lib/04_dynamic_sram_psram_map.svg){width=100%}
 
 ## 8.2 Automatic Runtime Extension to PSRAM Boards (Tier 1)
 
@@ -607,6 +607,7 @@ If ported in the future to an MCU with **external SDRAM** (e.g., STM32H7/RP-next
 
 ```text
 agy-shlib/
+├── *.md, *.pdf                  # All Agy-ShLib documents
 ├── CMakeLists.txt, CMakePresets.json   # One ISA per build
 ├── core/
 │   ├── main.cpp                  # Boot, board hooks, app launcher (~590 lines)

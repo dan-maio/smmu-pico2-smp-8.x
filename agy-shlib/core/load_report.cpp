@@ -111,4 +111,16 @@ void print_load_report(const flash_store& flash, const reloc::app_instance& app,
         static_cast<ul>(env.tlb_entries));
 }
 
+void print_ambiguous(const reloc::ambiguity& w) noexcept {
+    const bool app = w.user_kind == flash_kind::app;
+    std::printf("[agy] warning: '%s'", w.symbol);
+    if (w.more > 0u) std::printf(" and %lu more", static_cast<ul>(w.more));
+    if (w.other[0] == '\0') {
+        std::printf(" in '%s' and in the app itself: '%s' uses '%s'\n", w.used, w.user, w.used);
+        return;
+    }
+    std::printf(" in '%s' and '%s': '%s' uses '%s'. To choose, %sname one in ( )\n", w.used, w.other, w.user, w.used,
+                app ? "" : "flash-clear, then ");
+}
+
 } // namespace agy

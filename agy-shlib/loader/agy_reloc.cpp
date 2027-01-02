@@ -657,6 +657,7 @@ void loader_engine::shutdown() noexcept {
 
 void loader_engine::begin_load() noexcept {
     ++epoch_;
+    named_count_ = 0u;
     for (auto& vs : veneers_)    if (vs.use == slot_use::fresh) vs.use = slot_use::used;
     for (auto& ds : data_slots_) if (ds.use == slot_use::fresh) ds.use = slot_use::used;
 }
@@ -907,9 +908,124 @@ shlib_handle* loader_engine::find_shlib(const char* lib_name) noexcept {
     return nullptr;
 }
 
+const shlib_handle* loader_engine::chosen(std::string_view nm, shlib_handle* const* libs, uint32_t n,
+                                          uint32_t& addr) const noexcept {
+    for (uint32_t k = 0u; k < named_count_; ++k) {
+        for (uint32_t d = 0u; d < n; ++d) {
+            if (libs[d] && libs[d]->key == named_[k] && find_obj_export(libs[d]->info(), libs[d]->extent_off, nm, addr)) {
+                return libs[d];
+            }
+        }
+    }
+    return nullptr;
+}
+
+name_picks::~name_picks() noexcept {
+    if (list) global_mem().free(list);
+}
+
+bool name_picks::add(uint32_t sym, uint32_t addr) noexcept {
+    if (count == cap) {
+        const uint32_t more = cap == 0u ? 16u : cap * 2u;
+        auto*          p    = static_cast<pick*>(global_mem().alloc(more * sizeof(pick), 4u, mem_tier::any));
+        if (!p) return false;
+        if (list) {
+            std::memcpy(p, list, count * sizeof(pick));
+            global_mem().free(list);
+        }
+        list = p;
+        cap  = more;
+    }
+    list[count++] = pick{sym, addr};
+    return true;
+}
+
+__attribute__((noinline)) status loader_engine::settle_names(const char* user, flash_kind kind, loader::byte_source& src,
+                                                             shlib_handle* const* deps, uint32_t ndep,
+                                                             name_picks& picks) noexcept {
+    const bool ask = cfg_.ambiguous && cfg_.sym_db && cfg_.sym_db->ready();
+    if (ndep == 0u || (!ask && named_count_ == 0u)) return status::ok;
+    constexpr uint32_t kHits = 16u, kPairs = 4u;
+    struct work_t {
+        char              nb[384];
+        symdb::lookup_hit hits[kHits];
+        ambiguity         pairs[kPairs];
+    };
+    struct box_t {
+        work_t* p = static_cast<work_t*>(global_mem().alloc(sizeof(work_t), 8u, mem_tier::any));
+        ~box_t() noexcept { if (p) global_mem().free(p); }
+    } box;
+    elf_meta_box em_box;
+    if (!box.p || !em_box) return status::out_of_memory;
+    work_t&     w  = *box.p;
+    elf_meta_t& em = *em_box;
+    if (const auto st = parse_elf_sections(src, cfg_.machine, em); st != status::ok) return st;
+    const shdr_t& symtab = em.sh[em.symtab_idx];
+    if (symtab.link >= em.shnum) return status::bad_section;
+    const shdr_t&  strtab = em.sh[symtab.link];
+    const uint32_t stride = symtab.entsize >= kSymSize ? symtab.entsize : kSymSize;
+    const uint32_t nsyms  = symtab.size / stride;
+    uint32_t       npairs = 0u;
+
+    for (uint32_t si = 1u; si < nsyms; ++si) {
+        uint8_t se[kSymSize];
+        if (!src_read(src, symtab.offset + si * stride, se, kSymSize)) return status::io_error;
+        const uint32_t no = rd32_le(se + 0);
+        if ((se[12] >> 4) == kStbLocal || rd16_le(se + 14) != kShnUndef || no == 0u) continue;
+        std::string_view nm;
+        if (!read_strtab_name(src, strtab, no, w.nb, sizeof(w.nb), nm)) continue;
+
+        // The last one of `deps` that has the name gives it, if nothing else is said.
+        const shlib_handle* used = nullptr;
+        uint32_t            addr = 0u, want_addr = 0u;
+        for (uint32_t d = ndep; d-- > 0u && !used;) {
+            if (deps[d] && find_obj_export(deps[d]->info(), deps[d]->extent_off, nm, addr)) used = deps[d];
+        }
+        if (!used) continue;
+        const shlib_handle* want = chosen(nm, deps, ndep, want_addr);
+        if (want && want_addr == addr) continue;
+        if (want && kind == flash_kind::app) {
+            if (!picks.add(si, want_addr)) return status::out_of_memory;
+            continue;
+        }
+        if (!ask) continue;
+
+        const uint32_t n     = cfg_.sym_db->find(cfg_.machine, nm, w.hits, kHits);
+        const char*    other = nullptr;
+        if (want) used = want;
+        for (uint32_t h = 0u; h < n && !other; ++h) {
+            if (w.hits[h].kind == symdb::mod_kind::lib && w.hits[h].sym_bind != kStbWeak &&
+                !name_eq_ci(w.hits[h].module_name, used->name()) && !name_eq_ci(w.hits[h].module_name, user)) {
+                other = w.hits[h].module_name;
+            }
+        }
+        if (want) {
+            // Every library has its own copy of an inline function, and those of a ring agree on one:
+            // a library changes only if the name is a strong one.
+            if (other && !picks.add(si, want_addr)) return status::out_of_memory;
+            continue;
+        }
+        if (!other && kind == flash_kind::shlib && cur_app_has_ && cur_app_has_(cur_app_data_ctx_, nm)) other = "";
+        if (!other) continue;
+
+        uint32_t p = 0u;
+        while (p < npairs && (!name_eq_ci(w.pairs[p].used, used->name()) || !name_eq_ci(w.pairs[p].other, other))) ++p;
+        if (p < npairs) { ++w.pairs[p].more; continue; }
+        if (npairs == kPairs) continue;
+        ambiguity& a = *new (&w.pairs[npairs++]) ambiguity{};
+        std::snprintf(a.symbol, sizeof(a.symbol), "%.*s", static_cast<int>(nm.size()), nm.data());
+        std::snprintf(a.used, sizeof(a.used), "%s", used->name());
+        std::snprintf(a.other, sizeof(a.other), "%s", other);
+        a.user      = user;
+        a.user_kind = kind;
+    }
+    for (uint32_t p = 0u; p < npairs; ++p) cfg_.ambiguous(w.pairs[p]);
+    return status::ok;
+}
+
 status loader_engine::link_single_object(const char* name, flash_kind kind,
                                          loader::byte_source& src, uint32_t file_size,
-                                         uint32_t key_crc, shlib_handle* const* deps,
+                                         uint32_t key_crc, const name_picks& picks, shlib_handle* const* deps,
                                          uint32_t ndep, uint32_t data_run_override,
                                          uint8_t* data_stage_buf, uint32_t data_stage_cap,
                                          uint32_t& out_extent_off,
@@ -1045,6 +1161,16 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
         if (st != status::ok) idx_st = st;
     });
     if (idx_st != status::ok) return idx_st;
+    for (uint32_t i = 0u; i < picks.count; ++i) {
+        uint8_t          se[kSymSize];
+        char             nb[384];
+        std::string_view nm;
+        if (!src_read(src, symtab.offset + picks.list[i].sym * sym_stride, se, kSymSize) ||
+            !read_strtab_name(src, strtab, rd32_le(se + 0), nb, sizeof(nb), nm)) {
+            return status::io_error;
+        }
+        if (const auto st = symidx.insert(nm, picks.list[i].addr, sym_index::bind_t::global, true); st != status::ok) return st;
+    }
 
     // Scan this module's .symtab to count exports and (for FK_SHLIB) late-bound app imports.
     for (uint32_t si = 1u; si < nsyms; ++si) {
@@ -1175,7 +1301,11 @@ status loader_engine::link_single_object(const char* name, flash_kind kind,
             if (addr == 0u && shndx != kShnAbs) continue;
             const auto b = (bind == kStbWeak) ? sym_index::bind_t::weak : sym_index::bind_t::global;
             const auto st = symidx.insert(nm, addr, b, false);
-            if (st != status::ok) { cleanup_all(); return st; }
+            if (st != status::ok) {
+                std::snprintf(last_symbol_, sizeof(last_symbol_), "%.*s", static_cast<int>(nm.size()), nm.data());
+                cleanup_all();
+                return st;
+            }
         }
     }
 
@@ -1912,6 +2042,31 @@ void loader_engine::tell_not_named_by_name(const char* lib_name) noexcept {
     cfg_.not_named(lib_name);
 }
 
+status loader_engine::named_with(std::string_view nm, const char* self, uint32_t& c) noexcept {
+    for (c = 0u; c < card_named_; ++c) {
+        if (self && name_eq_ci(card_[c].name, self)) continue;
+        bool                has = false;
+        uint32_t            dummy = 0u;
+        const shlib_handle* sh = find_shlib(card_[c].name);
+        if (sh && !sh->linking && is_resident(*sh)) { // No need to read the file.
+            has = find_obj_export(*sh->hdr, sh->extent_off, nm, dummy);
+        } else if (const auto st = lib_defines(card_[c].name, nm, has); st != status::ok) {
+            return st;
+        }
+        if (has) return status::ok;
+    }
+    c = card_count_;
+    return status::ok;
+}
+
+__attribute__((noinline)) status loader_engine::named_dep(std::string_view nm, const shlib_handle& self, uint32_t& c,
+                                                          bool& known) noexcept {
+    if (const auto st = named_with(nm, self.name(), c); st != status::ok) return st;
+    const shlib_handle* have = c < card_count_ ? find_shlib(card_[c].name) : nullptr;
+    for (uint32_t d = 0u; have && d < self.work->dep_count && !known; ++d) known = &shlibs_[self.work->deps[d]] == have;
+    return status::ok;
+}
+
 status loader_engine::resolve_from_symdb(std::string_view nm, const char* exclude_name,
                                          uint32_t depth, bool for_dep,
                                          char (&name_buf)[kNameMax],
@@ -2226,6 +2381,10 @@ status loader_engine::find_deps(shlib_handle& self, loader::byte_source& src, ui
         uint8_t se[kSymSize];
         char    other_name[kNameMax]; // A copy: its place in the flash can be given to another one.
         char    nb[384];
+        // These too: each level of the recursion costs stack.
+        shlib_handle* dep;
+        uint32_t      dummy, named;
+        bool          found;
     };
     struct box_t {
         keep_t* k = static_cast<keep_t*>(global_mem().alloc(sizeof(keep_t), 4u, mem_tier::any));
@@ -2268,46 +2427,57 @@ status loader_engine::find_deps(shlib_handle& self, loader::byte_source& src, ui
         std::string_view nm;
         if (!read_strtab_name(src, k.strtab, no, k.nb, sizeof(k.nb), nm)) continue;
 
-        uint32_t dummy = 0u;
-        if (cfg_.runtime.find && cfg_.runtime.find(cfg_.runtime.ctx, nm, dummy)) continue;
+        if (cfg_.runtime.find && cfg_.runtime.find(cfg_.runtime.ctx, nm, k.dummy)) continue;
+
+        // In a library that the user named.
+        k.found = false;
+        k.dep   = nullptr;
+        k.named = card_count_;
+        if (card_named_ > 0u) {
+            if (const auto st = named_dep(nm, self, k.named, k.found); st != status::ok) return st;
+        }
+        if (k.named < card_count_ && !k.found) {
+            if (const auto st = ensure_member(card_[k.named].name, k.dep, depth + 1u, false); st != status::ok) return st;
+            k.found = k.dep->linking || find_obj_export(*k.dep->hdr, k.dep->extent_off, nm, k.dummy);
+            if (k.found) {
+                if (const auto st = add_dep(*k.dep); st != status::ok) return st;
+            }
+        }
 
         // In a library that is already known to be needed. One that is being linked has no
         // export table yet: its file tells.
-        bool found = false;
-        for (uint32_t d = 0u; d < work.dep_count && !found; ++d) {
+        for (uint32_t d = 0u; d < work.dep_count && !k.found; ++d) {
             const shlib_handle* dep = &shlibs_[work.deps[d]];
-            if (!dep->linking) found = find_obj_export(*dep->hdr, dep->extent_off, nm, dummy);
+            if (!dep->linking) k.found = find_obj_export(*dep->hdr, dep->extent_off, nm, k.dummy);
         }
-        for (uint32_t d = 0u; d < work.dep_count && !found; ++d) {
+        for (uint32_t d = 0u; d < work.dep_count && !k.found; ++d) {
             const shlib_handle* dep = &shlibs_[work.deps[d]];
             if (!dep->linking) continue;
-            if (const auto st = lib_defines(dep->name(), nm, found); st != status::ok) return st;
+            if (const auto st = lib_defines(dep->name(), nm, k.found); st != status::ok) return st;
         }
 
-        for (uint32_t i = 0u; i < kMaxShlibs && !found; ++i) {
+        for (uint32_t i = 0u; i < kMaxShlibs && !k.found; ++i) {
             const shlib_handle& other = shlibs_[i];
             if (!other.in_use || other.linking || other.machine != cfg_.machine || !is_resident(other) ||
-                !find_obj_export(*other.hdr, other.extent_off, nm, dummy)) {
+                !find_obj_export(*other.hdr, other.extent_off, nm, k.dummy)) {
                 continue;
             }
             std::snprintf(k.other_name, sizeof(k.other_name), "%s", other.name());
-            shlib_handle* dep = nullptr;
-            if (const auto st = ensure_member(k.other_name, dep, depth + 1u, false); st != status::ok) return st;
+            if (const auto st = ensure_member(k.other_name, k.dep, depth + 1u, false); st != status::ok) return st;
             bool has = false;
-            if (!dep->linking) {
-                has = find_obj_export(*dep->hdr, dep->extent_off, nm, dummy);
+            if (!k.dep->linking) {
+                has = find_obj_export(*k.dep->hdr, k.dep->extent_off, nm, k.dummy);
             } else if (const auto st = lib_defines(k.other_name, nm, has); st != status::ok) {
                 return st;
             }
             if (!has) continue;
-            if (const auto st = add_dep(*dep); st != status::ok) return st;
-            found = true;
+            if (const auto st = add_dep(*k.dep); st != status::ok) return st;
+            k.found = true;
         }
 
-        // Search CLI-named libraries first (if any).
+        // All the others, if the database cannot tell.
         const bool use_db = (cfg_.sym_db && cfg_.sym_db->ready() && cfg_.sym_db->complete());
-        const uint32_t named_limit = use_db ? card_named_ : card_count_;
-        for (uint32_t c = 0u; c < named_limit && !found; ++c) {
+        for (uint32_t c = use_db ? card_count_ : card_named_; c < card_count_ && !k.found; ++c) {
             // The app named its libraries, and none of them has it, but the app has: it is the
             // one that is meant, as for a linker. No need to read the other files.
             if (c == card_named_ && c > 0u && cur_app_has_ && cur_app_has_(cur_app_data_ctx_, nm)) break;
@@ -2316,23 +2486,21 @@ status loader_engine::find_deps(shlib_handle& self, loader::byte_source& src, ui
             if (const auto st = lib_defines(card_[c].name, nm, has); st != status::ok) return st;
             if (!has) continue;
             tell_not_named(c);
-            shlib_handle* dep = nullptr;
-            if (const auto st = ensure_member(card_[c].name, dep, depth + 1u, false); st != status::ok) return st;
-            if (const auto st = add_dep(*dep); st != status::ok) return st;
-            found = true;
+            if (const auto st = ensure_member(card_[c].name, k.dep, depth + 1u, false); st != status::ok) return st;
+            if (const auto st = add_dep(*k.dep); st != status::ok) return st;
+            k.found = true;
         }
 
         // Last resort: query persistent SD-card symbol DB (pick the first eligible .lib).
-        if (!found && cfg_.sym_db && cfg_.sym_db->ready()) {
+        if (!k.found && cfg_.sym_db && cfg_.sym_db->ready()) {
             const bool app_owns = (card_named_ > 0u && cur_app_has_ && cur_app_has_(cur_app_data_ctx_, nm));
             if (!app_owns) {
-                shlib_handle* dep = nullptr;
-                if (const auto st = resolve_from_symdb(nm, self.name(), depth, true, k.other_name, dep, found);
+                if (const auto st = resolve_from_symdb(nm, self.name(), depth, true, k.other_name, k.dep, k.found);
                     st != status::ok) {
                     return st;
                 }
-                if (found && dep) {
-                    if (const auto st = add_dep(*dep); st != status::ok) return st;
+                if (k.found && k.dep) {
+                    if (const auto st = add_dep(*k.dep); st != status::ok) return st;
                 }
             }
         }
@@ -2368,7 +2536,9 @@ status loader_engine::link_group(shlib_handle* const* members, uint32_t n) noexc
         void*                tok   = nullptr;
         if (const auto st = deps_of(i, upto, deps, nd); st != status::ok) return st;
         if (!cfg_.catalog.open(cfg_.catalog.ctx, sh.name(), src, fsize, fcrc, tok)) return status::io_error;
-        const auto st = link_single_object(sh.name(), flash_kind::shlib, *src, fsize, fcrc, deps, nd,
+        name_picks picks;
+        auto       st = step == link_step::plan ? status::ok : settle_names(sh.name(), flash_kind::shlib, *src, deps, nd, picks);
+        if (st == status::ok) st = link_single_object(sh.name(), flash_kind::shlib, *src, fsize, fcrc, picks, deps, nd,
                                            sh.work->data_run, nullptr, 0u, sh.extent_off, step, sh.work, entry);
         if (cfg_.catalog.close && tok) cfg_.catalog.close(cfg_.catalog.ctx, tok);
         return st;
@@ -2465,7 +2635,7 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     struct scratch_t {
         char             nb[384];
         shlib_handle*    attached[kMaxAttachedLibs];
-        uint32_t         key_words[2u + kMaxAttachedLibs * 2u];
+        uint32_t         key_words[3u + kMaxAttachedLibs * 2u];
         uint32_t         pins[2u * kMaxAttachedLibs];
     };
     struct box_t {
@@ -2492,6 +2662,9 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
 
     if (const auto st = list_card(); st != status::ok) { close_app(); return st; }
     listed_first(argc, argv);
+    for (; named_count_ < card_named_ && named_count_ < kMaxAttachedLibs; ++named_count_) {
+        named_[named_count_] = key_of(card_[named_count_].name);
+    }
 
     app_data_t dprobe{src, symtab, strtab, stride, nsyms, card_named_ > 0u};
     dprobe.list(scr.nb);
@@ -2534,7 +2707,25 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         uint32_t dummy = 0u;
         if (cfg_.runtime.find && cfg_.runtime.find(cfg_.runtime.ctx, nm, dummy)) continue;
 
-        bool found = false;
+        // A library that the user named goes before all others, loaded already or not.
+        bool     found = false;
+        uint32_t named = card_count_;
+        if (card_named_ > 0u) {
+            if (const auto st = named_with(nm, nullptr, named); st != status::ok) { close_app(); return st; }
+        }
+        if (named < card_count_) {
+            shlib_handle* sh = find_shlib(card_[named].name);
+            for (uint32_t a = 0u; sh && a < nattached && !found; ++a) found = attached[a] == sh;
+            if (!found) {
+                auto st = ensure_shlib_impl(card_[named].name, sh);
+                if (st != status::ok) { close_app(); return st; }
+                if (find_obj_export(*sh->hdr, sh->extent_off, nm, dummy)) {
+                    st = attach(sh);
+                    if (st != status::ok) { close_app(); return st; }
+                    found = true;
+                }
+            }
+        }
         for (uint32_t a = 0u; a < nattached && !found; ++a) {
             found = find_obj_export(*attached[a]->hdr, attached[a]->extent_off, nm, dummy);
         }
@@ -2662,6 +2853,25 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
         key_words[kw++] = attached[a]->generation;
     }
 
+    // Which library gives a name depends on the order in `( )` too, if several have it.
+    if (named_count_ > 0u && nattached > 1u) {
+        uint32_t picks = 0u;
+        for (uint32_t si = 1u; si < nsyms; ++si) {
+            uint8_t se[kSymSize];
+            if (!src_read(*src, symtab.offset + si * stride, se, kSymSize)) { close_app(); return status::io_error; }
+            std::string_view nm;
+            if ((se[12] >> 4) == kStbLocal || rd16_le(se + 14) != kShnUndef || rd32_le(se + 0) == 0u ||
+                !read_strtab_name(*src, strtab, rd32_le(se + 0), scr.nb, sizeof(scr.nb), nm)) {
+                continue;
+            }
+            uint32_t want = 0u, last = 0u;
+            if (!chosen(nm, attached, nattached, want)) continue;
+            for (uint32_t a = 0u; a < nattached; ++a) (void)find_obj_export(*attached[a]->hdr, attached[a]->extent_off, nm, last);
+            if (want != last) picks = (picks ^ want ^ (si << 8)) * 0x01000193u | 1u;
+        }
+        if (picks != 0u) key_words[kw++] = picks;
+    }
+
     // What the search used goes first: the address of the variables is part of the key, so it
     // must be the same whether the libraries were searched on the card or known already.
     card.release();
@@ -2705,7 +2915,9 @@ status loader_engine::load_app(const char* app_name, app_instance*& out,
     }
 
     if (!cache_hit) {
-        auto st = link_single_object(app_name, flash_kind::app, *src, fsize, comp_crc,
+        name_picks picks;
+        auto       st = settle_names(app_name, flash_kind::app, *src, attached, nattached, picks);
+        if (st == status::ok) st = link_single_object(app_name, flash_kind::app, *src, fsize, comp_crc, picks,
                                      attached, nattached, app_data_run,
                                      static_cast<uint8_t*>(gblk), gsize, extent_off);
         if (st != status::ok) {

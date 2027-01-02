@@ -255,6 +255,28 @@ struct veneer_info {
     uint8_t     code[kVeneerStride];
 };
 
+/// Names of one module that go to another address than the order of its libraries gives.
+struct name_picks {
+    struct pick { uint32_t sym, addr; }; ///< Place in the symbol table of the module; the address
+    pick*    list{nullptr};
+    uint32_t count{0}, cap{0};
+    name_picks() noexcept = default;
+    name_picks(const name_picks&) = delete;
+    name_picks& operator=(const name_picks&) = delete;
+    ~name_picks() noexcept;
+    [[nodiscard]] bool add(uint32_t sym, uint32_t addr) noexcept;
+};
+
+/// A name that several libraries define (not inline functions or templates: these may be in all).
+struct ambiguity {
+    char        symbol[96];       ///< The first such name
+    const char* user;             ///< The app or library that is linked
+    flash_kind  user_kind;
+    char        used[kNameMax];   ///< The library that it is linked to
+    char        other[kNameMax];  ///< Another one that has it; empty: the app itself has it
+    uint32_t    more;             ///< How many more names the same two have
+};
+
 /// Configuration for the Agy-ShLib loader instance.
 struct loader_config {
     uint16_t         machine{kMachineArm};
@@ -273,6 +295,9 @@ struct loader_config {
     tlb_loader_hooks tlb{};
     /// The arguments of the app name libraries, and this one is needed too. Once for each load.
     void           (*not_named)(const char* lib_name) noexcept{nullptr};
+    /// More than one library on the card has a name that is linked now, and the user did not choose.
+    /// Needs the symbol database. Once for each pair of libraries and each file that is linked.
+    void           (*ambiguous)(const ambiguity& what) noexcept{nullptr};
 };
 
 /**
@@ -423,6 +448,17 @@ private:
     /// Finds and brings up to date what the file `src` of `self` needs.
     status   find_deps(shlib_handle& self, loader::byte_source& src, uint32_t depth) noexcept;
     void     tell_not_named(uint32_t c) noexcept;
+    /// The first library named by the arguments that has `nm`: its place in card_, or card_count_.
+    /// For find_deps(): the same for the library `self`; `known`: it is one of its libraries already.
+    status   named_dep(std::string_view nm, const shlib_handle& self, uint32_t& c, bool& known) noexcept;
+    status   named_with(std::string_view nm, const char* self, uint32_t& c) noexcept;
+    /// The first of `libs` that the arguments named and that has `nm`, or nullptr.
+    const shlib_handle* chosen(std::string_view nm, shlib_handle* const* libs, uint32_t n, uint32_t& addr) const noexcept;
+    /// Of the libraries `deps`, which one gives each name to this module: a library that the user named
+    /// goes first. Reports a name that other libraries on the card have too.
+    /// It runs before link_single_object(), which needs most of the stack.
+    status   settle_names(const char* user, flash_kind kind, loader::byte_source& src, shlib_handle* const* deps,
+                          uint32_t ndep, name_picks& picks) noexcept;
     void     tell_not_named_by_name(const char* lib_name) noexcept;
     void     listed_first(int argc, const char* const* argv) noexcept;
     status   resolve_from_symdb(std::string_view nm, const char* exclude_name,
@@ -453,7 +489,7 @@ private:
     enum class link_step : uint8_t { whole, plan, finish };
     status   link_single_object(const char* name, flash_kind kind,
                                 loader::byte_source& src, uint32_t file_size,
-                                uint32_t key_crc, shlib_handle* const* deps,
+                                uint32_t key_crc, const name_picks& picks, shlib_handle* const* deps,
                                 uint32_t ndep, uint32_t data_run_override,
                                 uint8_t* data_stage_buf, uint32_t data_stage_cap,
                                 uint32_t& out_extent_off,
@@ -481,6 +517,8 @@ private:
     card_lib*     card_{nullptr};
     uint32_t      card_count_{0};
     uint32_t      card_named_{0}; ///< The first ones: named by the arguments of the app
+    name_key      named_[kMaxAttachedLibs]{}; ///< The same, until the end of the load
+    uint32_t      named_count_{0};
     bool          card_listed_{false};
     uint32_t      epoch_{0};
     load_info     load_{}; ///< While load_app() runs: the counters of the caches at its start

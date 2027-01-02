@@ -33,4 +33,7 @@ struct load_report_env {
 void print_load_report(const flash_store& flash, const reloc::app_instance& app,
                        const reloc::load_info& load, const load_report_env& env) noexcept;
 
+/// The warning for a name that several libraries have. Made for loader_config::ambiguous.
+void print_ambiguous(const reloc::ambiguity& what) noexcept;
+
 } // namespace agy

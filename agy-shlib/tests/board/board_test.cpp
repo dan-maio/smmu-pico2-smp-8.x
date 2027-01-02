@@ -4,6 +4,7 @@
  *        The results are in memory, so that no serial port is needed.
  */
 #include "board_test.hpp"
+#include "../modules/flash_copies.hpp"
 #include "core/agy_shm.hpp"
 #include "core/cpp_runtime.hpp"
 #include "core/atomic_rt.hpp"
@@ -35,6 +36,8 @@ volatile uint32_t agy_bt_done = 0u;
 volatile uint32_t agy_bt_stack_left = 0u; // of the main thread, the least seen
 char agy_bt_current[64] = "";             // the last check that ended
 char agy_bt_first_fail[64] = "";
+char agy_bt_fails[6][64] = {};             // the first ones, by name
+volatile int agy_bt_sram_lost = 0;         // bytes, at the end
 volatile int agy_bt_rc = 0;               // what the last app returned
 volatile int agy_bt_fail_rc = 0;          // the same, at the first failure
 struct agy_module { const char* name; const uint8_t* begin; const uint8_t* end; };
@@ -55,6 +58,7 @@ void check(bool ok, const char* what) noexcept {
             agy_bt_fail_rc = agy_bt_rc;
             std::snprintf(agy_bt_first_fail, sizeof(agy_bt_first_fail), "%s", what);
         }
+        if (agy_bt_fail < 6u) std::snprintf(agy_bt_fails[agy_bt_fail], sizeof(agy_bt_fails[0]), "%s", what);
         agy_bt_fail = agy_bt_fail + 1u;
     }
     std::printf("[test] %s %s\n", ok ? "PASS" : "FAIL", what);
@@ -420,6 +424,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
 
     const auto s0 = env.loader->stats();
     const auto m0 = global_mem().stats();
+    const uint32_t table0 = env.sym_db ? env.sym_db->table_bytes() : 0u;
     // As the guide says (readme-agy-shared.md, 7.3): alpha, beta, gamma, alpha again.
     check(run("app_alpha") == 0, "app_alpha");
     if (warm) check(env.loader->stats().app_links == s0.app_links && env.loader->stats().shlib_links == s0.shlib_links,
@@ -539,6 +544,49 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run2("app_pair", "app_pair2") == 0, "app_pair and app_pair2 together");
     check(env.loader->stats().shlib_links <= pr0.shlib_links + 6u, "the three libraries: linked once, and once more for the larger variable");
 
+    // Three apps at once on two libraries: each library is linked once, and is in the Flash once.
+    {
+        char       l1[48], l2[48];
+        std::snprintf(l1, sizeof(l1), "libkinds-%s.lib", suf);
+        std::snprintf(l2, sizeof(l2), "libkinds2-%s.lib", suf);
+        const auto copies = [&](const char* lib) { return flash_copies(*env.flash, flash_kind::shlib, env.machine, lib); };
+        const uint32_t missing = (copies(l1) == 0u ? 1u : 0u) + (copies(l2) == 0u ? 1u : 0u);
+        const uint32_t links   = env.loader->stats().shlib_links;
+        check(agy::shell_exec_line(env, "spawn app_kinds ; app_kinds2 ; app_kinds3") == 0 && env.loader->active_app_count() == 3u,
+              "three apps with two libraries are loaded at the same time");
+        agy_bt_rc = agy::shell_exec_line(env, "wait all");
+        check(agy_bt_rc == 0, "three apps with two libraries: each has its own values");
+        std::printf("  libraries linked: %lu, copies in the Flash: %lu and %lu\n", static_cast<unsigned long>(env.loader->stats().shlib_links - links),
+                    static_cast<unsigned long>(copies(l1)), static_cast<unsigned long>(copies(l2)));
+        check(env.loader->stats().shlib_links - links <= 2u && env.loader->stats().shlib_links - links >= missing &&
+              copies(l1) == 1u && copies(l2) == 1u, "each of the two libraries is in the Flash once");
+        const uint32_t w0 = env.flash->stats().page_programs;
+        agy_bt_rc         = agy::shell_exec_line(env, "spawn -w app_kinds ; app_kinds2 ; app_kinds3");
+        check(agy_bt_rc == 0 && env.flash->stats().page_programs == w0, "the three apps again: nothing is written to the Flash");
+        // In another order an app may get another address for its variables, and is linked again. A library never.
+        const uint32_t links1 = env.loader->stats().shlib_links;
+        agy_bt_rc             = agy::shell_exec_line(env, "spawn -w app_kinds3 ; app_kinds ; app_kinds2");
+        check(agy_bt_rc == 0 && env.loader->stats().shlib_links == links1 && copies(l1) == 1u && copies(l2) == 1u,
+              "the three apps in another order: the libraries are not linked again");
+    }
+
+    // Every kind of symbol, both ways: two apps and two libraries, alone and together.
+    agy_bt_rc = agy::shell_exec_line(env, "run app_kinds");
+    check(agy_bt_rc == 0, "app_kinds: every kind of symbol, app <-> two libraries");
+    agy_bt_rc = agy::shell_exec_line(env, "run app_kinds2 (libkinds, libkinds2)");
+    check(agy_bt_rc == 0, "app_kinds2: the same names, other values");
+    check(run2("app_kinds", "app_kinds2") == 0, "app_kinds and app_kinds2 together, with the same two libraries");
+
+    // The same name in two libraries: the one in ( ) is used, loaded already or not.
+    agy_bt_rc = agy::shell_exec_line(env, "run app_dup");
+    check(agy_bt_rc == 1 || agy_bt_rc == 2, "app_dup: two libraries have the name");
+    check(agy::shell_exec_line(env, "run app_dup (libdup_a)") == 1 && agy::shell_exec_line(env, "run app_dup (libdup_b)") == 2 &&
+          agy::shell_exec_line(env, "run app_dup (libdup_a)") == 1, "app_dup: the library in ( ) is used");
+    check(agy::shell_exec_line(env, "run app_dup_ab (libdup_b)") == 2 && agy::shell_exec_line(env, "run app_dup_ab (libdup_a)") == 1,
+          "app_dup_ab: needs both, the one in ( ) is used");
+    agy_bt_rc = agy::shell_exec_line(env, "run app_dup_c");
+    check(agy_bt_rc == 1 || agy_bt_rc == 2, "app_dup_c: through a third library");
+
     // The tables of the loader: 32 libraries (16 of them in a ring), 320 functions, 32 variables; 16 apps.
     check(run("app_many") == 0, "app_many: 32 libraries");
     check(run2("app_many", "app_many") == 0, "app_many twice together");
@@ -612,11 +660,16 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     // Fault 1.
     agy_bt_stack_left = static_cast<uint32_t>(stk.available());
     check(stk.check_bottom_magic() && agy_bt_stack_left >= 1024u, "main stack: 1 KB or more never used");
-    check(global_mem().stats().sram_used_bytes == m0.sram_used_bytes, "no SRAM lost");
+    agy_bt_sram_lost = static_cast<int>(global_mem().stats().sram_used_bytes) - static_cast<int>(m0.sram_used_bytes);
+    // The symbol database keeps one block more if there are more modules now (without PSRAM: in the SRAM).
+    const int table = env.sym_db ? static_cast<int>(env.sym_db->table_bytes() - table0) : 0;
+    std::printf("  SRAM in use: %d B more than at the start, table of the symbol database: %d B more\n", static_cast<int>(agy_bt_sram_lost), table);
+    if (table > 0 && agy_bt_sram_lost == table) agy_bt_sram_lost = 0;
+    check(agy_bt_sram_lost == 0, "no SRAM lost");
 
     // The test's own modules leave the card; the examples stay.
-    for (const char* b : {"app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_lines", "app_static", "app_vram", "app_work", "app_pair", "app_pair2", "app_many", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
-    for (const char* b : {"libvar", "librtti", "libwork", "libpair_a", "libpair_b", "libpair_c", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
+    for (const char* b : {"app_kinds", "app_kinds2", "app_kinds3", "app_dup", "app_dup_ab", "app_dup_c", "app_var", "app_var2", "app_var_big", "app_var_sec", "app_rtti", "app_lines", "app_static", "app_vram", "app_work", "app_pair", "app_pair2", "app_many", "app_cxx1", "app_cxx2", "app_stdcpp"}) (void)fat32_remove_file(vol, app(b, nm));
+    for (const char* b : {"libkinds", "libkinds2", "libdup_a", "libdup_b", "libdup_c", "libvar", "librtti", "libwork", "libpair_a", "libpair_b", "libpair_c", "libwords"}) (void)fat32_remove_file(vol, lib(b, nm));
     for (uint32_t i = 0u; i < agy_module_count; ++i) {
         if (std::strncmp(agy_modules[i].name, "libmany_", 8u) == 0) (void)fat32_remove_file(vol, agy_modules[i].name);
     }

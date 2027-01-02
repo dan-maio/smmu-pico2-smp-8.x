@@ -387,14 +387,14 @@ agy-arm:/# wait
 
 | Where | Result | Main stack never used |
 |---|---|---:|
-| PC, both projects | **1,716 passed, 0 failed** | |
-| QEMU, Arm, without PSRAM | **101 passed, 0 failed** | about 2 KB |
-| QEMU, Arm, 8 MB PSRAM | **103 passed, 0 failed** | about 2 KB |
-| Pico 2, Arm | **72 passed, 0 failed** | 3,444 B |
-| Pico 2, RISC-V | **71 passed, 0 failed** | 3,120 B |
-| WeAct RP2350B, Arm | **72 passed, 0 failed** | 3,452 B |
-| WeAct RP2350B, RISC-V | **71 passed, 0 failed** | 3,120 B |
-| RP2350-PiZero, Arm | **72 passed, 0 failed** | 3,444 B |
-| RP2350-PiZero, RISC-V | **71 passed, 0 failed** | 3,120 B |
+| PC, both projects | **1,844 passed, 0 failed** | |
+| QEMU, Arm, without PSRAM | **115 passed, 0 failed** | more than 2 KB |
+| QEMU, Arm, 8 MB PSRAM | **117 passed, 0 failed** | more than 2 KB |
+| Pico 2, Arm | **72 passed, 0 failed** (before the 12 newest checks) | 3,444 B |
+| Pico 2, RISC-V | **71 passed, 0 failed** (before the 12 newest checks) | 3,120 B |
+| WeAct RP2350B, Arm | **84 passed, 0 failed** | 3,644 B |
+| WeAct RP2350B, RISC-V | **83 passed, 0 failed** | 3,072 B |
+| RP2350-PiZero, Arm | **84 passed, 0 failed** | 3,644 B |
+| RP2350-PiZero, RISC-V | **83 passed, 0 failed** | 3,072 B |
 
 Four of the checks are for faults that the first version had: the second run of `app_prod` and `app_cons` read the old ring; `shm rm` gave away memory that an app was still using; a full card made the database say that a library did not exist; and an import slot was changed in several writes while the other core could be in it.

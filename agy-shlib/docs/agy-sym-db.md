@@ -37,7 +37,7 @@ In `agy-shlib/loader/agy_reloc.cpp`, both `loader_engine::load_app()` and `loade
 1. **Firmware runtime exports:** `cfg_.runtime.find(ctx, name, addr)` (exceptions, `malloc`/`new`, `printf`, µOS++ RTOS primitives).
 2. **Already-attached dependencies:** `attached[]` (for apps) or `work.deps[]` (for libraries currently being linked).
 3. **Already-resident Flash XIP shared libraries:** `shlibs_[]` checked via `find_obj_export()` (XIP memory reads, zero SD I/O).
-4. **CLI-named libraries & loading-app probe:** libraries listed inside `(...)` (`run app_work p1 p2 (libwork)` or `app_work (libwork)`) are separated from `main()` execution parameters (`p1 p2`) and hoisted to `card_[0..card_named_-1]` via `listed_first()`. Inside `find_deps()`, if an undefined symbol is not in named libraries but is defined strongly by the currently loading app (`cur_app_has_`), the search stops so Lib→App veneers/data slots bind to the app.
+4. **CLI-named libraries & loading-app probe:** libraries listed inside `(...)` (`run app_work p1 p2 (libwork)` or `app_work (libwork)`) are separated from `main()` execution parameters (`p1 p2`) and hoisted to `card_[0..card_named_-1]` via `listed_first()`. Inside `find_deps()`, if an undefined symbol is not in named libraries but is defined strongly by the currently loading app (`cur_app_has_`), the search stops so Lib→App veneers/data slots bind to the app. **Now these named libraries are asked before steps 2 and 3,** so a library that is loaded already does not win against one that you name. When a module is linked, `settle_names()` also looks up each name that it takes from a library: if another library has it as a strong symbol and none was named, `loader_config::ambiguous` is called and the shell prints a warning (`cpp-agy.md`, section 13.7).
 5. **Slow SD-card linear fallback (the bottleneck):** For any remaining undefined symbol, the loader iterates through every remaining `.lib` file in `card_[]` and calls `lib_defines(card_[c].name, nm, has)`.
 
 **Why Step 5 is expensive today:**
@@ -565,23 +565,23 @@ Both `mmu-pico2-smp-8.x` (non-PSRAM) and `cortex-m33-pico2-smp-8.x` (PSRAM) are 
 
 # 9. Measured Verification Results
 
-- **Host Unit & Real `ET_REL` Suite (`make -C agy-shlib/tests test`):** **1,716 passed, 0 failed** across both ARM Cortex-M33 and RISC-V Hazard3:
+- **Host Unit & Real `ET_REL` Suite (`make -C agy-shlib/tests test`):** **1,844 passed, 0 failed** across both ARM Cortex-M33 and RISC-V Hazard3:
   - Cold-load SD opens for `app_work` on a 33-library card: **37 → 4 opens** (**9.25× reduction** on both ARM and RISC-V).
   - Cold-load SD opens for `app_many` (32 libraries, 16-library cyclic ring): **191 → 126 opens** (65 redundant full-file SPI opens eliminated).
   - Verified simultaneous coexistence of `SYMA_A.IDX` (ARM) and `SYMR_A.IDX` (RISC-V) on the same SD card, single-pass and 16-bucket compaction A/B flips, simulated power-cut recovery (torn WAL tail + corrupted inactive base), external PC add/delete sync, 30-line `symdb dump` pager (`Space` continue + `'q'` quit), and **0 bytes** leaked SRAM.
   - Verified a **full card**: a new library that does not fit makes the database `NOT COMPLETE`, a deleted one is no longer offered, `app_work` still starts (by the search of all libraries), and the next sync with free room completes the database. Verified 75 libraries, so more than one block of the module table, also after a restart.
-- **Live ARM Cortex-M33 QEMU Suite (`make -C agy-shlib/tests qemu-test`, 62 real ARM modules on real `fat32.cpp`):**
-  - **SRAM-only (32 MB VRAM):** **101 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 63 modules and 2,411 symbols, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
-  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **103 passed, 0 failed**, about 2 KB of the main stack never used.
+- **Live ARM Cortex-M33 QEMU Suite (`make -C agy-shlib/tests qemu-test`, 74 real ARM modules on real `fat32.cpp`):**
+  - **SRAM-only (32 MB VRAM):** **115 passed, 0 failed** (`SYMA_A.IDX` = 222 KB for 74 modules and 2,499 symbols, A→B compact, `symdb dump` 30-line pager, 0 leaked SRAM).
+  - **8 MB PSRAM (256 MB VRAM + Tiered Swap):** **117 passed, 0 failed**, more than 2 KB of the main stack never used.
 - **Live RP2350 Hardware Board Self-Test Suite (`-DAGY_BOARD_TEST=ON`, 2 January 2027, verified over OpenOCD SWD on real FAT32 microSD cards holding ~138 coexisting `agy-shlib` + `unix-lite` binaries including `huge-*.elf`):**
 
 | Board | ISA | Result | Main Stack Never Used (of 12,288 B) |
 |---|---|---|---:|
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **72 passed, 0 failed** | **3,444 B** |
-| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **71 passed, 0 failed** | **3,120 B** |
-| **WeAct RP2350B** (16 MB Flash, SRAM-only) | ARM Cortex-M33 | **72 passed, 0 failed** | **3,452 B** |
-| **WeAct RP2350B** (16 MB Flash, SRAM-only) | RISC-V Hazard3 | **71 passed, 0 failed** | **3,120 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **72 passed, 0 failed** | **3,444 B** |
-| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **71 passed, 0 failed** | **3,120 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **72 passed, 0 failed** (before the 12 newest checks) | **3,444 B** |
+| **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **71 passed, 0 failed** (before the 12 newest checks) | **3,120 B** |
+| **WeAct RP2350B** (16 MB Flash, SRAM-only) | ARM Cortex-M33 | **84 passed, 0 failed** | **3,644 B** |
+| **WeAct RP2350B** (16 MB Flash, SRAM-only) | RISC-V Hazard3 | **83 passed, 0 failed** | **3,072 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **84 passed, 0 failed** | **3,644 B** |
+| **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | RISC-V Hazard3 | **83 passed, 0 failed** | **3,072 B** |
 
 *(ARM includes one extra hardware check over RISC-V: `LDREX`/`STREX` reservation across virtual memory. All 6 hardware configurations passed with 0 bytes SRAM leaked and ~15 s cold buffered bucketed compaction on SRAM-only Pico 2.)*

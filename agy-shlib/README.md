@@ -96,7 +96,7 @@ The last lines must be:
 
 ```text
 ============================================================
-  Agy-ShLib Test Suite: 1716 passed, 0 failed
+  Agy-ShLib Test Suite: 1844 passed, 0 failed
 ============================================================
 ```
 
@@ -186,8 +186,8 @@ make -C agy-shlib/tests qemu-test && make -C agy-shlib/tests qemu-shell
 `qemu-test` runs both kinds, one after the other, and ends by itself:
 
 ```text
-  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 101 passed, 0 failed
-  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 103 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (SRAM-only): 115 passed, 0 failed
+  QEMU ARM Cortex-M33 Live Suite (8 MB PSRAM): 117 passed, 0 failed
 ```
 
 A failure is printed as `[QEMU FAIL] text`. The shell then starts only if all tests passed; with `;` in place of `&&` it always starts.
@@ -472,14 +472,14 @@ cmake --build ../build/agy-bt-riscv
 Flash it (section 7.3) with `ELF=build/agy-bt-arm/agy-shlib-arm.elf`. After one to two minutes the terminal shows:
 
 ```text
-=== Agy-ShLib board test: 72 passed, 0 failed, 3444 B of main stack never used ===
+=== Agy-ShLib board test: 84 passed, 0 failed, 3644 B of main stack never used ===
 agy-arm:/# 
 ```
 
 | | Arm | RISC-V |
 |---|---|---|
-| First start | 72 passed, 0 failed | 71 passed, 0 failed |
-| After a restart, if `app_alpha` is still in the Flash | 73 passed, 0 failed | 72 passed, 0 failed |
+| First start | 84 passed, 0 failed | 83 passed, 0 failed |
+| After a restart, if `app_alpha` is still in the Flash | 85 passed, 0 failed | 84 passed, 0 failed |
 
 Each failure is printed as `[test] FAIL`, with the name of the check. Files with the same names on the card are replaced. At the end the firmware **removes the test modules from the card**; the examples and `libcxx` stay, and the shell starts.
 
@@ -719,6 +719,9 @@ Copy the app **and** its libraries to the card, all for the same processor. In Q
 | `run app_rtti` | `librtti` | `dynamic_cast` and `catch` between app and library |
 | `run app_pair`, `app_pair2` | `libpair_a`, `libpair_b`, `libpair_c` | Three libraries that need each other |
 | `run app_many` | `libmany_00` to `libmany_31` | 32 libraries in one app |
+| `run app_kinds`, `app_kinds2`, `app_kinds3` | `libkinds`, `libkinds2` | Every kind of symbol, from the app to the library and back |
+| `spawn -w app_kinds ; app_kinds2 ; app_kinds3` | the same two | Three apps at once; each library is in the Flash once |
+| `run app_dup (libdup_a)`, or `(libdup_b)` | `libdup_a`, `libdup_b` | The same function in two libraries. Returns 1 or 2, the library that was used |
 | `run app_cxx1`, `app_cxx2` | `libwords`, `libcxx` | The standard C++ library: 60 checks |
 | `run app_stdcpp` | `libwords`, `libcxx` | `std::async`, `std::future`, `thread_local`: 94 checks |
 | `spawn -w app_prod ; app_cons --unlink` | none | Shared memory between two apps |
@@ -727,7 +730,7 @@ Copy the app **and** its libraries to the card, all for the same processor. In Q
 | `demo app_var app_var2` | `libvar` | Two apps at once, each with its own variable |
 | `demo app_cxx1 app_cxx2` | `libwords`, `libcxx` | Two apps at once on one `libcxx` |
 
-What each test proves, and how to write your own: [`cpp-agy.md`](docs/cpp-agy.md), sections 1 to 8 and 12.
+What each test proves, and how to write your own: [`cpp-agy.md`](docs/cpp-agy.md), sections 1 to 8 and 12. How to build apps and libraries for every kind of symbol: section 13.
 
 ---
 
@@ -742,6 +745,8 @@ What each test proves, and how to write your own: [`cpp-agy.md`](docs/cpp-agy.md
 | `load '...' failed: symbol_not_found <name>` | The library that has it is not on the card. `symdb find <name>` |
 | `load '...' failed: data_import <name>` | The app was built without `-fdata-sections` and `ld/agy_app_rel.ld` |
 | `'...' was not named, found on the card` | Not an error: you wrote `( )`, and this library was not in it |
+| `warning: 'NAME' in 'libA' and 'libB'` | Two libraries have this name, and one was taken. To choose: `run APP (libA)`. [`cpp-agy.md`](docs/cpp-agy.md), section 13.7 |
+| `load '...' failed: duplicate_symbol <name>` | The app and one of its libraries both define it. Rename one, or make it `static` |
 | Nothing in the terminal | Is it the right `/dev/ttyACM`? 115200? Press `Enter` |
 | OpenOCD does not find the board | Is the probe in? Run command 1 (rescue) again |
 | Old files seem to be used | `symdb sync --crc`, then `flash-clear` |

@@ -17,11 +17,12 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 
 | Where | Result |
 |---|---|
-| PC (`g++`) | returns 0 (`test_agy_loader`: 1716 passed, 0 failed) |
-| QEMU, Arm, without PSRAM | 101 passed, 0 failed |
-| QEMU, Arm, 8 MB PSRAM | 103 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, Arm | whole board test: 72 passed, 0 failed; after a restart 73 passed, 0 failed |
-| RP2350-PiZero, Pico 2 and WeAct, RISC-V | whole board test: 71 passed, 0 failed; after a restart 72 passed, 0 failed |
+| PC (`g++`) | returns 0 (`test_agy_loader`: 1844 passed, 0 failed) |
+| QEMU, Arm, without PSRAM | 115 passed, 0 failed |
+| QEMU, Arm, 8 MB PSRAM | 117 passed, 0 failed |
+| RP2350-PiZero and WeAct, Arm | whole board test: 84 passed, 0 failed; after a restart 85 passed, 0 failed |
+| RP2350-PiZero and WeAct, RISC-V | whole board test: 83 passed, 0 failed; after a restart 84 passed, 0 failed |
+| Pico 2 | 72 and 71 passed, 0 failed, before the 12 newest checks (`app_kinds`, `app_dup`) |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -406,6 +407,7 @@ app_pair (libpair_a, libpair_b, libpair_c)
 - Any number of libraries inside `(...)`, in any order, with or without the ending `-arm.lib`. The shell takes a line of 200 characters.
 - They are searched for the app and for each other: the app uses a library, a library uses the app, and two libraries use each other.
 - If something is still missing, the other files on the card are searched too (starting with `sym_db`). A forgotten name costs time only, and the shell tells you its name once: `[agy] 'libpair_c-arm.lib' was not named, found on the card`. Without any name, and for a library that the loader knows already from the Flash, there is no message.
+- **A library that you name goes first:** if several libraries have a function, the one in `(...)` is used, also if another one is loaded already. Without a name, the loader takes one and warns you (section 13.7).
 - **Name all of them, or none.** If the app and a library that you did not name have a function with the same name, the one of the app is taken, as a linker does. The linked library stays so in the Flash, also for other apps, until `flash-clear`.
 - `main(argc, argv)` receives **only** `[app, p1, p2, ...]` — library names inside `(...)` are stripped before entering `main`, and unparenthesized parameters are never treated as libraries by the loader.
 
@@ -428,7 +430,7 @@ Then it writes the directory once for all of them. If the power goes before that
 
 - **They belong together.** If one file changes, all of them are linked again. While an app uses one of them, all stay as they are.
 - **The constructors of global objects run one library after the other, and in a ring no order is right for all.** A variable with a fixed first value (`int n = 10;`) is always ready. A global object with a constructor may not be ready when the constructor of another library of the ring uses it. Use it later, from a function.
-- **A non-inline function or variable may be defined in one of them only.** If two define the same name, the loader refuses them (`duplicate_symbol`). `inline` variables and templates may be in all; there is one copy.
+- **A non-inline function or variable may be defined in one of them only.** If two of them define the same name, the loader refuses them (`duplicate_symbol`). `inline` variables and templates may be in all; there is one copy.
 - A ring has up to 16 libraries.
 
 The test is `app_pair`, with `libpair_a`, `libpair_b` and `libpair_c` in `agy-shlib/tests/modules/`.
@@ -451,6 +453,7 @@ The test is `app_pair`, with `libpair_a`, `libpair_b` and `libpair_c` in `agy-sh
 | Two libraries that need each other shared functions only | They share variables, classes and exceptions too (5.9) |
 | Names of 23 characters; 8 apps, 16 libraries for an app, 128 functions, 32 variables, 24 threads, 64 libraries on the card | 63 characters; 16 apps, 32 libraries, 512 functions, 128 variables, 48 threads, any number on the card (5.8) |
 | The first start read each library again for every function | Each one is read once, and you may name them (5.8) |
+| If two libraries had the same name, one was taken without a word | The loader warns, and a library that you name in `(...)` is used (13.7) |
 
 **These can still change:**
 
@@ -513,7 +516,7 @@ Then, from the main folder of the repository:
 make -C agy-shlib/tests qemu-test
 ```
 
-With all tests of section 12: **101 and 103 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
+With all tests of section 12: **101 and 117 passed, 0 failed**. Each new check adds one. QEMU tests Arm only, and with one core, so a fault that is only in RISC-V, or only between two cores, shows first on a board.
 
 # 8. Add It to the Board Test
 
@@ -542,7 +545,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With all tests of section 12: **Arm 72 passed, RISC-V 71**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
+With all tests of section 12: **Arm 84 passed, RISC-V 83**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 
@@ -590,6 +593,9 @@ Each one is linked once into the Flash, for all apps.
 | `librtti` | test | A class made from a class of the app | The base class `AppBase` and its type information | `app_rtti` |
 | `libwork` | test | The base class `Job`, an exception, a counter | One function (`app_limit`) | `app_work` |
 | `libpair_a`, `libpair_b`, `libpair_c` | test | Three libraries that need each other: variables, a class in each one made from that of the one before, an `inline` variable and a template in several of them | The variable `app_seed` | `app_pair`, `app_pair2` |
+| `libkinds`, `libkinds2` | test | Every kind of symbol (section 13): functions, variables, tables, classes with and without virtual functions, exceptions, templates; the second uses the first | The same kinds | `app_kinds`, `app_kinds2`, `app_kinds3` |
+| `libdup_a`, `libdup_b` | test | The same function in both, and an `inline` template | Nothing | `app_dup`, `app_dup_ab`, `libdup_c` |
+| `libdup_c` | test | A function | Nothing; it uses `libdup_a` or `libdup_b` | `app_dup_c`, `app_dup_own` |
 | `libmany_00` to `libmany_31` | test | 32 libraries from one source, `libmany.cpp` | 10 functions and a variable each | `app_many` |
 | `libwords` | test | A map of words, two atomic counters | Nothing; it uses `libcxx` | `app_cxx1`, `app_cxx2`, `app_stdcpp` |
 
@@ -616,6 +622,12 @@ Each app returns 0 if all is well.
 | `app_work` | `libwork` | The example of this guide: virtual call, exception, own counter, two threads, 1 MB | by hand | yes | yes |
 | `app_pair` | `libpair_a`, `libpair_b`, `libpair_c` | Libraries that need each other: each writes the variables of another; `dynamic_cast`, `throw` and `catch` across them; one copy of an `inline` variable | yes | yes | yes |
 | `app_pair2` | the same three | The same checks with other numbers, and a larger variable of the app, so the three are linked again together | yes | yes | yes |
+| `app_kinds` | `libkinds`, `libkinds2` | Numbered checks for every kind of symbol of section 13, from the app to the libraries and back | yes | yes | yes |
+| `app_kinds2`, `app_kinds3` | the same two | The same names with other values: they would see it if the apps were mixed | yes | yes | yes |
+| `app_dup` | `libdup_a` or `libdup_b` | Two libraries have the function: a warning, and the one in `( )` is used | yes | yes | yes |
+| `app_dup_ab` | both | It needs both: the first in `( )` gives the function | yes | yes | yes |
+| `app_dup_c` | `libdup_c` and one of the two | The same when a library needs the function | yes | yes | yes |
+| `app_dup_own` | `libdup_c` and one of the two | **Must be refused** with `duplicate_symbol`: the app has the function too | yes | no | no |
 | `app_cxx1` | `libwords`, `libcxx` | 60 numbered checks of the C++ library: containers, errors, threads, `std::atomic`, `std::shared_ptr` between threads, `std::thread`, `std::mutex`, `std::condition_variable`, `std::call_once`, semaphores, `std::latch`, `std::barrier`, `std::jthread`, `stod` and `to_string`, clocks, alignment, `std::any`, `std::pmr` | yes | yes | yes |
 | `app_cxx2` | `libwords`, `libcxx` | The same checks with other data: it would see the data of `app_cxx1` if the two were mixed | yes | yes | yes |
 | `app_stdcpp` | `libwords`, `libcxx` | The 72 checks of the stdc++ package, unchanged, and 22 more: `std::async`, exceptions between threads, waits with a time limit, `thread_local` in apps and libraries, and the end of a thread | yes | yes | yes |
@@ -631,6 +643,8 @@ On the PC, the real Arm and RISC-V files are linked and checked, but their code 
 | `app_alpha` + `app_beta`, `app_mt_cpp` + `app_mt_cpp2`, `app_cxx1` + `app_cxx2`, `app_stdcpp` + `app_cxx1` | Two apps use one copy of a library at the same time, and each gets its own functions and data |
 | `app_var` + `app_var2`, `app_var` + `app_var_big` | The same for variables, also when they have different sizes |
 | `app_pair` + `app_pair2` | The same for three libraries that need each other |
+| `app_kinds` + `app_kinds2` + `app_kinds3` (QEMU and board) | Three apps at once on two libraries: each library is linked once and is in the Flash once, each app has its own values, and a second start writes nothing |
+| `app_dup`, first with one library in `( )`, then with the other, then with the first again | The one in `( )` is used each time, although the other is loaded already |
 | The ring of `libpair_a`, `b`, `c` (PC) | Every address that one has of another is right: on the first start, after a changed file, after one is gone from the Flash, with little memory, and after a power loss at any moment of the link |
 | `app_var`, `app_alpha`, `app_cxx1`, `app_many`, each twice | The same app runs twice at once |
 | 16 small apps at the same time (QEMU and board) | A 17th is refused. Without PSRAM the page tables end before: the next app is refused while it is loaded, and the others run |
@@ -674,7 +688,7 @@ You do not build them by hand: `make -C agy-shlib/tests` and CMake do it. Every 
 | Arm | `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls` |
 | RISC-V | `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0` |
 
-A complete command for your own module is in `readme-agy-shared.md`, section 8.
+A complete command for your own module, and the reason for each option, are in section 13.
 
 ## 12.5 How They Are Used
 
@@ -688,3 +702,202 @@ A complete command for your own module is in `readme-agy-shared.md`, section 8.
 | Board, by hand | Copy the files to the card, then in the shell: `run app_work`, `app_work p1 p2 (libwork)`, or `demo app_var app_var2` for two at once | Execution parameters `p1 ... pn` go to `main()`, while shared libs go inside `(...)`; `app_work (libwork)` is faster than scanning (section 5.8) |
 
 After a build, the examples and `libcxx` are in `build/<preset>/sdcard/`, and the tests, with `-DAGY_BOARD_TEST=ON`, in `test-modules/` next to it. To run a test by hand, copy the app **and** its libraries from the table in 12.2, all for the same processor (`-arm` or `-riscv`).
+
+# 13. How to Build Apps and Libraries That Share Every Kind of Symbol
+
+An app uses names of a library, and the library uses names of the app: functions, variables, classes with and without virtual functions, type information, exceptions, templates. All of this works, in both directions, and between libraries too, if both sides are written and built as this chapter says.
+
+The chapter is one tested example: `kinds_iface.hpp`, `libkinds.cpp`, `libkinds2.cpp`, `app_kinds.cpp`, `app_kinds2.cpp` and `app_kinds3.cpp` in `agy-shlib/tests/modules/`. Every kind of symbol in the table below is used there, both ways. Copy from it.
+
+## 13.1 The Three Things That Count
+
+1. **One header for both sides.** It says what each side has: types, `extern` variables, function names, classes. The app and all its libraries must be built with the **same** version of it.
+2. **One owner for each name.** The header *declares*; exactly one `.cpp` file, in the app or in one library, *defines*.
+3. **The right options and linker script:** `agy_et_rel.ld` for a library, `-fdata-sections` and `agy_app_rel.ld` for an app (13.3).
+
+There is no list of imports or exports, no `dllexport`, and no `-l` option. The loader finds each name on the card.
+
+## 13.2 Each Kind of Symbol: What to Write
+
+| Kind | In the common header | In the `.cpp` of the owner | The other side |
+|---|---|---|---|
+| Plain type: `struct`, `enum`, `using` | The whole type | Nothing | Includes the header |
+| Function | `int lib_sum(const Point& p);` | The body | Calls it |
+| Variable | `extern Point app_point;` | `Point app_point{7, 8, Level::high};` | Reads and writes it |
+| Constant table | `extern const int app_table[4];` | `const int app_table[4] = {1, 2, 3, 4};` after including the header | Reads it |
+| Class without virtual functions | The class, with the declarations of its functions | The bodies | Makes objects, calls them |
+| Static member | `static int made;` in the class | `int AppCounter::made = 0;` | Uses it as any variable |
+| Class with virtual functions | The class; the destructor only **declared**: `virtual ~LibShape();` | `LibShape::~LibShape() = default;` and the other bodies | Derives from it, overrides, calls through a pointer |
+| Type information (`dynamic_cast`, `typeid`) | Nothing more | Comes with the destructor above | Uses it |
+| Exception | A class with a declared destructor, as above | The destructor | `throw` and `catch`, on either side |
+| Pointer to a function (callback) | `using callback_t = int (*)(int);` | | Either side gives one to the other |
+| Template, `inline` function | The whole body | Nothing | Uses it |
+| `inline` variable | `inline int shared_total = 0;` | Nothing | Uses it: the app and its library have one copy |
+
+"Owner" may be the app or a library; the rules are the same. The classes may be mixed: in the example `Lib2Room`, a class of the second library, is made from a class of the first library and calls a virtual function of the app.
+
+**Common mistakes**
+
+| Mistake | What happens | Do this |
+|---|---|---|
+| `static` in front of the function or variable, or an unnamed `namespace` | The name stays inside its file, and the other side does not find it | Leave it out |
+| `const int table[4] = {...};` without the header in that `.cpp` | In C++ a `const` variable is private to its file, unless an `extern` declaration came before | Include the common header |
+| The virtual destructor written in the class: `virtual ~X() {}` | No single owner: each module may make its own table and type record | Only declare it in the header |
+| C and C++ mixed | The names differ: C++ adds the types of the parameters to the name | `extern "C"` in the header, for both sides |
+| An old library with a new header | The names fit, but the layout of a class does not: wrong values, and no error | Build all modules again when the header changes |
+
+## 13.3 The Options
+
+**For every module, app or library:**
+
+| Option | Why |
+|---|---|
+| `-r` | The result stays relocatable: the loader links it on the board |
+| `-fno-pic` | Plain addresses, no table (GOT) between code and data |
+| `-nostdlib` | Functions of the C and C++ library come from the firmware and from `libcxx`, not from a copy in each module |
+| `-Wl,--force-group-allocation` | Puts templates and `inline` functions into the normal sections |
+| `-std=gnu++20 -Os` | As the firmware; `-Os` because the code is in the Flash |
+
+**For the processor:**
+
+| Processor | Options | Why |
+|---|---|---|
+| Arm | `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16` | The same for all modules: with another `-mfloat-abi`, `float` parameters would be in other registers |
+| | `-mlong-calls` | A call must reach from the Flash into the SRAM |
+| RISC-V | `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32` | Without `a`: atomic changes go through the firmware (section 5.6) |
+| | `-mcmodel=medany -mno-relax -msmall-data-limit=0` | Code and data may be far from each other |
+
+**What the app and the library have different:**
+
+| | Library (`.lib`) | App (`.elf`) |
+|---|---|---|
+| Linker script | `-T agy-shlib/ld/agy_et_rel.ld` | `-T agy-shlib/ld/agy_app_rel.ld` |
+| Sections for data | Together, in one block | `-fdata-sections`: each variable and type record alone |
+| Start code | None | `agy-shlib/examples/crt0_agy.c` |
+| File name | `NAME-arm.lib`, `NAME-riscv.lib` | `NAME-arm.elf`, `NAME-riscv.elf` |
+
+**For exceptions, `dynamic_cast`, `typeid` and the standard library:** `-fexceptions -frtti -fno-builtin-printf -isystem agy-shlib/libcxx/include`, in **all** modules that share such classes. A small module without any of these may have `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics` instead. Do not mix the two kinds for a class with virtual functions: without `-frtti` it has no type record.
+
+**Never add:** `-fPIC`, `-shared`, `-flto`, `-Wl,--gc-sections` (it damages the exception table on RISC-V), or the RISC-V `a` extension.
+
+## 13.4 The Two Linker Scripts, and Why There Are Two
+
+They do not give addresses, as the linker script of a firmware does. They only say **which sections are put together** in the relocatable file.
+
+| Section | `agy_et_rel.ld` (library) | `agy_app_rel.ld` (app) |
+|---|---|---|
+| Code `.text.*` | One `.text` | One `.text`, `app_entry` first |
+| Variables `.data.*`, `.bss.*` | One `.data`, one `.bss` | **Each one stays alone**, as `.data.app_point` |
+| Constants `.rodata.*` | One `.rodata` | Text and small constants together; **named tables, `_ZTV...` and `_ZTI...` stay alone** |
+| `.init_array`, exception tables | Kept | Kept |
+
+**Why the app's variables must be alone.** There is one copy of the library, and its code can hold only one address for `app_point`. Two apps that run at the same time both have an `app_point`. So the loader gives the name one *virtual* address, and behind it each app has its own 4 KB page. A page can hold the variable of this app only if nothing else is in the same section. If the script or `-fdata-sections` is missing, the loader refuses the app with `data_import` and the name of the variable.
+
+**Why the library's variables need not be.** Each app gets its own copy of the whole block of variables of a library. So each app also has its own `lib_point`.
+
+You do not change these scripts for a new app or library.
+
+## 13.5 The Commands
+
+From the main folder of the repository. This is one shell function for all four cases. The files that it makes from the example are byte for byte those of `make -C agy-shlib/tests`:
+
+```sh
+# agy_build <arm|riscv> <lib|app> <name> <file.cpp> ...
+agy_build () {
+  isa=$1 kind=$2 name=$3; shift 3
+  A=agy-shlib
+  if [ "$isa" = arm ]; then
+    T=arm-none-eabi;  ATTR=.ARM.attributes
+    CPU="-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls"
+  else
+    T=riscv-none-elf; ATTR=.riscv.attributes
+    CPU="-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0"
+  fi
+  CXX="-std=gnu++20 -Os -fexceptions -frtti -fno-builtin-printf -isystem $A/libcxx/include"
+  LINK="-nostdlib -fno-pic -r -Wl,--force-group-allocation"
+  if [ "$kind" = lib ]; then
+    out=$name-$isa.lib; MORE="-T $A/ld/agy_et_rel.ld"
+  else
+    out=$name-$isa.elf; MORE="-fdata-sections -T $A/ld/agy_app_rel.ld -x c++ $A/examples/crt0_agy.c"
+  fi
+  $T-g++ $CPU $CXX $LINK -Wall -Wextra -I $A/examples $MORE "$@" -o "$out.full" &&
+  $T-objcopy --strip-unneeded -R .comment -R $ATTR "$out.full" "$out" && rm "$out.full"
+}
+```
+
+```sh
+export PATH="$PWD/xpacks/.bin:$PATH"
+M=agy-shlib/tests/modules
+
+agy_build arm   lib libkinds  $M/libkinds.cpp      # libkinds-arm.lib
+agy_build arm   lib libkinds2 $M/libkinds2.cpp     # libkinds2-arm.lib
+agy_build arm   app app_kinds $M/app_kinds.cpp     # app_kinds-arm.elf
+agy_build riscv lib libkinds  $M/libkinds.cpp      # libkinds-riscv.lib, and so on
+```
+
+Copy the `.lib` and `.elf` files to the card. In the shell:
+
+```text
+run app_kinds
+run app_kinds (libkinds, libkinds2)
+demo app_kinds app_kinds2
+spawn -w app_kinds ; app_kinds2 ; app_kinds3
+```
+
+The app returns 0, or the number of the check that failed.
+
+**To look into a file** (`U` is a name that it needs, all others with a capital letter are names that it gives):
+
+```sh
+arm-none-eabi-nm -C app_kinds-arm.elf
+```
+
+## 13.6 Three Apps and Two Libraries
+
+`app_kinds`, `app_kinds2` and `app_kinds3` have the **same names with different values**: `app_table` is `{1, 2, 3, 4}`, `{2, 4, 6, 8}` and `{3, 6, 9, 12}`. This runs all three at the same time:
+
+```text
+spawn -w app_kinds ; app_kinds2 ; app_kinds3
+```
+
+**Each library is in the Flash once.** The first app that needs `libkinds` and `libkinds2` has them linked; the two others use these copies. The test counts it: two libraries linked for three apps, one place in the Flash for each, and a second start of the three writes nothing. In another order, an app may get another address for its variables, and is then linked again; a library never is.
+
+In `lib2_mix()` the second library adds 50 times to a variable of the first library and to one of the app, and sleeps in between, so that the other apps run. After each step both values must be those of the app that called. If one app ever saw a value of another, the check would fail.
+
+## 13.7 The Same Name in Two Libraries
+
+If two libraries on the card define the same function or variable, only one can be used. The loader takes one and **tells you**:
+
+```text
+[agy] warning: '_Z6dup_idv' in 'libdup_a-arm.lib' and 'libdup_b-arm.lib':
+      'app_dup-arm.elf' uses 'libdup_a-arm.lib'. To choose, name one in ( )
+```
+
+It is one line on the terminal; here it is broken to fit the page. To choose, name the library, and the warning is gone:
+
+```text
+run app_dup (libdup_b)
+```
+
+- **A library in `( )` goes before all others,** also before one that is loaded already. With several in `( )`, the first that has the name is used.
+- The warning comes **when the app or library is linked**, not at each start: a linked copy from the Flash keeps its choice. Another choice links the app again.
+- If a **library** needs the name (`'libdup_c-arm.lib' uses ...`), its linked copy is shared by all apps. To choose again: `flash-clear`, then `run app_dup_c (libdup_b)`.
+- Two libraries that do not use each other keep their **own** function of that name. Only who takes it from outside has to choose.
+- `inline` functions and templates may be in all libraries: no warning.
+- If the **app** defines the name too, and also gets a library with it, the app is refused: `duplicate_symbol`, with the name. It is the same for a library and one that it uses. Rename one of them, or make it `static` if nobody else needs it.
+- `and 3 more` in the warning: the two libraries share three more names. Often one is an old copy of the other. `symdb find NAME` shows all files that have a name.
+- The warning needs the symbol database, which the firmware always makes. If it is not complete (`symdb status`), a library that is missing in it cannot be reported.
+
+**The best protection is a `namespace` for each library,** as in `namespace motor { int init(); }`. Then two libraries can both have an `init()`.
+
+## 13.8 When It Does Not Work
+
+| You see | Reason | Do this |
+|---|---|---|
+| `symbol_not_found NAME` | An app needs a name that nobody has | Is the library on the card, for the same processor? Is the function `static`? `symdb find NAME` |
+| `called unbound external app symbol veneer` | A library called a function that neither a library nor this app has | Define it in the app |
+| `data_import NAME` | The variable of the app is not alone in its section | `-fdata-sections` and `agy_app_rel.ld` (13.3) |
+| `duplicate_symbol NAME` | The app and one of its libraries, or a library and one that it uses, define the same name | 13.7 |
+| `warning: 'NAME' in ... and ...` | Two libraries have the name | 13.7 |
+| Wrong values, no error | A module was built with an old header | Build all modules again |
+| `dynamic_cast` gives `nullptr`, or a `catch` is passed over | Two type records for one class | The destructor in one `.cpp` only, `-frtti` in all modules |

@@ -14,6 +14,7 @@
  */
 
 #include "../../core/agy_shell.hpp"
+#include "../modules/flash_copies.hpp"
 #include "../../core/agy_shm.hpp"
 #include "../../core/app_heap.hpp"
 #include "../../core/app_print.hpp"
@@ -27,6 +28,7 @@
 #include "../../core/tlb_tables.hpp"
 #include "../../core/sd_fat_cache.hpp"
 #include "../../core/sym_db.hpp"
+#include "../../core/load_report.hpp"
 #include "../../loader/agy_reloc.hpp"
 
 #include "fat32.h"
@@ -956,6 +958,7 @@ int exec_loaded_app(const agy::reloc::app_instance& app, int argc, char** argv) 
 fat32_vol_t               s_fs{};
 agy::flash_store          s_flash;
 agy::reloc::loader_engine s_loader;
+static uint32_t s_warnings = 0u; // Of agy::print_ambiguous
 tlb_backend_t             s_slow_be{};
 tlb_mem_be_ctx_t          s_slow_ctx{};
 #if AGY_QEMU_PSRAM
@@ -1753,6 +1756,10 @@ void* qemu_test_thread(void*) {
     lcfg.not_named = [](const char* lib) noexcept {
         std::printf("[agy] '%s' was not named, found on the card\n", lib);
     };
+    lcfg.ambiguous = [](const agy::reloc::ambiguity& w) noexcept {
+        ++s_warnings;
+        agy::print_ambiguous(w);
+    };
     QCHECK(s_loader.init(lcfg), "loader_engine init");
 
     agy::shell_env sh{};
@@ -1884,6 +1891,46 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "run app_pair2") == 0, "app_pair2: the same three, with a larger variable of the app");
     QCHECK(agy::shell_exec_line(sh, "demo app_pair app_pair2") == 0, "app_pair and app_pair2 together");
     QCHECK(s_loader.stats().shlib_links == pr0.shlib_links + 6u, "the three libraries: linked once, and once more for the larger variable");
+
+    // Three apps at once on two libraries that are not in the Flash yet: each library is linked once.
+    {
+        const auto copies = [](const char* lib) { return flash_copies(s_flash, agy::flash_kind::shlib, agy::reloc::kMachineArm, lib); };
+        const auto l0     = s_loader.stats();
+        QCHECK(copies("libkinds-arm.lib") == 0u && copies("libkinds2-arm.lib") == 0u, "libkinds, libkinds2: not in the Flash yet");
+        QCHECK(agy::shell_exec_line(sh, "spawn app_kinds ; app_kinds2 ; app_kinds3") == 0 && s_loader.active_app_count() == 3u,
+               "three apps with two libraries are loaded at the same time");
+        QCHECK(agy::shell_exec_line(sh, "wait all") == 0, "three apps with two libraries: each has its own values");
+        const auto l1 = s_loader.stats();
+        QCHECK(l1.shlib_links == l0.shlib_links + 2u && l1.app_links == l0.app_links + 3u &&
+               copies("libkinds-arm.lib") == 1u && copies("libkinds2-arm.lib") == 1u, "each of the two libraries is in the Flash once");
+        const uint32_t w0 = s_flash.stats().page_programs;
+        QCHECK(agy::shell_exec_line(sh, "spawn -w app_kinds ; app_kinds2 ; app_kinds3") == 0 && s_flash.stats().page_programs == w0,
+               "the three apps again: nothing is written to the Flash");
+        // In another order an app may get another address for its variables, and is linked again. A library never.
+        QCHECK(agy::shell_exec_line(sh, "spawn -w app_kinds3 ; app_kinds ; app_kinds2") == 0 &&
+               s_loader.stats().shlib_links == l1.shlib_links && copies("libkinds-arm.lib") == 1u && copies("libkinds2-arm.lib") == 1u,
+               "the three apps in another order: the libraries are not linked again");
+    }
+
+    // Every kind of symbol, both ways: two apps and two libraries, alone and together.
+    QCHECK(agy::shell_exec_line(sh, "run app_kinds") == 0 && agy::shell_exec_line(sh, "run app_kinds2 (libkinds, libkinds2)") == 0,
+           "app_kinds, app_kinds2: every kind of symbol, app <-> two libraries");
+    QCHECK(agy::shell_exec_line(sh, "demo app_kinds app_kinds2") == 0, "the two apps together, with the same two libraries");
+
+    // The same name in two libraries: a warning, and the one in ( ) is used.
+    s_warnings   = 0u;
+    const int dx = agy::shell_exec_line(sh, "run app_dup");
+    QCHECK((dx == 1 || dx == 2) && s_warnings == 1u, "app_dup: two libraries have the name, one warning");
+    QCHECK(agy::shell_exec_line(sh, "run app_dup (libdup_a)") == 1 && agy::shell_exec_line(sh, "run app_dup (libdup_b)") == 2 &&
+           agy::shell_exec_line(sh, "run app_dup (libdup_a)") == 1, "app_dup: the library in ( ) is used, loaded or not");
+    QCHECK(agy::shell_exec_line(sh, "run app_dup_ab (libdup_b)") == 2 && agy::shell_exec_line(sh, "run app_dup_ab (libdup_a)") == 1 &&
+           agy::shell_exec_line(sh, "run app_dup_ab (libdup_b, libdup_a)") == 2, "app_dup_ab: needs both, the first in ( ) is used");
+    QCHECK(s_warnings == 1u, "no warning when the library is named");
+    const int dc = agy::shell_exec_line(sh, "run app_dup_c");
+    QCHECK((dc == 1 || dc == 2) && s_warnings == 2u, "libdup_c: the warning for a library that needs another");
+    QCHECK(agy::shell_exec_line(sh, "flash-clear") == 0 && agy::shell_exec_line(sh, "run app_dup_c (libdup_b)") == 2 &&
+           agy::shell_exec_line(sh, "flash-clear") == 0 && agy::shell_exec_line(sh, "run app_dup_c (libdup_a)") == 1 && s_warnings == 2u,
+           "libdup_c: after flash-clear it is linked to the library in ( )");
 
     // The tables of the loader: 32 libraries (16 of them in a ring), 320 functions, 32 variables; 16 apps.
     QCHECK(agy::shell_exec_line(sh, "run app_many") == 0, "app_many: 32 libraries");

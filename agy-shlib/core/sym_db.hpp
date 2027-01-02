@@ -205,6 +205,8 @@ public:
     /// first sync_sd(), with more than kMaxModules files, or when something could not be written
     /// (card full) or read: then "not found" here proves nothing, and the loader searches the card.
     bool complete() const noexcept { return complete_; }
+    /// The memory of the table of modules. It grows by one block when more files come on the card.
+    uint32_t table_bytes() const noexcept { return mods_.bytes(); }
     uint16_t machine() const noexcept { return machine_; }
     const char* active_base_filename() const noexcept {
         return (active_base_ == 'A') ? base_file_a(machine_)
@@ -288,6 +290,11 @@ private:
     class mod_table {
     public:
         mod_slot&       operator[](uint32_t i) noexcept { return chunk_[i / kModChunk] ? chunk_[i / kModChunk][i % kModChunk] : none_; }
+        uint32_t        bytes() const noexcept {
+            uint32_t n = 0u;
+            for (const mod_slot* c : chunk_) n += c ? kModChunk * static_cast<uint32_t>(sizeof(mod_slot)) : 0u;
+            return n;
+        }
         const mod_slot& operator[](uint32_t i) const noexcept { return chunk_[i / kModChunk] ? chunk_[i / kModChunk][i % kModChunk] : none_; }
         mod_slot*       ensure(uint32_t i) noexcept; ///< The slot, with memory behind it; nullptr without memory.
         void            clear() noexcept;

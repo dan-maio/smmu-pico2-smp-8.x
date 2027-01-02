@@ -15,6 +15,7 @@
 #include "wait_list.hpp"
 #include "sd_fat_cache.hpp"
 #include "sym_db.hpp"
+#include "load_report.hpp"
 #include "../loader/agy_reloc.hpp"
 #if defined(AGY_BOARD_TEST)
 #include "../tests/board/board_test.hpp"
@@ -1067,6 +1068,7 @@ int os_main(int, char**) {
     lcfg.not_named            = [](const char* lib) noexcept {
         std::printf("[agy] '%s' was not named, found on the card\n", lib);
     };
+    lcfg.ambiguous            = agy::print_ambiguous;
     s_loader.init(lcfg);
 
     print_status();

@@ -2703,6 +2703,128 @@ void run(const std::string& dir) {
 
 } // namespace symdb_test
 
+// ============================================================================
+// Test 20: a name that several libraries have: who is used, and the warning
+// ============================================================================
+namespace symdb_test {
+
+std::vector<ambiguity> warned;
+
+void same_names(const std::string& dir, const std::string& isa) {
+    std::printf("[Test 20 - %s] the same name in two libraries\n", isa.c_str());
+    alignas(4096) static uint8_t arena[512 * 1024];
+    agy::global_mem().init(arena, sizeof(arena), 64u, nullptr, 0u);
+    const bool        arm = isa == "arm";
+    const uint16_t    m   = arm ? kMachineArm : kMachineRiscv;
+    const std::string L = "-" + isa + ".lib", E = "-" + isa + ".elf";
+    std::set<std::string> fw;
+    {
+        std::ifstream in(dir + "/firmware-" + isa + ".txt");
+        for (std::string s; in >> s;) fw.insert(s);
+    }
+    {
+        sim_rw_sd sd;
+        for (const char* f : {"libdup_a", "libdup_b", "libdup_c", "libkinds", "libkinds2"}) CHECK(sd.add_disk_file_tracked(f + L, dir + "/" + f + L), f);
+        for (const char* f : {"app_dup", "app_dup_ab", "app_dup_c", "app_dup_own", "app_kinds", "app_kinds2", "app_kinds3"}) CHECK(sd.add_disk_file_tracked(f + E, dir + "/" + f + E), f);
+        sym_db db;
+        CHECK(db.init(sd.db_io(), m) && db.sync_sd(false) && db.complete(), "database of the card");
+        sim_nor_flash    nor(1024u * 1024u);
+        agy::flash_store store;
+        store.init(nor.ops(), 1024u * 1024u, 1u);
+        sim_tlb_env tlb;
+        alignas(16) static uint8_t veneers[kMaxVeneerSlots * kVeneerStride];
+        loader_config c{};
+        c.machine              = m;
+        c.share_va_base        = 0x61B01000u;
+        c.share_va_end         = 0x61F00000u;
+        c.asid_veneer_va       = 0x61B00000u;
+        c.unresolved_trap_addr = arm ? 0x10001235u : 0x10001234u;
+        c.veneer_sram_buf      = veneers;
+        c.veneer_words_buf     = g_veneer_words;
+        c.veneer_run_base      = 0x20008000u;
+        c.app_globals_run_base = 0x20010000u;
+        c.flash                = &store;
+        c.sym_db               = &db;
+        c.catalog              = sd.ops();
+        struct fw_ctx { const std::set<std::string>* names; uint32_t thumb; } fc{&fw, arm ? 1u : 0u};
+        c.runtime = runtime_resolver{[](void* v, std::string_view nm, uint32_t& a) noexcept -> bool {
+                                         auto* f = static_cast<const fw_ctx*>(v);
+                                         if (!f->names->count(std::string(nm))) return false;
+                                         a = 0x10002000u | f->thumb;
+                                         return true;
+                                     }, &fc};
+        c.ambiguous = [](const ambiguity& w) noexcept { warned.push_back(w); warned.back().user = nullptr; };
+        c.tlb       = tlb.hooks();
+        auto eng = std::make_unique<loader_engine>();
+        CHECK(eng->init(c), "loader");
+
+        // Loads `app`; returns the libraries that it got. `to`: 1 or 2, whose dup_id() its code calls (Arm only).
+        auto load = [&](const char* app, std::vector<const char*> named, int& to, bool& linked) -> std::string {
+            warned.clear();
+            app_instance* a = nullptr;
+            const auto st = eng->load_app((app + E).c_str(), a, 4096u, 4096u, static_cast<int>(named.size()), named.data());
+            CHECK(st == status::ok && a, (std::string(app) + ": " + status_name(st) + " " + eng->last_symbol()).c_str());
+            if (!a) return "";
+            std::string libs;
+            to     = 0;
+            linked = !a->cache_hit;
+            for (uint32_t i = 0u; i < a->nlibs; ++i) {
+                const std::string n = a->libs[i]->name();
+                libs += n.substr(0, n.find('-')) + " ";
+                uint32_t id = 0u;
+                if (!eng->find_obj_export(*a->libs[i]->hdr, a->libs[i]->extent_off, "_Z6dup_idv", id)) continue;
+                for (uint32_t o = 0u; o + 4u <= a->hdr->code_bytes; o += 2u) {
+                    if (rd32_le(nor.mem.data() + a->extent_off + a->hdr->code_off + o) == id) to = n[7] == 'a' ? 1 : 2;
+                }
+            }
+            eng->unload_app(a);
+            return libs;
+        };
+        int  to = 0;
+        bool linked = false;
+        auto one = [&](const char* used, const char* other) {
+            return warned.size() == 1u && warned[0].used == used + L && warned[0].other == other + L &&
+                   std::string(warned[0].symbol) == "_Z6dup_idv" && warned[0].more == 0u;
+        };
+        CHECK(load("app_dup", {}, to, linked) == "libdup_a " && one("libdup_a", "libdup_b") && warned[0].user_kind == agy::flash_kind::app,
+              "nobody chose: one warning, with the name and both libraries");
+        CHECK(load("app_dup", {}, to, linked) == "libdup_a " && !linked && warned.empty(), "the linked copy again: nothing to say");
+        CHECK(load("app_dup", {"libdup_b"}, to, linked) == "libdup_b " && warned.empty() && (!arm || to == 2),
+              "(libdup_b) is used although libdup_a is loaded already, without a warning");
+        CHECK(load("app_dup", {"libdup_a"}, to, linked) == "libdup_a " && linked && warned.empty() && (!arm || to == 1), "(libdup_a): another choice links the app again, not the library");
+
+        CHECK(load("app_dup_ab", {"libdup_a"}, to, linked).size() == 18u && warned.empty() && (!arm || to == 1), "both needed, (libdup_a) gives the name");
+        CHECK(load("app_dup_ab", {"libdup_b"}, to, linked).size() == 18u && linked && warned.empty() && (!arm || to == 2), "both needed, (libdup_b): linked again");
+        CHECK(load("app_dup_ab", {"libdup_b", "libdup_a"}, to, linked).size() == 18u && (!arm || to == 2), "both named: the first one");
+        CHECK(load("app_dup_ab", {"libdup_a", "libdup_b"}, to, linked).size() == 18u && (!arm || to == 1), "both named: the first one, the other way");
+        load("app_dup_ab", {}, to, linked);
+        CHECK(warned.size() == 1u && std::string(warned[0].symbol) == "_Z6dup_idv", "dup_same is an inline template in both: no conflict, only dup_id is told");
+
+        load("app_dup_c", {}, to, linked);
+        CHECK(warned.size() == 1u && warned[0].user_kind == agy::flash_kind::shlib, "a library that needs the name: the warning names it");
+
+        app_instance* own = nullptr;
+        const auto    ost = eng->load_app(("app_dup_own" + E).c_str(), own);
+        CHECK(ost == status::duplicate_symbol && !own && std::string(eng->last_symbol()) == "_Z6dup_idv", (std::string("the app and its library both have the name: refused, ") + status_name(ost)).c_str());
+
+        CHECK(load("app_kinds", {}, to, linked).find("libkinds ") != std::string::npos && warned.empty(), "app_kinds: every kind of symbol, no conflict");
+        const auto    links = eng->stats().shlib_links;
+        app_instance *a1 = nullptr, *a2 = nullptr, *a3 = nullptr;
+        CHECK(eng->load_app(("app_kinds" + E).c_str(), a1) == status::ok && eng->load_app(("app_kinds2" + E).c_str(), a2) == status::ok &&
+              eng->load_app(("app_kinds3" + E).c_str(), a3) == status::ok && a1->nlibs == 2u && a2->nlibs == 2u && a3->nlibs == 2u &&
+              a1->libs[0] == a2->libs[0] && a1->libs[1] == a2->libs[1] && a1->libs[0] == a3->libs[0] && a1->libs[1] == a3->libs[1] &&
+              eng->stats().shlib_links == links, "three apps together share one copy of the two libraries");
+        if (a3) eng->unload_app(a3);
+        if (a2) eng->unload_app(a2);
+        if (a1) eng->unload_app(a1);
+        eng->shutdown();
+        db.shutdown();
+    }
+    CHECK(agy::global_mem().stats().sram_used_bytes == 0u, "nothing left behind");
+}
+
+} // namespace symdb_test
+
 namespace spawn_shm_test {
 
 void run(const std::string& dir) {
@@ -3041,6 +3163,7 @@ int main(int argc, char** argv) {
     cxx::large_app(mod_dir, agy::reloc::kMachineRiscv, "riscv", 208u);
     marked_lines();
     symdb_test::run(mod_dir);
+    for (const char* isa : {"arm", "riscv"}) symdb_test::same_names(mod_dir, isa);
     spawn_shm_test::run(mod_dir);
 
     std::printf("\n====================================================\n");

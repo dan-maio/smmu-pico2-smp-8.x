@@ -83,6 +83,8 @@ while [ $same -lt 15 ]; do sleep 6; read -r p f d <<< "$(three)"
 echo "last check: $(text $(sym agy_bt_current))"
 [ "$d" = 1 ] || { echo "NOT FINISHED: $B $ISA"; exit 1; }
 [ "$f" = 0 ] || echo "first fail: $(text $(sym agy_bt_first_fail))"
+for ((k = 1; k < f && k < 6; k++)); do echo "also failed: $(text $(printf 0x%x $(($(sym agy_bt_fails) + 64 * k))))"; done
+L=$((16#$(words $(sym agy_bt_sram_lost) 1 | head -1))); [ $L = 0 ] || echo "SRAM lost: $(((L ^ 0x80000000) - 0x80000000)) B"
 [ "$f" = 0 ] || echo "its app returned: $((16#$(words $(sym agy_bt_fail_rc) 1 | head -1)))"
 echo "main stack never used: $((16#$(words $(sym agy_bt_stack_left) 1 | head -1))) B"
 echo "FINAL $B $ISA: $p passed, $f failed"; [ "$f" = 0 ]

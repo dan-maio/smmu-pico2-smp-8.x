@@ -481,7 +481,7 @@ extern "C"
    * read back at the safe one, then 64 KB are read at that speed: each byte
    * must be right. lba: two sectors that may be written (the start of the
    * swap, before its first use), or else only read. At the first start only. */
-  static bool
+  __attribute__ ((noinline)) static bool /* its 2 KB not in the stack of each restart */
   sd_fast_works (uint32_t lba, bool may_write)
   {
     constexpr uint32_t fast = static_cast<uint32_t> (SD_SPI_MHZ) * 1000000u;
@@ -682,7 +682,9 @@ extern "C"
         * 1000000u);
 
     uint8_t mbr[512];
-    if (tlb_sd_read_sectors (0u, 1u, mbr) != 0)
+    /* Not tlb_sd_read_sectors (): a restart (sd_reset_if_asked ()) comes here
+     * with the card's lock, and the lock cannot be taken twice. */
+    if (sd_read_raw (0u, 1u, mbr) != 0)
       return -14;
 
     if (max_swap_bytes == 0u || max_swap_bytes > (1024u << 20))

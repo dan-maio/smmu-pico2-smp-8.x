@@ -28,6 +28,7 @@ SD card, board; shell only, all tests, one test; keep it right, it has a PDF too
 | `agy-shlib/core/flash_store.*` | linked copies in the flash, two directories |
 | `agy-shlib/core/sd_fat_cache.*` | sector cache for the card |
 | `tlb_smmu/src/backends/backend_sdcard.cpp` | the card: starts at 12 MHz, and goes to `SD_SPI_MHZ` (25) only if the test at the first start is good |
+| `tlb_smmu/src/backends/backend_sd*.cpp`, restart | after a fault in a transfer the next transfer starts the card again, with the card's lock held: inside `tlb_sd_init()` use only `sd_read_raw()`, never `tlb_sd_read_sectors()` (the lock cannot be taken twice) |
 | `agy-shlib/core/load_report.*` | option `-p` of `run`, `spawn`, `demo`: addresses and caches after a load (board, QEMU and PC tests) |
 | `agy-shlib/core/app_print.*` | `[pid name]` in front of each line when several apps run; test app `app_lines`, checks in `tests/lines_check.hpp` |
 | `agy-shlib/core/cpp_runtime.*` | functions exported to modules, `runtime_abi_id()` |
@@ -134,7 +135,7 @@ Run the first line, then the second, for each ISA. About one to two minutes each
 
 | Board | Name | Probe | Arm | RISC-V |
 |---|---|---|---|---|
-| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 70 / 0 | 69 / 0 |
+| Pico 2 | `pico2` | `2e8a:000c` (Debug Probe) | 72 / 0 | 71 / 0 |
 | WeAct | `weact` | `2e8a:000c` (the same probe) | not run on this branch | not run on this branch |
 
 The count stays at 0 / 0 for more than 30 s: the card does not answer (UART:

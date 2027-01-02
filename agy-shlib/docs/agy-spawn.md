@@ -390,9 +390,9 @@ agy-arm:/# wait
 | PC, both projects | **1,695 passed, 0 failed** | |
 | QEMU, Arm, without PSRAM | **101 passed, 0 failed** | about 2 KB |
 | QEMU, Arm, 8 MB PSRAM | **103 passed, 0 failed** | about 2 KB |
-| Pico 2, Arm | **70 passed, 0 failed** | 3,444 B |
-| Pico 2, RISC-V | **69 passed, 0 failed** | 3,120 B |
-| RP2350-PiZero, Arm | **70 passed, 0 failed** | 3,444 B |
-| RP2350-PiZero, RISC-V | **69 passed, 0 failed** | 3,120 B |
+| Pico 2, Arm | **72 passed, 0 failed** | 3,444 B |
+| Pico 2, RISC-V | **71 passed, 0 failed** | 3,120 B |
+| RP2350-PiZero, Arm | **72 passed, 0 failed** | 3,444 B |
+| RP2350-PiZero, RISC-V | **71 passed, 0 failed** | 3,120 B |
 
 Four of the checks are for faults that the first version had: the second run of `app_prod` and `app_cons` read the old ring; `shm rm` gave away memory that an app was still using; a full card made the database say that a library did not exist; and an import slot was changed in several writes while the other core could be in it.

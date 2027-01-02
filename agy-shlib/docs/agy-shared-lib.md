@@ -572,7 +572,7 @@ At early boot (`__attribute__((constructor(101)))`), a 20-line QMI probe checks 
 | **Pico 2 RISC-V (`agy-riscv` / `agy-shell-riscv`)** | **245.5 KB** Flash (`agy-shell-riscv`, leaving **3.5 MB** XIP store), **228 KB** SRAM arena (57 frames) |
 | **PC test suite (`make -C agy-shlib/tests test`)** | **1,695 passed, 0 failed** (including persistent per-ISA Mini-LSM `sym_db`: 37 → 4 SD opens on `app_work`, 191 → 126 on `app_many`) |
 | **QEMU ARM Cortex-M33 (`make -C agy-shlib/tests qemu-test`)** | **101 passed, 0 failed** (SRAM only), **103 passed, 0 failed** (8 MB PSRAM, about 2 KB of the main stack never used); plus interactive `qemu-shell` / `qemu-shell-psram` |
-| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V (2 Jan 2027)** | ARM **70 passed, 0 failed** (stack headroom **3,444 B**), RISC-V **69 passed, 0 failed** (stack headroom **3,120 B**) — including live `sym_db` sync & buffered bucketed compaction on real FAT32 microSD |
+| **Pico 2 board test (`-DAGY_BOARD_TEST=ON`), ARM and RISC-V (2 Jan 2027)** | ARM **72 passed, 0 failed** (stack headroom **3,444 B**), RISC-V **71 passed, 0 failed** (stack headroom **3,120 B**) — including live `sym_db` sync & buffered bucketed compaction on real FAT32 microSD |
 
 ## 8.3 Minimal Tiered Allocator API (`core/mem_mgr.hpp`)
 

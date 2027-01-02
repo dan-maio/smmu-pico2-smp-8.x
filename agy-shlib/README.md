@@ -472,14 +472,14 @@ cmake --build ../build/agy-bt-riscv
 Flash it (section 7.3) with `ELF=build/agy-bt-arm/agy-shlib-arm.elf`. After one to two minutes the terminal shows:
 
 ```text
-=== Agy-ShLib board test: 70 passed, 0 failed, 3444 B of main stack never used ===
+=== Agy-ShLib board test: 72 passed, 0 failed, 3444 B of main stack never used ===
 agy-arm:/# 
 ```
 
 | | Arm | RISC-V |
 |---|---|---|
-| First start | 70 passed, 0 failed | 69 passed, 0 failed |
-| After a restart, if `app_alpha` is still in the Flash | 71 passed, 0 failed | 70 passed, 0 failed |
+| First start | 72 passed, 0 failed | 71 passed, 0 failed |
+| After a restart, if `app_alpha` is still in the Flash | 73 passed, 0 failed | 72 passed, 0 failed |
 
 Each failure is printed as `[test] FAIL`, with the name of the check. Files with the same names on the card are replaced. At the end the firmware **removes the test modules from the card**; the examples and `libcxx` stay, and the shell starts.
 

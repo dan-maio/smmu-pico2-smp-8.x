@@ -174,10 +174,10 @@ It writes the example modules and the test modules to the main folder of the car
 
 | Board | ISA | Result | Main stack never used (of 12,288 B) |
 |---|---|---|---:|
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **70 passed, 0 failed** | **3,444 B** |
-| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **69 passed, 0 failed** | **3,120 B** |
-| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | ARM | **70 passed, 0 failed** | **3,444 B** |
-| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | RISC-V | **69 passed, 0 failed** | **3,120 B** |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | ARM | **72 passed, 0 failed** | **3,444 B** |
+| Pico 2 (SRAM-only, 2 KB Direct SHM) | RISC-V | **71 passed, 0 failed** | **3,120 B** |
+| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | ARM | **72 passed, 0 failed** | **3,444 B** |
+| RP2350-PiZero (8 MB PSRAM, 512 KB Direct SHM) | RISC-V | **71 passed, 0 failed** | **3,120 B** |
 
 *(WeAct RP2350B was also verified on `agy-tlb-smmu-shared-8.x`: 52/51, before the newer checks were added.)*
 

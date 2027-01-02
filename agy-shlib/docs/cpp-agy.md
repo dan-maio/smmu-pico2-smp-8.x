@@ -20,8 +20,8 @@ This guide builds one complete example, `libwork` and `app_work`. **It is alread
 | PC (`g++`) | returns 0 (`test_agy_loader`: 1716 passed, 0 failed) |
 | QEMU, Arm, without PSRAM | 101 passed, 0 failed |
 | QEMU, Arm, 8 MB PSRAM | 103 passed, 0 failed |
-| RP2350-PiZero and Pico 2, Arm | whole board test: 70 passed, 0 failed; after a restart 71 passed, 0 failed |
-| RP2350-PiZero and Pico 2, RISC-V | whole board test: 69 passed, 0 failed; after a restart 70 passed, 0 failed |
+| RP2350-PiZero and Pico 2, Arm | whole board test: 72 passed, 0 failed; after a restart 73 passed, 0 failed |
+| RP2350-PiZero and Pico 2, RISC-V | whole board test: 71 passed, 0 failed; after a restart 72 passed, 0 failed |
 
 The same steps work in both projects, `cortex-m33-pico2-smp-8.x` (PSRAM) and `mmu-pico2-smp-8.x` (no PSRAM).
 
@@ -542,7 +542,7 @@ $S pizero riscv
 $S pizero riscv reset
 ```
 
-With all tests of section 12: **Arm 70 passed, RISC-V 69**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
+With all tests of section 12: **Arm 72 passed, RISC-V 71**, 0 failed. Each new check adds one. There is one check more if `app_alpha` is still in the Flash from the last start.
 
 > **This replaces the firmware on the board,** and the files with the same names on the card.
 

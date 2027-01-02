@@ -16,6 +16,8 @@
 #include "fat32.h"
 
 #include <cmsis-plus/rtos/os.h>
+#include <tlb_smmu/backend.h>
+#include <tlb_smmu/port.h>
 #include <tlb_smmu/posix.h>
 #include <tlb_smmu/uos_smp.h>
 
@@ -493,6 +495,30 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
         check(lines("run app_lines") && lc.total() == 0u, "one app alone: its lines are not marked");
         check(lines("demo app_lines app_lines") && lc.good(2u), "two apps: [pid name] in front of each line");
         check(lines("spawn -w app_lines app_lines app_lines app_lines") && lc.good(4u), "four apps on two cores: no line mixed or lost");
+    }
+
+    // After a fault in a card transfer the next transfer starts the card again.
+    {
+        static uint8_t before[1024], after[1024];
+        auto fault_in_transfer = []() {
+            const uint32_t s = tlb_port_sd_lock();
+            tlb_port_sd_recover(); // As the fault handler does
+            tlb_port_sd_unlock(s); // Only for the interrupts: the lock is free
+        };
+        bool ok = tlb_sd_read_sectors(0u, 2u, before) == 0;
+        fault_in_transfer();
+        ok = ok && tlb_sd_reset_req != 0u && tlb_sd_read_sectors(0u, 2u, after) == 0;
+        check(ok && tlb_sd_reset_req == 0u && std::memcmp(before, after, sizeof(before)) == 0,
+              "the card starts again after a fault in a transfer");
+        for (uint32_t i = 0u; i < sizeof(before); ++i) before[i] = static_cast<uint8_t>(i * 7u + (i >> 8));
+        std::memset(after, 0, sizeof(after));
+        uint32_t n = 0u;
+        fault_in_transfer();
+        ok = fat32_write_file(vol, "RESTART.TMP", before, sizeof(before)) == 0;
+        fault_in_transfer();
+        ok = ok && fat32_read_file(vol, "RESTART.TMP", after, sizeof(after), &n) == 0 && n == sizeof(after);
+        (void)fat32_remove_file(vol, "RESTART.TMP");
+        check(ok && std::memcmp(before, after, sizeof(before)) == 0, "a file written and read after such restarts");
     }
 
     agy_bt_rc = agy::shell_exec_line(env, "run app_work (libwork)");

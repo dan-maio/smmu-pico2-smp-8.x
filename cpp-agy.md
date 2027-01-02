@@ -395,18 +395,19 @@ A place for a function or a variable is used again when no library needs it any 
 
 **Without PSRAM, the page tables end first.** There are 48 of them in the SRAM, and a small app with a library and a shared variable takes 4, so about 11 such apps fit. One more is refused while it is loaded (`out_of_memory`); the others go on.
 
-**Name the libraries to start faster.** The loader finds the libraries by itself: it reads each file on the card once and looks which one has the missing functions. If you write their names after the app, it looks there first:
+**Name the libraries inside `(...)` to separate them from `main()` parameters and start faster.** Execution parameters `p1 p2 ... pn` follow the app name and are passed strictly to `main(argc, argv)`; shared library names are placed inside parentheses `(lib1, lib2, ...)` (comma- or space-separated). When the app exists on the SD card, `run` is optional:
 
 ```text
-run app_work libwork
-run app_pair libpair_a libpair_b libpair_c
+run app_work p1 p2 (libwork)
+app_work (libwork)
+app_pair (libpair_a, libpair_b, libpair_c)
 ```
 
-- Any number of libraries, in any order, with or without the ending `-arm.lib`. The shell takes a line of 200 characters.
+- Any number of libraries inside `(...)`, in any order, with or without the ending `-arm.lib`. The shell takes a line of 200 characters.
 - They are searched for the app and for each other: the app uses a library, a library uses the app, and two libraries use each other.
-- If something is still missing, the other files on the card are searched too. A forgotten name costs time only, and the shell tells you its name once: `[agy] 'libpair_c-arm.lib' was not named, found on the card`. Without any name, and for a library that the loader knows already from the Flash, there is no message.
+- If something is still missing, the other files on the card are searched too (starting with `sym_db`). A forgotten name costs time only, and the shell tells you its name once: `[agy] 'libpair_c-arm.lib' was not named, found on the card`. Without any name, and for a library that the loader knows already from the Flash, there is no message.
 - **Name all of them, or none.** If the app and a library that you did not name have a function with the same name, the one of the app is taken, as a linker does. The linked library stays so in the Flash, also for other apps, until `flash-clear`.
-- `main` gets all the words in `argv`, as you wrote them. A word that is no library on the card changes nothing for the loader.
+- `main(argc, argv)` receives **only** `[app, p1, p2, ...]` — library names inside `(...)` are stripped before entering `main`, and unparenthesized parameters are never treated as libraries by the loader.
 
 `app_work` with 47 files to look at opens 5 of them with the name, and 47 without. This is for the first start: later ones take the linked copy from the Flash.
 
@@ -675,6 +676,6 @@ A complete command for your own module is in `readme-agy-shared.md`, section 8.
 | QEMU, shell only | `make -C agy-shlib/tests qemu-shell` (or `qemu-shell-psram`) | Boots straight into the interactive `agy-arm:/#` shell without running the test suite |
 | Board, shell only | `cmake --preset agy-shell-arm && cmake --build --preset agy-shell-arm` (or `agy-shell-riscv`) | Firmware built with `-DAGY_SHELL_ONLY=ON`: mounts SD, syncs `sym_db`, and drops straight into the UART0 shell without running boot demos or tests |
 | Board, all tests | `.claude/skills/agy-shlib/agy-brd.sh pizero arm` (or `pico2`, `weact`; `riscv`) | Builds the firmware with `-DAGY_BOARD_TEST=ON`, flashes it and reads the result. The firmware writes the modules to the card, runs them and removes the tests again; the examples stay |
-| Board, by hand | Copy the files to the card, then in the shell: `run app_work`, or `demo app_var app_var2` for two at once | The loader finds the libraries by itself; `run app_work libwork` is faster (section 5.8) |
+| Board, by hand | Copy the files to the card, then in the shell: `run app_work`, `app_work p1 p2 (libwork)`, or `demo app_var app_var2` for two at once | Execution parameters `p1 ... pn` go to `main()`, while shared libs go inside `(...)`; `app_work (libwork)` is faster than scanning (section 5.8) |
 
 After a build, the examples and `libcxx` are in `build/<preset>/sdcard/`, and the tests, with `-DAGY_BOARD_TEST=ON`, in `test-modules/` next to it. To run a test by hand, copy the app **and** its libraries from the table in 12.2, all for the same processor (`-arm` or `-riscv`).

@@ -1913,7 +1913,7 @@ status loader_engine::resolve_from_symdb(std::string_view nm, const char* exclud
 /// the front, in that order: they are searched first. Any other argument is only for the app.
 void loader_engine::listed_first(int argc, const char* const* argv) noexcept {
     const size_t suf = std::strlen((cfg_.machine == kMachineArm) ? "-arm.lib" : "-riscv.lib");
-    for (int a = 1; argv && a < argc; ++a) {
+    for (int a = 0; argv && a < argc; ++a) {
         if (!argv[a]) continue;
         const size_t len = std::strlen(argv[a]);
         for (uint32_t c = card_named_; c < card_count_; ++c) {

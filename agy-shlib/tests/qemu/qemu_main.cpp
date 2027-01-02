@@ -107,7 +107,7 @@ void uart_init() noexcept {
     reg32(kUart0Ctrl)    = 3u; // TX + RX enable
 }
 
-#if defined(AGY_QEMU_SHELL_ONLY)
+#if AGY_QEMU_SHELL
 char uart_getc_blocking() noexcept {
     while ((reg32(kUart0State) & 2u) == 0u) {
         __asm__ volatile("wfi");
@@ -1074,9 +1074,9 @@ void q_reg_exidx(void*, uint32_t cb, uint32_t cs, uint32_t eb, uint32_t ec) noex
 }
 void q_unreg_exidx(void*, uint32_t cb) noexcept { dl_exidx_unregister(cb); }
 
-int q_run_app(void*, const char* nm, int argc, char** argv) noexcept {
+int q_run_app(void*, const char* nm, int argc, char** argv, int lib_count, char** lib_names) noexcept {
     agy::reloc::app_instance* app = nullptr;
-    auto st = s_loader.load_app(nm, app, 8192u, 8192u, argc, argv);
+    auto st = s_loader.load_app(nm, app, 8192u, 8192u, lib_count, lib_names);
     if (st != agy::reloc::status::ok || !app) {
         std::printf("[qemu] load '%s' failed: %s %s\n", nm, agy::reloc::status_name(st), s_loader.last_symbol());
         return -1;
@@ -1369,7 +1369,8 @@ void* qemu_test_thread(void*) {
     QCHECK(agy::shell_exec_line(sh, "demo app_mt_cpp app_mt_cpp2") == 0,
            "LIVE Cortex-M33 CONCURRENT: demo app_mt_cpp + app_mt_cpp2 (concurrent threads + exceptions + Mode B!)");
 
-    QCHECK(agy::shell_exec_line(sh, "run app_work libwork") == 0, "app_work, with the name of its library");
+    QCHECK(agy::shell_exec_line(sh, "run app_work (libwork)") == 0, "app_work, with the name of its library in ()");
+    QCHECK(agy::shell_exec_line(sh, "app_work p1 p2 (libwork)") == 0, "app_work shorthand with params and (libwork)");
     QCHECK(agy::shell_exec_line(sh, "run app_work") == 0, "app_work");
 
     // 5b. Live Lib -> App mutable variables & App RTTI (dynamic_cast + cross-boundary throw/catch)
@@ -1396,7 +1397,7 @@ void* qemu_test_thread(void*) {
 
     // Three libraries that need each other: variables, classes, exceptions in all directions.
     const auto pr0 = s_loader.stats();
-    QCHECK(agy::shell_exec_line(sh, "run app_pair libpair_c libpair_a") == 0, "app_pair, two of three libraries named");
+    QCHECK(agy::shell_exec_line(sh, "run app_pair (libpair_c, libpair_a)") == 0, "app_pair, two of three libraries named in ()");
     QCHECK(agy::shell_exec_line(sh, "run app_pair") == 0, "app_pair: three libraries that need each other");
     QCHECK(agy::shell_exec_line(sh, "run app_pair2") == 0, "app_pair2: the same three, with a larger variable of the app");
     QCHECK(agy::shell_exec_line(sh, "demo app_pair app_pair2") == 0, "app_pair and app_pair2 together");

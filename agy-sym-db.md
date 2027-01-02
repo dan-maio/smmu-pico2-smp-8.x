@@ -37,7 +37,7 @@ In `agy-shlib/loader/agy_reloc.cpp`, both `loader_engine::load_app()` and `loade
 1. **Firmware runtime exports:** `cfg_.runtime.find(ctx, name, addr)` (exceptions, `malloc`/`new`, `printf`, µOS++ RTOS primitives).
 2. **Already-attached dependencies:** `attached[]` (for apps) or `work.deps[]` (for libraries currently being linked).
 3. **Already-resident Flash XIP shared libraries:** `shlibs_[]` checked via `find_obj_export()` (XIP memory reads, zero SD I/O).
-4. **CLI-named libraries & loading-app probe:** libraries listed as arguments (`run app_work libwork`) are hoisted to `card_[0..card_named_-1]` via `listed_first()`. Inside `find_deps()`, if an undefined symbol is not in named libraries but is defined strongly by the currently loading app (`cur_app_has_`), the search stops so Lib→App veneers/data slots bind to the app.
+4. **CLI-named libraries & loading-app probe:** libraries listed inside `(...)` (`run app_work p1 p2 (libwork)` or `app_work (libwork)`) are separated from `main()` execution parameters (`p1 p2`) and hoisted to `card_[0..card_named_-1]` via `listed_first()`. Inside `find_deps()`, if an undefined symbol is not in named libraries but is defined strongly by the currently loading app (`cur_app_has_`), the search stops so Lib→App veneers/data slots bind to the app.
 5. **Slow SD-card linear fallback (the bottleneck):** For any remaining undefined symbol, the loader iterates through every remaining `.lib` file in `card_[]` and calls `lib_defines(card_[c].name, nm, has)`.
 
 **Why Step 5 is expensive today:**

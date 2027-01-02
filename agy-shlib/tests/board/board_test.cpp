@@ -282,7 +282,7 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     auto        app = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.elf", base, suf); return out; };
     auto        lib = [&](const char* base, char (&out)[40]) { std::snprintf(out, sizeof(out), "%s-%s.lib", base, suf); return out; };
     auto        run = [&](const char* base) {
-        const int rc = env.run_app(env.ctx, app(base, nm), 0, nullptr);
+        const int rc = env.run_app(env.ctx, app(base, nm), 0, nullptr, 0, nullptr);
         agy_bt_rc    = rc;
         return rc;
     };
@@ -380,9 +380,10 @@ void board_test(shell_env& env, const void* fat_vol) noexcept {
     check(run("app_static") == 0, "static objects inside one another, and in three threads");
     check(run("app_vram") == 0, "1 MB of virtual memory");
 
-    char  a0[] = "app_work", a1[] = "libwork";
-    char* named[] = {a0, a1, nullptr};
-    agy_bt_rc = env.run_app(env.ctx, app("app_work", nm), 2, named);
+    char  a0[] = "app_work", l0[] = "libwork";
+    char* app_av[] = {a0, nullptr};
+    char* lib_av[] = {l0, nullptr};
+    agy_bt_rc = env.run_app(env.ctx, app("app_work", nm), 1, app_av, 1, lib_av);
     check(agy_bt_rc == 0, "app_work, with the name of its library");
     check(run("app_work") == 0, "app_work: virtual calls, exception, threads, 1 MB");
 

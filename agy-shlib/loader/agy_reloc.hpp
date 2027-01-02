@@ -316,10 +316,10 @@ public:
     status ensure_shlib(const char* lib_name, shlib_handle*& out) noexcept;
 
     /// Load (or reuse cached) main app, attach single-copy libs, bind SRAM veneers.
-    /// The libraries that the arguments argv[1]... name are searched first.
+    /// `lib_names[0..lib_count-1]` (from `(lib1, lib2, ...)` on the command line) are searched first.
     status load_app(const char* app_name, app_instance*& out,
                     uint32_t heap_bytes = 8192u, uint32_t stack_bytes = 8192u,
-                    int argc = 0, const char* const* argv = nullptr) noexcept;
+                    int lib_count = 0, const char* const* lib_names = nullptr) noexcept;
 
     /// Unload an active app: frees dynamic SRAM & ASID space, updates veneers,
     /// keeps all FK_SHLIB copies intact in Flash for future apps!

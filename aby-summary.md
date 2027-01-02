@@ -238,7 +238,7 @@ cmake --preset agy-psram-arm && cmake --build --preset agy-psram-arm # Optional 
    xpacks/.bin/arm-none-eabi-objcopy --strip-unneeded -R .comment -R .ARM.attributes \
      myapp.full myapp-arm.elf
    ```
-4. **Copy `mylib-arm.lib` and `myapp-arm.elf` onto the microSD card** — the loader automatically discovers `mylib-arm.lib` by undefined symbols, links it once in Flash (faster the first time with `run myapp mylib`), binds any `Lib → App` callbacks through SRAM veneers, and shares it across every app you build!
+4. **Copy `mylib-arm.lib` and `myapp-arm.elf` onto the microSD card** — the loader automatically discovers `mylib-arm.lib` by undefined symbols, links it once in Flash (faster the first time with `myapp p1 p2 (mylib)` or `run myapp (mylib)`), binds any `Lib → App` callbacks through SRAM veneers, and shares it across every app you build!
 
 ---
 
@@ -272,7 +272,7 @@ On ARM there is one check more than on RISC-V (`LDREX`/`STREX` in virtual memory
 ## 7.2 Limits
 
 - **A library CAN use an app's variables and type information (RTTI)** (up to 128 in total, 32 per app, and 1 MB for all together), when the app is built with `-fdata-sections -T agy_app_rel.ld` (the default for all `.elf` apps). Each imported app variable or `_ZTI*` record gets its own per-ASID `tlb-smmu` pages, so concurrent apps stay isolated while sharing one copy of the library. Apps built without `-fdata-sections` are refused cleanly with `data_import` and the symbol's name. For hot values, a getter function is still faster than a ~2 µs virtual-memory trap.
-- **The loader looks at all `.lib` files of the ISA on the card,** each one once. `run app_work libwork` names the libraries: those are searched first, in any order, and only if something is missing the others too. Names may have up to 63 characters.
+- **The loader looks at all `.lib` files of the ISA on the card,** each one once. Put shared library names inside parentheses to separate them from `main()` execution parameters: `app_work p1 p2 (libwork)` or `run app_work (libwork)` (comma- or space-separated inside `(...)`). Named libraries are searched first, in any order, and only if something is missing the others too. Names may have up to 63 characters.
 - **Tables:** 16 apps at the same time (without PSRAM about 11: the page tables end first), 32 libraries for one app, 64 in use, 512 functions of apps that libraries call, 48 threads. What is over a limit is refused with an error.
 - **A module can use only the functions that the firmware gives,** and those of other modules, among them `libcxx.lib`. A missing function in an app is reported at the start (`symbol_not_found`); in a library, only when it is called.
 - **The standard C++ library is there in part:** `libcxx.lib` on the card gives `std::vector`, `std::string`, `std::map`, `std::thread`, `std::mutex`, `std::async`, `thread_local` and many others, one copy for all apps. Not there: `<iostream>`, `<sstream>`, `std::format`, and a date (the clocks count from the start of the board). The full list, with what to use instead: `cpp-agy.md`, section 5.5.

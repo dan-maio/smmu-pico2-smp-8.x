@@ -54,8 +54,9 @@ int cmd_help(shell_env& env) noexcept {
         "Agy-ShLib Interactive Shell Commands:\n",
         "  ls [pattern]           List files on microSD FAT32 (optional * / ? glob)\n",
         "  rm <name | pattern>    Delete file(s) from microSD (exact name, *, *.elf, ...)\n",
-        "  run <app> [args...]    Load & run app (short name ok, e.g. 'run app_alpha');\n"
-        "                         libraries named in args are searched first ('run app_work libwork')\n",
+        "  run <app> [p1 ...] [(lib1, ...)]  Load & run app with main() params p1..pn and\n"
+        "                         optional shared libs in () (e.g. 'run app_work p1 (libwork)')\n"
+        "  <app> [p1 ...] [(lib1, ...)]      Shorthand for 'run <app> ...' when <app> is on SD\n",
         "  demo [app1 app2]       Concurrent multi-app demo (default: app_alpha + app_beta)\n",
         "  ps                     List active running apps & ASID slots\n",
         "  libs                   List single-copy Flash XIP shared libs & SRAM veneers\n",
@@ -527,13 +528,136 @@ bool shell_glob_match_ci(const char* pattern, const char* text) noexcept {
     return *pattern == '\0';
 }
 
+struct parsed_app_line {
+    char  buf[256];
+    char* app_argv[32]{};
+    int   app_argc{0};
+    char* lib_names[32]{};
+    int   lib_count{0};
+};
+
+// Parse `<app> [p1 p2 ... pn] [(lib1, lib2, ... libn)]` (also `<app>(lib1, ...)`).
+// Execution parameters go into `app_argv[0..app_argc-1]` (`app_argv[0]` is `<app>`),
+// and library names inside `(...)` (comma and/or whitespace separated) go into `lib_names`.
+bool parse_app_line(const char* raw, parsed_app_line& out) noexcept {
+    out.app_argc  = 0;
+    out.lib_count = 0;
+    std::snprintf(out.buf, sizeof(out.buf), "%s", raw ? raw : "");
+
+    char* p = out.buf;
+    auto skip_ws = [&]() {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    };
+
+    bool in_libs = false;
+    while (*p) {
+        skip_ws();
+        if (!*p) break;
+        if (*p == '(') {
+            in_libs = true;
+            ++p;
+            break;
+        }
+        if (*p == ')') return false;
+        char* tok = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '(' && *p != ')') ++p;
+        if (*p == ')') return false;
+        const char stop = *p;
+        *p = '\0';
+        if (tok[0] && out.app_argc < 31) {
+            out.app_argv[out.app_argc++] = tok;
+        }
+        if (stop == '(') {
+            in_libs = true;
+            ++p;
+            break;
+        }
+        if (stop != '\0') ++p;
+    }
+
+    if (out.app_argc == 0) return false;
+    out.app_argv[out.app_argc] = nullptr;
+
+    if (!in_libs) {
+        out.lib_names[0] = nullptr;
+        return true;
+    }
+
+    bool closed = false;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',' || *p == '\r' || *p == '\n') ++p;
+        if (*p == ')') {
+            closed = true;
+            ++p;
+            break;
+        }
+        if (*p == '(') return false;
+        if (!*p) break;
+        char* tok = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != ',' && *p != ')' && *p != '(' && *p != '\r' && *p != '\n') ++p;
+        if (*p == '(') return false;
+        const char stop = *p;
+        *p = '\0';
+        if (tok[0] && out.lib_count < 31) {
+            out.lib_names[out.lib_count++] = tok;
+        }
+        if (stop == ')') {
+            closed = true;
+            ++p;
+            break;
+        }
+        if (stop != '\0') ++p;
+    }
+    if (!closed) return false;
+    skip_ws();
+    if (*p != '\0') return false;
+    out.lib_names[out.lib_count] = nullptr;
+    return true;
+}
+
+bool sd_has_file_ci(shell_env& env, const char* target) noexcept {
+    if (!env.sd_list || !target || !target[0]) return false;
+    struct ctx_t {
+        const char* want;
+        bool        found;
+    } ctx{target, false};
+    (void)env.sd_list(
+        env.ctx,
+        [](const char* name, uint32_t, void* u) {
+            auto* c = static_cast<ctx_t*>(u);
+            if (!c->found && shell_glob_match_ci(c->want, name)) c->found = true;
+        },
+        &ctx);
+    return ctx.found;
+}
+
+int exec_parsed_app(shell_env& env, const char* spec) noexcept {
+    if (!env.run_app) {
+        sh_printf(env, "run: app launcher unavailable\n");
+        return -1;
+    }
+    parsed_app_line pa{};
+    if (!parse_app_line(spec, pa)) {
+        sh_printf(env, "usage: run <app> [p1 p2 ...] [(lib1, lib2, ...)]\n");
+        return -1;
+    }
+    char resolved[64];
+    resolve_app_name(env.machine, pa.app_argv[0], resolved, sizeof(resolved));
+    return env.run_app(env.ctx, resolved, pa.app_argc, pa.app_argv, pa.lib_count, pa.lib_names);
+}
+
 int shell_exec_line(shell_env& env, const char* line) noexcept {
     if (!line) return 0;
 
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "%s", line);
+    // Skip leading whitespace; keep raw pointer so `run` / `<app>` can parse `(...)` cleanly.
+    const char* raw = line;
+    while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') ++raw;
+    if (!*raw) return 0;
 
-    char* argv[40]{}; // An app and the names of its libraries
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "%s", raw);
+
+    char* argv[40]{};
     int   argc = 0;
     char* p    = buf;
     while (*p && argc < 39) {
@@ -580,17 +704,13 @@ int shell_exec_line(shell_env& env, const char* line) noexcept {
         return 0;
     }
     if (std::strcmp(cmd, "run") == 0) {
-        if (argc < 2) {
-            sh_printf(env, "usage: run <app> [args...]\n");
+        const char* rest = raw + 3;
+        while (*rest == ' ' || *rest == '\t') ++rest;
+        if (!*rest) {
+            sh_printf(env, "usage: run <app> [p1 p2 ...] [(lib1, lib2, ...)]\n");
             return -1;
         }
-        if (!env.run_app) {
-            sh_printf(env, "run: app launcher unavailable\n");
-            return -1;
-        }
-        char resolved[64];
-        resolve_app_name(env.machine, argv[1], resolved, sizeof(resolved));
-        return env.run_app(env.ctx, resolved, argc - 1, argv + 1);
+        return exec_parsed_app(env, rest);
     }
     if (std::strcmp(cmd, "demo") == 0) {
         if (!env.run_concurrent) {
@@ -601,6 +721,25 @@ int shell_exec_line(shell_env& env, const char* line) noexcept {
         resolve_app_name(env.machine, (argc >= 2) ? argv[1] : "app_alpha", a1, sizeof(a1));
         resolve_app_name(env.machine, (argc >= 3) ? argv[2] : "app_beta",  a2, sizeof(a2));
         return env.run_concurrent(env.ctx, a1, a2);
+    }
+
+    // Direct shorthand: `<app> [p1 p2 ... pn] [(lib1, lib2, ...)]` if `<app>` exists on microSD.
+    if (env.run_app && env.sd_list) {
+        char app_tok[64];
+        size_t n = 0u;
+        while (raw[n] && raw[n] != ' ' && raw[n] != '\t' && raw[n] != '(' && raw[n] != ')' &&
+               raw[n] != '\r' && raw[n] != '\n' && n + 1u < sizeof(app_tok)) {
+            app_tok[n] = raw[n];
+            ++n;
+        }
+        app_tok[n] = '\0';
+        if (n > 0u) {
+            char resolved[64];
+            resolve_app_name(env.machine, app_tok, resolved, sizeof(resolved));
+            if (sd_has_file_ci(env, resolved)) {
+                return exec_parsed_app(env, raw);
+            }
+        }
     }
 
     sh_printf(env, "unknown command '%s' (type 'help')\n", cmd);

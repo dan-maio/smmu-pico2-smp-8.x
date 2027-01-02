@@ -376,10 +376,11 @@ int sd_remove_cb(void*, const char* name) noexcept {
 }
 
 // ---- Run one app from SD card in its own tlb-smmu ASID ---------------------
-int launch_app_argv(const char* app_name, int argc, char** argv) noexcept {
+int launch_app_argv(const char* app_name, int argc, char** argv,
+                    int lib_count = 0, char** lib_names = nullptr) noexcept {
     const uint32_t t0 = static_cast<uint32_t>(os::rtos::sysclock.now());
     agy::reloc::app_instance* app = nullptr;
-    const auto st = s_loader.load_app(app_name, app, 8192u, 8192u, argc, argv);
+    const auto st = s_loader.load_app(app_name, app, 8192u, 8192u, lib_count, lib_names);
     if (st != agy::reloc::status::ok) {
         std::printf("[agy] load '%s' failed: %s %s\n", app_name, agy::reloc::status_name(st),
                     s_loader.last_symbol());
@@ -664,8 +665,8 @@ int os_main(int, char**) {
     sh.sym_db         = s_symdb.ready() ? &s_symdb : nullptr;
     sh.sd_list        = sd_list_all_cb;
     sh.sd_remove      = sd_remove_cb;
-    sh.run_app        = [](void*, const char* nm, int ac, char** av) noexcept {
-        return launch_app_argv(nm, ac, av);
+    sh.run_app        = [](void*, const char* nm, int ac, char** av, int lc, char** lv) noexcept {
+        return launch_app_argv(nm, ac, av, lc, lv);
     };
     sh.run_concurrent = [](void*, const char* a1, const char* a2) noexcept {
         return launch_concurrent_demo(a1, a2);

@@ -203,7 +203,8 @@ sync && sudo umount /mnt/rp2350sd
 |---|---|
 | `ls [pattern]` | List files on FAT32 Partition 1 (supports `*` and `?` globs, e.g., `ls *.lib`) |
 | `rm <name \| pattern>` | Delete file(s) from FAT32 (`rm app_gamma-arm.elf`, `rm *.elf`, `rm *`), pruning idle Flash cache entries and tombstoning removed modules in `sym_db` |
-| `run <app> [libs/args...]` | Load and run an app (short names auto-resolve to `-arm.elf`/`-riscv.elf`). Optional library names are searched first; unresolved symbols fall back to `sym_db` automatically |
+| `run <app> [p1 ...] [(lib1, lib2, ...)]` | Load and run an app (short names auto-resolve to `-arm.elf`/`-riscv.elf`). Execution parameters `p1 ... pn` are passed strictly to `main(argc, argv)`; optional shared library names inside `(...)` (comma- or space-separated, e.g. `run app_work p1 p2 (libwork)` or `run app_pair (libpair_a, libpair_b)`) are searched first by `agy::reloc`, with unresolved symbols falling back to `sym_db` |
+| `<app> [p1 ...] [(lib1, lib2, ...)]` | Direct shorthand for `run <app> ...` whenever `<app>` exists on the microSD card (e.g. `app_work p1 p2 (libwork)`, `app_pair (libpair_a, libpair_b)`, or `app_alpha`) |
 | `demo [app1 app2]` | Concurrent SMP two-app demo (defaults to `app_alpha` + `app_beta`; try `demo app_mt_cpp app_mt_cpp2`) proving single-copy `.lib` sharing and Mode A → Mode B veneers |
 | `ps` | Show active apps, ASIDs, Flash XIP addresses, and SRAM globals |
 | `libs` | Inspect single-copy Flash XIP libraries (`refcount`, CoW VA) and Adaptive SRAM Import Veneer slots |
@@ -225,9 +226,9 @@ sync && sudo umount /mnt/rp2350sd
 
 | Suite / Board | Architecture | Result | Notes |
 |---|---|---|---|
-| **Host PC (`make -C agy-shlib/tests test`)** | ARM + RISC-V `ET_REL` | **1,528 passed, 0 failed** | Identical in both repos; cold-load SD opens: `app_work` **37 → 4** (9.25×), `app_many` **191 → 126** |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **60 passed, 0 failed** | Real `fat32.cpp` SD image + 32 MB VRAM |
-| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **62 passed, 0 failed** | 256 MB VRAM + Tiered Swap; **3,440 B** stack never used |
+| **Host PC (`make -C agy-shlib/tests test`)** | ARM + RISC-V `ET_REL` | **1,536 passed, 0 failed** | Identical in both repos; cold-load SD opens: `app_work` **37 → 4** (9.25×), `app_many` **191 → 126** |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM SRAM-only | **61 passed, 0 failed** | Real `fat32.cpp` SD image + 32 MB VRAM |
+| **QEMU Cortex-M33 (`qemu-test`)** | ARM 8 MB PSRAM | **63 passed, 0 failed** | 256 MB VRAM + Tiered Swap; **2,700 B** stack never used |
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | ARM Cortex-M33 | **54 passed, 0 failed** | Main stack never used: **3,540 B** (of 12,288 B); ~15 s buffered bucketed compaction on ~8,000-symbol card |
 | **Raspberry Pi Pico 2** (4 MB Flash, SRAM-only) | RISC-V Hazard3 | **53 passed, 0 failed** | Main stack never used: **3,232 B** (of 12,288 B); ~15 s cold `SYMR_A.IDX` build |
 | **Waveshare RP2350-PiZero** (16 MB Flash, 8 MB PSRAM) | ARM Cortex-M33 | **54 passed, 0 failed** | Main stack never used: **3,628 B** (of 12,288 B) |

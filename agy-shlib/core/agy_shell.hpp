@@ -32,8 +32,12 @@ struct shell_env {
     /// Remove a single file by exact name from microSD FAT32 root (returns 0 on success).
     int  (*sd_remove)(void* ctx, const char* name) noexcept = nullptr;
 
-    /// Load & execute a single app (with argv[0..argc-1]), returning app exit code.
-    int  (*run_app)(void* ctx, const char* app_name, int argc, char** argv) noexcept = nullptr;
+    /// Load & execute a single app:
+    ///   - `app_argv[0..app_argc-1]` are passed to `main(argc, argv)` (execution params only).
+    ///   - `lib_names[0..lib_count-1]` are the optional shared libs from `(lib1, lib2, ...)`.
+    int  (*run_app)(void* ctx, const char* app_name,
+                    int app_argc, char** app_argv,
+                    int lib_count, char** lib_names) noexcept = nullptr;
 
     /// Run two apps concurrently (SMP threads on RP2350, concurrent load on host),
     /// proving single-copy .lib sharing and Mode A -> Mode B -> Mode A veneers!

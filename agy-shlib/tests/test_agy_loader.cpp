@@ -899,7 +899,9 @@ void test_interactive_shell(const std::string& dir) {
         bool                       mem_called{false};
         bool                       saw_mode_b_in_demo{false};
         uint32_t                   ps_during_demo{0};
-    } sctx{&sd, &eng, {}, false, false, 0};
+        std::vector<std::string>   last_app_argv;
+        std::vector<std::string>   last_lib_names;
+    } sctx{&sd, &eng, {}, false, false, 0, {}, {}};
 
     agy::shell_env env{};
     env.machine = machine;
@@ -926,10 +928,15 @@ void test_interactive_shell(const std::string& dir) {
         }
         return -2;
     };
-    env.run_app = [](void* c, const char* nm, int, char**) noexcept -> int {
+    env.run_app = [](void* c, const char* nm, int app_argc, char** app_argv,
+                     int lib_count, char** lib_names) noexcept -> int {
         auto* sc = static_cast<sh_ctx_t*>(c);
+        sc->last_app_argv.clear();
+        for (int i = 0; i < app_argc && app_argv; ++i) sc->last_app_argv.emplace_back(app_argv[i]);
+        sc->last_lib_names.clear();
+        for (int i = 0; i < lib_count && lib_names; ++i) sc->last_lib_names.emplace_back(lib_names[i]);
         agy::reloc::app_instance* app = nullptr;
-        if (sc->eng->load_app(nm, app, 4096u, 4096u) != agy::reloc::status::ok) return -1;
+        if (sc->eng->load_app(nm, app, 4096u, 4096u, lib_count, lib_names) != agy::reloc::status::ok) return -1;
         sc->eng->unload_app(app);
         return 0;
     };
@@ -967,6 +974,41 @@ void test_interactive_shell(const std::string& dir) {
 
     // 3. Test `run app_alpha` (short name auto-resolved to app_alpha-arm.elf!) & `libs`
     CHECK(agy::shell_exec_line(env, "run app_alpha") == 0, "run app_alpha auto-resolves & loads");
+    CHECK(sctx.last_app_argv == std::vector<std::string>{"app_alpha"} && sctx.last_lib_names.empty(),
+          "run app_alpha: 1 arg, 0 libs");
+
+    // 3b. Test execution parameters `p1 p2...` vs parenthesized libs `(lib1, lib2, ...)`!
+    using svec = std::vector<std::string>;
+    CHECK((agy::shell_exec_line(env, "run app_alpha p1 p2 --flag (libdsp)") == 0 &&
+           sctx.last_app_argv == svec{"app_alpha", "p1", "p2", "--flag"} &&
+           sctx.last_lib_names == svec{"libdsp"}),
+          "run app p1 p2 --flag (libdsp): cleanly splits main() params from libs");
+    CHECK((agy::shell_exec_line(env, "run app_alpha (libdsp, libextra)") == 0 &&
+           sctx.last_app_argv == svec{"app_alpha"} &&
+           sctx.last_lib_names == svec{"libdsp", "libextra"}),
+          "run app (lib1, lib2): no params, comma-separated libs");
+    CHECK((agy::shell_exec_line(env, "app_alpha p1 p2 (libdsp)") == 0 &&
+           sctx.last_app_argv == svec{"app_alpha", "p1", "p2"} &&
+           sctx.last_lib_names == svec{"libdsp"}),
+          "direct shorthand: app p1 p2 (libdsp) without 'run'");
+    CHECK((agy::shell_exec_line(env, "app_alpha (libdsp)") == 0 &&
+           sctx.last_app_argv == svec{"app_alpha"} &&
+           sctx.last_lib_names == svec{"libdsp"}),
+          "direct shorthand: app (libdsp) with no params");
+    CHECK((agy::shell_exec_line(env, "app_alpha(libdsp, lib2)") == 0 &&
+           sctx.last_app_argv == svec{"app_alpha"} &&
+           sctx.last_lib_names == svec{"libdsp", "lib2"}),
+          "direct shorthand: app(lib1, lib2) with no space before '('");
+    CHECK((agy::shell_exec_line(env, "app_alpha libdsp") == 0 &&
+           sctx.last_app_argv == svec{"app_alpha", "libdsp"} &&
+           sctx.last_lib_names.empty()),
+          "unparenthesized token after app stays a main() param, NOT a library!");
+    CHECK(agy::shell_exec_line(env, "run app_alpha (libdsp") != 0 &&
+          agy::shell_exec_line(env, "run app_alpha libdsp)") != 0 &&
+          agy::shell_exec_line(env, "run app_alpha (libdsp) extra") != 0 &&
+          agy::shell_exec_line(env, "no_such_cmd (libdsp)") != 0,
+          "malformed () syntax and unknown commands are cleanly rejected");
+
     sctx.out.clear();
     CHECK(agy::shell_exec_line(env, "libs") == 0 &&
           sctx.out.find("libdsp-arm.lib") != std::string::npos &&
